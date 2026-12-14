@@ -1,4 +1,5 @@
 import os
+import re
 import bpy
 import mathutils
 from . import constants
@@ -12,6 +13,25 @@ def cleanup_usd_import(new_objects):
     for obj in empties:
         bpy.data.objects.remove(obj, do_unlink=True)
     return [obj for obj in new_objects if obj not in empties]
+
+def normalize_part_name(name):
+    """Comparable form of an object/part name: drops Blender's `.NNN` duplicate
+    suffix and maps characters the converter can't put in a USD prim name to '_'."""
+    base = re.sub(r"\.\d{3,}$", "", name)
+    return re.sub(r"[^A-Za-z0-9_]", "_", base).lower()
+
+def select_root_mesh(meshes, part_names):
+    """Pick the mesh that represents an attachment's own geometry.
+    meshes: [(object_name, hierarchy_depth)]; part_names: names the root may carry
+    (AName, binding file stem). Returns an index, or None if meshes is empty.
+    Name match wins; otherwise the shallowest mesh (first on ties)."""
+    if not meshes:
+        return None
+    wanted = {normalize_part_name(n) for n in part_names}
+    for i, (name, _depth) in enumerate(meshes):
+        if normalize_part_name(name) in wanted:
+            return i
+    return min(range(len(meshes)), key=lambda i: meshes[i][1])
 
 def get_scaling_factor(o):
     local_bbox_center = 0.125 * sum((mathutils.Vector(b) for b in o.bound_box), mathutils.Vector())

@@ -8,6 +8,11 @@ class ImportReport:
         self.imported = []          # list[str]
         self.skipped = []           # list[(name, reason)]
         self.warnings = []          # list[str]
+        self.error = None           # str: fatal error that aborted the import
+
+    def fail(self, message):
+        self.error = message
+        print(f"  ERROR: {message}")
 
     def add_imported(self, name):
         self.imported.append(name)
@@ -22,13 +27,15 @@ class ImportReport:
 
     @property
     def severity(self):
-        if not self.imported and self.skipped:
+        if self.error or (not self.imported and self.skipped):
             return 'ERROR'
         if self.skipped or self.warnings:
             return 'WARNING'
         return 'INFO'
 
     def summary(self, max_skipped_listed=5):
+        if self.error:
+            return self.error
         parts = [f"Imported {len(self.imported)} item(s)"]
         if self.skipped:
             shown = self.skipped[:max_skipped_listed]

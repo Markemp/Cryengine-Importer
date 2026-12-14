@@ -658,11 +658,19 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     matfile = os.path.join(bodydir, mech + "_body.mtl")
     cockpit_matfile = os.path.join(mechdir, "cockpit_standard", mech +
                                    "_a_cockpit_standard.mtl")
+    # Without the skeleton nothing can be placed: fail early with a clear message.
+    skeleton_file = os.path.join(bodydir, mech + ".usda")
+    if not os.path.isfile(skeleton_file):
+        report.fail(f"Skeleton {skeleton_file} not found. Convert the mech folder with "
+                    f"Cryengine Converter 2.0+ (USD output) first.")
+        return report
     # Set material mode. # iterate through areas in current screen
     set_viewport_shading()
     collections.set_up_collections(path)
-    # Try to import the armature.  If we can't find it, then return error.
-    bones.import_armature(os.path.join(bodydir, mech + ".usda"), mech)
+    if not bones.import_armature(skeleton_file, mech):
+        report.fail(f"No armature found in {skeleton_file}. Reconvert the mech's "
+                    f".chr with Cryengine Converter 2.0+.")
+        return report
 
     # Create the materials.
     constants.materials = materials.create_materials(matfile, constants.basedir, use_dds, use_tif)

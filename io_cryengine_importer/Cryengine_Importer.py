@@ -318,16 +318,22 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
                 objects_before = set(bpy.data.objects)
                 bpy.ops.wm.usd_import(filepath=binding, import_skeletons=True, import_meshes=True,
                                        import_materials=True, import_usd_preview=True)
-                objects_after = set(bpy.data.objects)
-                obj_objects = utilities.cleanup_usd_import(list(objects_after - objects_before))
+                new_objects = list(set(bpy.data.objects) - objects_before)
             except Exception as e:
                 # Unable to open the file.  Probably not found (like Urbie lights, under purchasable).
                 if report is not None:
                     report.add_skipped(aname, f"USD import failed: {e}")
                 continue
-            if not obj_objects:
+            # Sorted for determinism (set order is arbitrary). Depth and file-space
+            # matrices must be captured before cleanup deletes the container empties,
+            # which would drop the offsets of child parts (barrels, mounts).
+            mesh_objects = sorted((o for o in new_objects if o.type == 'MESH'), key=lambda o: o.name)
+            depths = [len(get_all_parents(o)) for o in mesh_objects]
+            file_space = {o: o.matrix_world.copy() for o in mesh_objects}
+            obj_objects = utilities.cleanup_usd_import(new_objects)
+            if not mesh_objects:
                 if report is not None:
-                    report.add_skipped(aname, "USD import returned no objects")
+                    report.add_skipped(aname, "USD import returned no meshes")
                 continue
             if report is not None:
                 report.add_imported(aname)
@@ -335,24 +341,32 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
             component_armatures = [obj for obj in obj_objects if obj.type == 'ARMATURE']
             for obj in component_armatures:
                 bpy.data.objects.remove(obj, do_unlink=True)
-            mesh_objects = [obj for obj in obj_objects if obj.type == 'MESH']
-            i = 0
+
+            # Root mesh = the attachment's own geometry; it goes on the bone.
+            binding_stem = os.path.splitext(os.path.basename(binding))[0]
+            root = mesh_objects[utilities.select_root_mesh(
+                [(o.name, d) for o, d in zip(mesh_objects, depths)], [aname, binding_stem])]
+            root.matrix_world = mathutils.Matrix.Identity(4)  # Clear residual USD transform
+            root.rotation_mode = 'QUATERNION'
+            root.parent = armature
+            root.parent_bone = bonename
+            root.parent_type = 'BONE'
+            root.matrix_world = utilities.get_transform_matrix(rotation, location)
+            # Exact AName so loadout resolution can find it (USD import leaves .NNN suffixes).
+            root.name = aname
+            bpy.context.view_layer.update()
+            # Child parts keep their offset from the root.
+            root_inv = file_space[root].inverted_safe()
+            for child in mesh_objects:
+                if child is not root:
+                    child.parent = root
+                    child.matrix_world = root.matrix_world @ root_inv @ file_space[child]
+
             for obj in mesh_objects:
                 collections.move_object_to_collection(obj, constants.MECH_COLLECTION)
                 armature.select_set(True)
                 bpy.context.view_layer.objects.active = armature
                 bpy.context.view_layer.objects.active = obj
-                # If this is a parent node, rotate/translate it. Otherwise skip it.
-                if i == 0:
-                    matrix = utilities.get_transform_matrix(rotation, location)
-                    # Clear residual transform from deleted USD hierarchy
-                    obj.matrix_world = mathutils.Matrix.Identity(4)
-                    obj.rotation_mode = 'QUATERNION'
-                    obj.parent = armature
-                    obj.parent_bone = bonename
-                    obj.parent_type = 'BONE'
-                    obj.matrix_world = matrix
-                    i = i + 1
                 # Vertex groups
                 vg = obj.vertex_groups.new(name=bonename)
                 nverts = len(obj.data.vertices)
@@ -399,6 +413,13 @@ def get_root(object):
         return get_root(object.parent)
     else:
         return object
+
+def get_all_parents(object):
+    parents = []
+    while object.parent is not None:
+        object = object.parent
+        parents.append(object)
+    return parents
 
 def get_all_child_objects(object, include_root=True):
     result = []
@@ -510,7 +531,9 @@ def apply_loadouts(mech_dir, basedir, report=None):
             if obj is None:
                 missing.append(aname)
                 continue
-            collections.link_object_to_collection(obj, variant_collection_name)
+            # Include child parts (barrels, mounts) so they show with the weapon.
+            for part in get_all_child_objects(obj):
+                collections.link_object_to_collection(part, variant_collection_name)
             linked += 1
 
         if report is not None:
@@ -635,11 +658,19 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     matfile = os.path.join(bodydir, mech + "_body.mtl")
     cockpit_matfile = os.path.join(mechdir, "cockpit_standard", mech +
                                    "_a_cockpit_standard.mtl")
+    # Without the skeleton nothing can be placed: fail early with a clear message.
+    skeleton_file = os.path.join(bodydir, mech + ".usda")
+    if not os.path.isfile(skeleton_file):
+        report.fail(f"Skeleton {skeleton_file} not found. Convert the mech folder with "
+                    f"Cryengine Converter 2.0+ (USD output) first.")
+        return report
     # Set material mode. # iterate through areas in current screen
     set_viewport_shading()
     collections.set_up_collections(path)
-    # Try to import the armature.  If we can't find it, then return error.
-    bones.import_armature(os.path.join(bodydir, mech + ".usda"), mech)
+    if not bones.import_armature(skeleton_file, mech):
+        report.fail(f"No armature found in {skeleton_file}. Reconvert the mech's "
+                    f".chr with Cryengine Converter 2.0+.")
+        return report
 
     # Create the materials.
     constants.materials = materials.create_materials(matfile, constants.basedir, use_dds, use_tif)

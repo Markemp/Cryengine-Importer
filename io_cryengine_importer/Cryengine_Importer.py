@@ -657,23 +657,16 @@ def import_asset(filepath, import_animations=True):
 
     return {'FINISHED'}
 
-def import_mech_animations(cdf_file, bodydir, armature, pattern, report):
-    """Import the mech's animation clips (<skeleton>_anim_*.usda in the body
-    directory) onto `armature` as fake-user actions, ready for the NLA."""
+def find_mech_animations(cdf_file, bodydir, pattern):
+    """The mech's animation clips (<skeleton>_anim_*.usda in the body
+    directory), filtered by pattern."""
     skeleton = (animations.get_skeleton_name_from_cdf(cdf_file)
                 or os.path.splitext(os.path.basename(cdf_file))[0])
-    files = animations.filter_animation_files(
+    return animations.filter_animation_files(
         animations.discover_animation_files(bodydir, skeleton), pattern)
-    for anim_file in files:
-        name = os.path.splitext(os.path.basename(anim_file))[0]
-        if animations.import_animation(anim_file, armature):
-            report.add_imported(name)
-        else:
-            report.add_skipped(name, "no animation data")
 
 def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                add_control_bones=True, import_loadouts=True,
-                import_animations=False, animation_filter="", path):
+                add_control_bones=True, import_loadouts=True, path):
     print("Import Mech")
     print(path)
     report = ImportReport()
@@ -738,10 +731,6 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         bpy.ops.object.mode_set(mode='OBJECT')
 
     materials.remove_unlinked_materials()
-
-    # After create_IKs, so clips are retargeted onto the final rest pose.
-    if import_animations and armature_obj is not None:
-        import_mech_animations(cdf_file, bodydir, armature_obj, animation_filter, report)
 
     if auto_save_file == True:
         save_file(path)

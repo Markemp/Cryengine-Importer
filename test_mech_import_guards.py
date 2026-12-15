@@ -133,38 +133,29 @@ class TestGetBaseDir(unittest.TestCase):
         library.assert_not_called()
 
 
-class TestImportMechAnimations(unittest.TestCase):
+class TestFindMechAnimations(unittest.TestCase):
     WALK = r"D:\body\adder_anim_walk_fwd.usda"
     RUN = r"D:\body\adder_anim_run_fwd.usda"
 
-    def _run(self, pattern="", skeleton="adder", imported=lambda f, a: object()):
-        report = ImportReport()
+    def _find(self, pattern="", skeleton="adder"):
         with patch.object(ci.animations, "get_skeleton_name_from_cdf", return_value=skeleton), \
              patch.object(ci.animations, "discover_animation_files",
-                          return_value=[self.WALK, self.RUN]) as discover, \
-             patch.object(ci.animations, "import_animation", side_effect=imported) as imp:
-            ci.import_mech_animations("adder.cdf", r"D:\body", "ARMATURE", pattern, report)
-        return report, discover, imp
+                          return_value=[self.WALK, self.RUN]) as discover:
+            files = ci.find_mech_animations("adder.cdf", r"D:\body", pattern)
+        return files, discover
 
-    def test_imports_each_clip_onto_the_given_armature(self):
-        report, discover, imp = self._run()
+    def test_finds_skeleton_clips_in_body_directory(self):
+        files, discover = self._find()
         discover.assert_called_once_with(r"D:\body", "adder")
-        self.assertEqual([c.args for c in imp.call_args_list],
-                         [(self.WALK, "ARMATURE"), (self.RUN, "ARMATURE")])
-        self.assertEqual(len(report.imported), 2)
+        self.assertEqual(files, [self.WALK, self.RUN])
 
     def test_filter_limits_clips(self):
-        _, _, imp = self._run(pattern="walk")
-        self.assertEqual([c.args[0] for c in imp.call_args_list], [self.WALK])
+        files, _ = self._find(pattern="walk")
+        self.assertEqual(files, [self.WALK])
 
     def test_falls_back_to_mech_name_when_cdf_has_no_model(self):
-        _, discover, _ = self._run(skeleton=None)
+        _, discover = self._find(skeleton=None)
         discover.assert_called_once_with(r"D:\body", "adder")
-
-    def test_failed_clip_is_reported_as_skipped(self):
-        report, _, _ = self._run(imported=lambda f, a: None if f == self.RUN else object())
-        self.assertEqual(len(report.imported), 1)
-        self.assertEqual(len(report.skipped), 1)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ _anim_import_state = {
     "anim_files": [],
     "armature": None,
     "asset_name": "",
+    "save_path": None,  # auto-save target once all clips are in
 }
 
 bl_info = {
@@ -98,6 +99,7 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
                     _anim_import_state["anim_files"] = anim_files
                     _anim_import_state["armature"] = armature
                     _anim_import_state["asset_name"] = os.path.basename(filepath)
+                    _anim_import_state["save_path"] = None
                     bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
 
         return {'FINISHED'}
@@ -168,6 +170,8 @@ class MechImporter(bpy.types.Operator, ImportHelper):
             self.use_tif = False
         keywords = self.as_keywords(ignore=("texture_type", 
                                             "filter_glob",
+                                            "import_animations",
+                                            "animation_filter",
                                             "path_mode",
                                             "filepath",
                                             "check_extension",
@@ -175,11 +179,30 @@ class MechImporter(bpy.types.Operator, ImportHelper):
                                             "axis_up"))
         fdir = self.properties.filepath
         keywords["path"] = fdir
-        self.add_control_bones
+        # Clips import in a modal (one per tick, with progress text), so
+        # auto-save waits for it to finish.
+        keywords["auto_save_file"] = self.auto_save_file and not self.import_animations
         report = Cryengine_Importer.import_mech(context, **keywords)
         if report is not None:
             self.report({report.severity}, report.summary())
-        return { 'FINISHED'}
+        if not self.import_animations or report is None or report.error:
+            return {'FINISHED'}
+
+        # import_mech leaves the mech's armature active; clips are retargeted
+        # onto it, so they must come in after the rig is built.
+        armature = context.view_layer.objects.active
+        anim_files = Cryengine_Importer.find_mech_animations(
+            fdir, Cryengine_Importer.get_body_dir(fdir), self.animation_filter)
+        save_path = fdir if self.auto_save_file else None
+        if anim_files and armature is not None and armature.type == 'ARMATURE':
+            _anim_import_state["anim_files"] = anim_files
+            _anim_import_state["armature"] = armature
+            _anim_import_state["asset_name"] = os.path.basename(fdir)
+            _anim_import_state["save_path"] = save_path
+            bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
+        elif save_path:
+            Cryengine_Importer.save_file(save_path)
+        return {'FINISHED'}
 
     def draw(self, context):
         layout = self.layout
@@ -272,6 +295,7 @@ class AnimationImportModal(bpy.types.Operator):
         self._anim_files = _anim_import_state["anim_files"]
         self._armature = _anim_import_state["armature"]
         self._asset_name = _anim_import_state["asset_name"]
+        self._save_path = _anim_import_state["save_path"]
         self._total = len(self._anim_files)
         self._index = 0
         self._imported = 0
@@ -307,7 +331,7 @@ class AnimationImportModal(bpy.types.Operator):
                 return {'FINISHED'}
 
             anim_file = self._anim_files[self._index]
-            anim_name = os.path.splitext(os.path.basename(anim_file))[0]
+            anim_name = os.path.basename(anim_file)
 
             if self._area:
                 self._area.header_text_set(
@@ -326,6 +350,9 @@ class AnimationImportModal(bpy.types.Operator):
         context.window_manager.event_timer_remove(self._timer)
         if self._area:
             self._area.header_text_set(None)
+        # Saved on cancel too: the mech and the clips imported so far are kept.
+        if self._save_path:
+            Cryengine_Importer.save_file(self._save_path)
 
 # -----------------------------------------------------------------------------
 #                                                                          Menu

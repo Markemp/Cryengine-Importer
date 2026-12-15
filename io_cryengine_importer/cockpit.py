@@ -26,8 +26,8 @@ def _import_usda(usda_path):
         return []
     try:
         objects_before = set(bpy.data.objects)
-        bpy.ops.wm.usd_import(filepath=usda_path, import_skeletons=True, import_meshes=True,
-                              import_materials=True, import_usd_preview=True)
+        utilities.import_usd(usda_path, import_skeletons=True, import_meshes=True,
+                             import_materials=True, import_usd_preview=True)
         objects_after = set(bpy.data.objects)
         new_objects = list(objects_after - objects_before)
         return utilities.cleanup_usd_import(new_objects)

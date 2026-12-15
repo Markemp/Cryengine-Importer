@@ -5,6 +5,7 @@ import fnmatch
 import xml.etree.ElementTree as ET
 import bpy
 from .CryXmlB.CryXmlReader import CryXmlSerializer
+from . import utilities
 
 # Names in chrparams AnimationList that are metadata, not animation files
 _CHRPARAMS_SPECIAL_NAMES = frozenset({
@@ -204,12 +205,7 @@ def import_animation(anim_file, main_armature):
     objects_before = set(bpy.data.objects)
     actions_before = set(bpy.data.actions)
 
-    bpy.ops.wm.usd_import(
-        filepath=anim_file,
-        import_skeletons=True,
-        import_meshes=False,
-        set_frame_range=False  # each clip would otherwise overwrite the scene range
-    )
+    utilities.import_usd(anim_file, import_skeletons=True, import_meshes=False)
 
     objects_after = set(bpy.data.objects)
     actions_after = set(bpy.data.actions)

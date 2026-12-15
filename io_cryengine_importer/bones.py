@@ -17,7 +17,7 @@ def find_armature_in_objects(objects):
 def import_armature(rig, mech_name):
     try:
         objects_before = set(bpy.data.objects)
-        bpy.ops.wm.usd_import(filepath=rig, import_skeletons=True, import_meshes=True)
+        utilities.import_usd(rig, import_skeletons=True, import_meshes=True)
         objects_after = set(bpy.data.objects)
         new_objects = set(utilities.cleanup_usd_import(objects_after - objects_before))
 

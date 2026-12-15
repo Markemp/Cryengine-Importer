@@ -288,8 +288,8 @@ def set_custom_shapes(armature, mech):
 def import_geometry(usd_file, basedir):
     try:
         objects_before = set(bpy.data.objects)
-        bpy.ops.wm.usd_import(filepath=usd_file, import_skeletons=True, import_meshes=True,
-                               import_materials=True, import_usd_preview=True)
+        utilities.import_usd(usd_file, import_skeletons=True, import_meshes=True,
+                             import_materials=True, import_usd_preview=True)
         objects_after = set(bpy.data.objects)
         new_objects = list(objects_after - objects_before)
         return utilities.cleanup_usd_import(new_objects)
@@ -328,8 +328,8 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
             print('Material: ' + materialname)
             try:
                 objects_before = set(bpy.data.objects)
-                bpy.ops.wm.usd_import(filepath=binding, import_skeletons=True, import_meshes=True,
-                                       import_materials=True, import_usd_preview=True)
+                utilities.import_usd(binding, import_skeletons=True, import_meshes=True,
+                                     import_materials=True, import_usd_preview=True)
                 new_objects = list(set(bpy.data.objects) - objects_before)
             except Exception as e:
                 # Unable to open the file.  Probably not found (like Urbie lights, under purchasable).

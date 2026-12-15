@@ -5,6 +5,12 @@ import bpy
 import mathutils
 from . import constants
 
+def import_usd(filepath, **options):
+    """bpy.ops.wm.usd_import that never touches the scene frame range: mech,
+    part and prefab USDs are static (0-0), and animation clips each have
+    their own range, kept on the action instead."""
+    return bpy.ops.wm.usd_import(filepath=filepath, set_frame_range=False, **options)
+
 def cleanup_usd_import(new_objects):
     """Delete all EMPTY objects created by USD import hierarchy.
     USD import creates container empties (root, _materials, Armature/SkelRoot)

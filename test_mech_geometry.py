@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import aim_tail, minimize_angle, normalize_part_name, pole_position, select_root_mesh
+from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -135,6 +135,16 @@ class TestMinimizeAngle(unittest.TestCase):
         # A dip narrower than the 15 deg coarse step still has a slope to follow.
         error = lambda a: min(1.0, abs(a + 1.338) * 2)
         self.assertAlmostEqual(minimize_angle(error), -1.338, places=3)
+
+
+class TestImportUsd(unittest.TestCase):
+    def test_never_lets_blender_change_the_scene_frame_range(self):
+        # Mech, part and prefab USDs are static (range 0-0); letting each import
+        # set the scene range left playback stuck on frame 0.
+        bpy_mock.ops.wm.usd_import.reset_mock()
+        import_usd("adder.usda", import_meshes=True)
+        bpy_mock.ops.wm.usd_import.assert_called_once_with(
+            filepath="adder.usda", import_meshes=True, set_frame_range=False)
 
 
 if __name__ == "__main__":

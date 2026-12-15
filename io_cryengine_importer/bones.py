@@ -435,10 +435,37 @@ def snap_ik_to_fk(armature):
         _fit_pole(armature, *pole)
 
 
-def _fit_pole(armature, pole_name, joint_name, fk_joint, root_head, axis,
-              steps=24, levels=3):
-    """Coarse-to-fine search (15 deg, 1.25 deg, ~0.1 deg) for the rotation of
-    the pole about the limb axis that best restores the FK joint position."""
+def fit_pole_angles(armature):
+    """Set each IK constraint's pole_angle to the one that keeps its chain in
+    rest pose, found with Blender's solver rather than a formula: the right
+    angle depends on bone rolls and chain length (MWO arms are 5-bone chains)
+    and varies per mech. Call with the armature at rest and the IK enabled.
+    Returns {IK owner bone: remaining drift in m} for limbs that can't hold
+    rest exactly (longer chains spread the bend over several joints)."""
+    pose, bones_ = armature.pose.bones, armature.data.bones
+    drift = {}
+    for pb, con in _ik_switch_constraints(armature):
+        if con.type != 'IK' or not con.pole_subtarget:
+            continue
+        chain = [pb]
+        while len(chain) < max(con.chain_count, 2) and chain[-1].parent:
+            chain.append(chain[-1].parent)
+
+        def error(angle):
+            con.pole_angle = angle
+            armature.update_tag()
+            bpy.context.view_layer.update()
+            return max([(b.head - b.bone.head_local).length for b in chain]
+                       + [(pb.tail - pb.bone.tail_local).length])
+
+        con.pole_angle = utilities.minimize_angle(error)
+        drift[pb.name] = error(con.pole_angle)
+    return drift
+
+
+def _fit_pole(armature, pole_name, joint_name, fk_joint, root_head, axis):
+    """Find the rotation of the pole about the limb axis that best restores
+    the FK joint position."""
     pole, joint = armature.pose.bones[pole_name], armature.pose.bones[joint_name]
     base = pole.matrix.copy()
 
@@ -452,12 +479,7 @@ def _fit_pole(armature, pole_name, joint_name, fk_joint, root_head, axis,
         place(phi)
         return (joint.head - fk_joint).length
 
-    best, span = 0.0, math.pi
-    for _ in range(levels):
-        candidates = [best + span * (2 * i / steps - 1) for i in range(steps + 1)]
-        best = min(candidates, key=error)
-        span = 2 * span / steps
-    place(best)
+    place(utilities.minimize_angle(error, levels=3))
 
 
 def _set_ik_fk(armature, value):

@@ -34,23 +34,6 @@ def select_root_mesh(meshes, part_names):
             return i
     return min(range(len(meshes)), key=lambda i: meshes[i][1])
 
-def ik_pole_angle(base_head, base_x_axis, base_y_axis, target, pole):
-    """Pole angle (radians) that keeps a 2-bone IK chain in its rest pose.
-    base_*: the chain's first bone (e.g. thigh) in armature space; target: the
-    IK target location (foot); pole: the pole target location (knee control).
-    Plain sequences in, so it can be tested without mathutils."""
-    def sub(a, b): return [a[i] - b[i] for i in range(3)]
-    def dot(a, b): return sum(a[i] * b[i] for i in range(3))
-    def cross(a, b):
-        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-
-    pole_normal = cross(sub(pole, base_head), sub(target, base_head))
-    projected_pole_axis = cross(pole_normal, base_y_axis)
-    # Signed angle from the bone's X axis to the projected pole axis, around bone Y.
-    return math.atan2(dot(cross(base_x_axis, projected_pole_axis), base_y_axis)
-                      / math.sqrt(dot(base_y_axis, base_y_axis)),
-                      dot(base_x_axis, projected_pole_axis))
-
 MIN_BONE_LENGTH = 0.001  # 1 mm: anything shorter points in a meaningless direction
 
 def aim_tail(head, child_heads, min_length=MIN_BONE_LENGTH):
@@ -64,6 +47,16 @@ def aim_tail(head, child_heads, min_length=MIN_BONE_LENGTH):
     if math.dist(head, target) < min_length:
         return None
     return target
+
+def minimize_angle(error, steps=24, levels=4):
+    """The angle in (-pi, pi] where error(angle) is smallest: a full-circle
+    scan in 15 deg steps, then finer scans around the best (1.25, ~0.1,
+    ~0.01 deg). Used where Blender's own IK solver is the error function."""
+    best, span = 0.0, math.pi
+    for _ in range(levels):
+        best = min((best + span * (2 * i / steps - 1) for i in range(steps + 1)), key=error)
+        span = 2 * span / steps
+    return math.atan2(math.sin(best), math.cos(best))
 
 def pole_position(root, joint, end, distance):
     """Where to put a 2-bone IK pole so it matches the limb's current bend:

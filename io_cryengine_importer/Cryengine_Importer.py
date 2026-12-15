@@ -69,7 +69,10 @@ def create_collections():
             bpy.data.collections.new(obj.name)
             collections.move_object_to_collection(obj, obj.name)
 
-def create_IKs(mech):
+# Limbs whose best pole angle still moves them this far from rest get reported.
+IK_REST_DRIFT_WARNING = 0.1
+
+def create_IKs(mech, report=None):
     armature = bones.find_armature_in_objects(bpy.data.objects)
     amt = armature.data
     bpy.context.view_layer.objects.active = armature
@@ -98,7 +101,6 @@ def create_IKs(mech):
     print(f"Knee offset: {knee_offset} ({'chickenwalker' if knee_offset < 0 else 'regular'})")
 
     # --- Leg IK bones ---
-    leg_pole_angles = {}
     for side in ['R', 'L']:
         foot_name = f"Bip01_{side}_Foot"
         calf_name = f"Bip01_{side}_Calf"
@@ -116,13 +118,6 @@ def create_IKs(mech):
         amt.edit_bones[knee_ik].tail = amt.edit_bones[knee_ik].head + mathutils.Vector((0, knee_offset / 4, 0))
         amt.edit_bones[knee_ik].use_deform = False
         amt.edit_bones[knee_ik].parent = amt.edit_bones["Bip01"]
-
-        # Pole angle that keeps the leg in rest pose; depends on the thigh's roll,
-        # so it can't be a constant (a fixed -90° flipped forward knees backward).
-        thigh = amt.edit_bones[f"Bip01_{side}_Thigh"]
-        leg_pole_angles[side] = utilities.ik_pole_angle(
-            thigh.head, thigh.x_axis, thigh.y_axis,
-            amt.edit_bones[foot_ik].head, amt.edit_bones[knee_ik].head)
 
     # --- Arm IK bones ---
     if mech in constants.shoulder_only_mechs:
@@ -189,7 +184,6 @@ def create_IKs(mech):
         ik.subtarget = f'Foot_IK.{side}'
         ik.pole_target = armature
         ik.pole_subtarget = f'Knee_IK.{side}'
-        ik.pole_angle = leg_pole_angles[side]
         ik.chain_count = 2
 
     # Arms
@@ -210,7 +204,6 @@ def create_IKs(mech):
             ik.subtarget = f'Hand_IK.{side}'
             ik.pole_target = armature
             ik.pole_subtarget = f'Elbow_IK.{side}'
-            ik.pole_angle = -1.5708  # -π/2
             ik.chain_count = get_chain_count(bpose.bones[upper_arm])
     else:
         for side in ['R', 'L']:
@@ -230,6 +223,13 @@ def create_IKs(mech):
 
     for bone in ['Foot_IK.R', 'Foot_IK.L', 'Bip01_Pelvis', 'Bip01_Pitch']:
         bpose.bones[bone].use_custom_shape_bone_size = False
+
+    # Pole angles come from the solver: no fixed value or formula holds every
+    # mech's rest pose (a fixed -90° flipped forward knees backward).
+    for bone, drift in bones.fit_pole_angles(armature).items():
+        print(f"IK pole fit: {bone} rest drift {drift:.3f} m")
+        if drift > IK_REST_DRIFT_WARNING and report is not None:
+            report.add_warning(f"IK on {bone} moves it {drift:.2f} m from rest pose")
 
     bones.add_ik_switch(armature)
     bones.set_bone_collections(armature)
@@ -722,7 +722,7 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
     # Advanced Rigging stuff.  Make bone shapes, IKs, etc.
     if add_control_bones == True:
-        create_IKs(mech)
+        create_IKs(mech, report)
 
     # Ensure there's an active object before switching modes — post-import
     # steps (cockpit/loadout link/unlink) can leave context.active_object as

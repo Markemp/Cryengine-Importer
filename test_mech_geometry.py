@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import aim_tail, ik_pole_angle, normalize_part_name, pole_position, select_root_mesh
+from io_cryengine_importer.utilities import aim_tail, minimize_angle, normalize_part_name, pole_position, select_root_mesh
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -76,35 +76,6 @@ class TestSelectRootMesh(unittest.TestCase):
         self.assertEqual(select_root_mesh(meshes, ["no_match"]), 1)
 
 
-class TestIkPoleAngle(unittest.TestCase):
-    # Thigh points straight down (local Y = -Z) from the hip at z=10 to the foot
-    # target at the origin; the knee pole sits in front of the leg (+Y).
-    HIP = (0, 0, 10)
-    FOOT = (0, 0, 0)
-    DOWN = (0, 0, -1)
-    POLE_FRONT = (0, 5, 5)
-
-    def angle(self, x_axis, pole=POLE_FRONT):
-        return ik_pole_angle(self.HIP, x_axis, self.DOWN, self.FOOT, pole)
-
-    def test_zero_when_x_axis_matches_projected_pole_axis(self):
-        self.assertAlmostEqual(self.angle((0, -1, 0)), 0.0)
-
-    def test_quarter_turns_are_signed_around_bone_y(self):
-        self.assertAlmostEqual(self.angle((1, 0, 0)), math.pi / 2)
-        self.assertAlmostEqual(self.angle((-1, 0, 0)), -math.pi / 2)
-
-    def test_opposite_axis_is_half_turn(self):
-        self.assertAlmostEqual(abs(self.angle((0, 1, 0))), math.pi)
-
-    def test_pole_behind_leg_flips_by_half_turn(self):
-        # Chicken walker: pole behind the knee gives the opposite plane direction.
-        self.assertAlmostEqual(abs(self.angle((0, -1, 0), pole=(0, -5, 5))), math.pi)
-
-    def test_independent_of_pole_distance(self):
-        self.assertAlmostEqual(self.angle((1, 0, 0), pole=(0, 50, 5)), math.pi / 2)
-
-
 class TestPolePosition(unittest.TestCase):
     # Hip above the foot with the knee bent forward (+Y).
     HIP = (0, 0, 10)
@@ -145,6 +116,25 @@ class TestAimTail(unittest.TestCase):
 
     def test_just_over_the_threshold_is_aimed(self):
         self.assertEqual(aim_tail(self.HEAD, [(0, 0, 9.998)]), (0, 0, 9.998))
+
+
+class TestMinimizeAngle(unittest.TestCase):
+    @staticmethod
+    def bowl(center):
+        # Smallest at `center`, measured around the circle.
+        return lambda a: abs(math.atan2(math.sin(a - center), math.cos(a - center)))
+
+    def test_finds_minimum(self):
+        self.assertAlmostEqual(minimize_angle(self.bowl(1.0)), 1.0, places=3)
+
+    def test_finds_minimum_near_the_seam(self):
+        best = minimize_angle(self.bowl(3.1))
+        self.assertAlmostEqual(math.cos(best - 3.1), 1.0, places=5)
+
+    def test_finds_narrow_minimum_between_coarse_samples(self):
+        # A dip narrower than the 15 deg coarse step still has a slope to follow.
+        error = lambda a: min(1.0, abs(a + 1.338) * 2)
+        self.assertAlmostEqual(minimize_angle(error), -1.338, places=3)
 
 
 if __name__ == "__main__":

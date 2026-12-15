@@ -80,7 +80,11 @@ class TestMechImporterOperator(unittest.TestCase):
         op.auto_save_file = False
         op.add_control_bones = True
         op.import_animations = False
-        op.properties = MagicMock(filepath=r"D:\Game\Objects\mechs\adder\adder.cdf")
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        cdf = os.path.join(root, "adder.cdf")
+        open(cdf, "w").close()
+        op.properties = MagicMock(filepath=cdf)
         op.as_keywords = lambda ignore: {"auto_save_file": False}
         op.report = MagicMock()
         context = MagicMock()
@@ -89,6 +93,50 @@ class TestMechImporterOperator(unittest.TestCase):
         with patch.object(ci, "import_mech", return_value=None) as import_mech:
             op.execute(context)
         self.assertNotIn("relpath", import_mech.call_args.kwargs)
+
+
+class TestImportersRequireAFile(unittest.TestCase):
+    """Blender's file browser can't disable its Import button, so with nothing
+    selected the operator gets '<folder>\\.cdf' (or a folder). Each importer
+    must cancel before touching the scene."""
+    CASES = [("MechImporter", ".cdf", "import_mech"),
+             ("PrefabImporter", ".xml", "import_prefab"),
+             ("AssetImporter", ".usda", "import_asset_geometry")]
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addon = sys.modules["io_cryengine_importer"]
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def _run(self, op_name, entry, path):
+        op = getattr(self.addon, op_name)()
+        op.properties = MagicMock(filepath=path)
+        op.report = MagicMock()
+        with patch.object(ci, entry) as importer:
+            result = op.execute(MagicMock())
+        return result, importer, op.report
+
+    def _check_rejected(self, path_for):
+        for op_name, ext, entry in self.CASES:
+            with self.subTest(op_name):
+                result, importer, report = self._run(op_name, entry, path_for(ext))
+                self.assertEqual(result, {'CANCELLED'})
+                importer.assert_not_called()
+                self.assertEqual(report.call_args.args[0], {'ERROR'})
+                self.assertIn(ext, report.call_args.args[1])
+
+    def test_nothing_selected_is_rejected(self):
+        self._check_rejected(lambda ext: os.path.join(self.root, ext))
+
+    def test_folder_is_rejected(self):
+        self._check_rejected(lambda ext: self.root)
+
+    def test_wrong_file_type_is_rejected(self):
+        other = os.path.join(self.root, "notes.txt")
+        open(other, "w").close()
+        self._check_rejected(lambda ext: other)
 
 
 class TestGetBaseDir(unittest.TestCase):

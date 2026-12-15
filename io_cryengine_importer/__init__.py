@@ -44,6 +44,16 @@ _anim_import_state = {
     "save_path": None,  # auto-save target once all clips are in
 }
 
+def _selected_file_ok(op):
+    """Blender's file browser can't disable its Import button: with nothing
+    selected the operator gets '<folder>\\.ext' or a folder. Reject anything
+    but an existing file of the importer's type before touching the scene."""
+    path = op.properties.filepath
+    if os.path.isfile(path) and path.lower().endswith(op.filename_ext):
+        return True
+    op.report({'ERROR'}, f"Select a {op.filename_ext} file to import.")
+    return False
+
 bl_info = {
     "name": 'Cryengine Importer',
     "description": 'Imports Cryengine assets converted to USD with Cryengine Converter.',
@@ -83,6 +93,8 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
         min=0)
 
     def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
         filepath = self.properties.filepath
         Cryengine_Importer.import_asset_geometry(filepath)
 
@@ -160,8 +172,10 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         name = "Use TIF",
         description = "Use TIF format for image textures",
         default = False)
-    
+
     def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
         if self.texture_type == 'OFF':
             self.use_tif = True
             self.use_dds = False
@@ -255,6 +269,8 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         description = "Use TIF format for image textures",
         default = False)
     def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
         if self.texture_type == 'OFF':
             self.use_tif = True
             self.use_dds = False

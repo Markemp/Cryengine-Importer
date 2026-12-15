@@ -348,5 +348,41 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
         self.assertEqual(anim_files, [])
 
 
+class TestRetargetKeys(unittest.TestCase):
+    """Animation keys are relative to the animation skeleton's rest pose; the
+    mech skeleton has the same joint positions but re-aimed/un-rolled bones.
+    c is the per-bone rest offset (anim_rest^-1 @ mech_rest) as (w, x, y, z)."""
+    IDENTITY = (1.0, 0.0, 0.0, 0.0)
+    H = 0.7071067811865476  # cos/sin of 45 degrees
+    Z90 = (H, 0.0, 0.0, H)  # 90 degrees about +Z
+    X90 = (H, H, 0.0, 0.0)  # 90 degrees about +X
+
+    def assertTupleAlmostEqual(self, a, b):
+        self.assertEqual(len(a), len(b))
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y)
+
+    def test_identity_offset_leaves_rotation_unchanged(self):
+        from io_cryengine_importer.animations import retarget_rotation
+        self.assertTupleAlmostEqual(retarget_rotation(self.IDENTITY, self.X90), self.X90)
+
+    def test_rest_pose_stays_rest_pose(self):
+        from io_cryengine_importer.animations import retarget_rotation
+        self.assertTupleAlmostEqual(retarget_rotation(self.Z90, self.IDENTITY), self.IDENTITY)
+
+    def test_rotation_axis_is_moved_into_mech_bone_space(self):
+        # c^-1 turns +X into -Y, so 90 deg about X becomes 90 deg about -Y.
+        from io_cryengine_importer.animations import retarget_rotation
+        self.assertTupleAlmostEqual(retarget_rotation(self.Z90, self.X90), (self.H, 0.0, -self.H, 0.0))
+
+    def test_identity_offset_leaves_location_unchanged(self):
+        from io_cryengine_importer.animations import retarget_location
+        self.assertTupleAlmostEqual(retarget_location(self.IDENTITY, (1.0, 2.0, 3.0)), (1.0, 2.0, 3.0))
+
+    def test_location_is_moved_into_mech_bone_space(self):
+        from io_cryengine_importer.animations import retarget_location
+        self.assertTupleAlmostEqual(retarget_location(self.Z90, (1.0, 0.0, 5.0)), (0.0, -1.0, 5.0))
+
+
 if __name__ == "__main__":
     unittest.main()

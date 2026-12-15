@@ -1,4 +1,5 @@
 import os
+import re
 import glob
 import xml.etree.ElementTree as ET
 import bpy
@@ -8,6 +9,32 @@ from .CryXmlB.CryXmlReader import CryXmlSerializer
 _CHRPARAMS_SPECIAL_NAMES = frozenset({
     "$AnimEventDatabase", "$TracksDatabase", "$facelib", "$Include"
 })
+
+
+def _quat_mul(a, b):
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return (aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw)
+
+
+def _quat_inv(q):
+    # Unit quaternions only: the inverse is the conjugate.
+    return (q[0], -q[1], -q[2], -q[3])
+
+
+def retarget_rotation(c, q):
+    """Move a pose rotation key from the animation bone's rest space into the
+    mech bone's: c^-1 * q * c, where c = anim_rest^-1 @ mech_rest as (w, x, y, z).
+    Linear in q, so it can be applied to keyframe values and handles alike."""
+    return _quat_mul(_quat_mul(_quat_inv(c), q), c)
+
+
+def retarget_location(c, loc):
+    """Move a pose location key into the mech bone's rest space: c^-1 * loc."""
+    return _quat_mul(_quat_mul(_quat_inv(c), (0.0, *loc)), c)[1:]
 
 
 def get_skeleton_name_from_chrparams(chrparams_path):
@@ -156,6 +183,13 @@ def import_animation(anim_file, main_armature):
 
     action = new_actions.pop()
 
+    # The imported skeleton keeps USD's raw bone orientations, but
+    # bones.import_armature() re-aims and un-rolls the mech's bones, so the
+    # keys must be moved into the mech's rest space before they fit it.
+    anim_armature = next((o for o in new_objects if o.type == 'ARMATURE'), None)
+    if anim_armature and main_armature:
+        retarget_action(action, anim_armature, main_armature)
+
     # Rename action from USD prim name to filename-derived name
     action_name = os.path.splitext(os.path.basename(anim_file))[0]
     action.name = action_name
@@ -167,6 +201,51 @@ def import_animation(anim_file, main_armature):
         bpy.data.objects.remove(obj, do_unlink=True)
 
     return action
+
+
+_BONE_PATH = re.compile(r'^pose\.bones\["(.+)"\]\.(location|rotation_quaternion)$')
+
+
+def retarget_action(action, anim_armature, main_armature):
+    """Rewrite the action's location and quaternion keys from anim_armature's
+    rest space into main_armature's, in place. Both armatures must share joint
+    positions. Bones that only one armature has are left alone."""
+    curves = {}  # (bone, prop) -> fcurves ordered by array_index
+    for layer in action.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                for fc in bag.fcurves:
+                    m = _BONE_PATH.match(fc.data_path)
+                    if m:
+                        curves.setdefault(m.groups(), {})[fc.array_index] = fc
+
+    for (bone, prop), by_index in curves.items():
+        if bone not in anim_armature.data.bones or bone not in main_armature.data.bones:
+            continue
+        size = 4 if prop == 'rotation_quaternion' else 3
+        comps = [by_index.get(i) for i in range(size)]
+        frames = [tuple(k.co[0] for k in fc.keyframe_points) if fc else None for fc in comps]
+        if None in comps or len(set(frames)) != 1:
+            print(f"  Skipping {bone}.{prop}: components not keyed on the same frames")
+            continue
+
+        rest_a = anim_armature.data.bones[bone].matrix_local.to_3x3()
+        rest_m = main_armature.data.bones[bone].matrix_local.to_3x3()
+        c = tuple((rest_a.inverted() @ rest_m).to_quaternion())
+        convert = retarget_rotation if prop == 'rotation_quaternion' else retarget_location
+
+        # The map is linear, so applying it to values and handles keeps the curves exact.
+        for i in range(len(frames[0])):
+            keys = [fc.keyframe_points[i] for fc in comps]
+            for attr in ('co', 'handle_left', 'handle_right'):
+                values = convert(c, [getattr(k, attr)[1] for k in keys])
+                for k, v in zip(keys, values):
+                    getattr(k, attr)[1] = v
+        for fc in comps:
+            fc.update()
+
+    for slot in action.slots:
+        slot.name_display = main_armature.name
 
 
 def import_all_animations_from_files(anim_files, main_armature):

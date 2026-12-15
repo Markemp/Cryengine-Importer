@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import bpy
@@ -32,6 +33,23 @@ def select_root_mesh(meshes, part_names):
         if normalize_part_name(name) in wanted:
             return i
     return min(range(len(meshes)), key=lambda i: meshes[i][1])
+
+def ik_pole_angle(base_head, base_x_axis, base_y_axis, target, pole):
+    """Pole angle (radians) that keeps a 2-bone IK chain in its rest pose.
+    base_*: the chain's first bone (e.g. thigh) in armature space; target: the
+    IK target location (foot); pole: the pole target location (knee control).
+    Plain sequences in, so it can be tested without mathutils."""
+    def sub(a, b): return [a[i] - b[i] for i in range(3)]
+    def dot(a, b): return sum(a[i] * b[i] for i in range(3))
+    def cross(a, b):
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    pole_normal = cross(sub(pole, base_head), sub(target, base_head))
+    projected_pole_axis = cross(pole_normal, base_y_axis)
+    # Signed angle from the bone's X axis to the projected pole axis, around bone Y.
+    return math.atan2(dot(cross(base_x_axis, projected_pole_axis), base_y_axis)
+                      / math.sqrt(dot(base_y_axis, base_y_axis)),
+                      dot(base_x_axis, projected_pole_axis))
 
 def get_scaling_factor(o):
     local_bbox_center = 0.125 * sum((mathutils.Vector(b) for b in o.bound_box), mathutils.Vector())

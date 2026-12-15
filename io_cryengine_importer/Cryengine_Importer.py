@@ -95,6 +95,7 @@ def create_IKs(mech):
     print(f"Knee offset: {knee_offset} ({'chickenwalker' if knee_offset < 0 else 'regular'})")
 
     # --- Leg IK bones ---
+    leg_pole_angles = {}
     for side in ['R', 'L']:
         foot_name = f"Bip01_{side}_Foot"
         calf_name = f"Bip01_{side}_Calf"
@@ -112,6 +113,13 @@ def create_IKs(mech):
         amt.edit_bones[knee_ik].tail = amt.edit_bones[knee_ik].head + mathutils.Vector((0, knee_offset / 4, 0))
         amt.edit_bones[knee_ik].use_deform = False
         amt.edit_bones[knee_ik].parent = amt.edit_bones["Bip01"]
+
+        # Pole angle that keeps the leg in rest pose; depends on the thigh's roll,
+        # so it can't be a constant (a fixed -90° flipped forward knees backward).
+        thigh = amt.edit_bones[f"Bip01_{side}_Thigh"]
+        leg_pole_angles[side] = utilities.ik_pole_angle(
+            thigh.head, thigh.x_axis, thigh.y_axis,
+            amt.edit_bones[foot_ik].head, amt.edit_bones[knee_ik].head)
 
     # --- Arm IK bones ---
     if mech in constants.shoulder_only_mechs:
@@ -178,7 +186,7 @@ def create_IKs(mech):
         ik.subtarget = f'Foot_IK.{side}'
         ik.pole_target = armature
         ik.pole_subtarget = f'Knee_IK.{side}'
-        ik.pole_angle = -1.5708  # -π/2
+        ik.pole_angle = leg_pole_angles[side]
         ik.chain_count = 2
 
     # Arms

@@ -34,6 +34,7 @@ from bpy_extras.io_utils import ImportHelper, orientation_helper
 import os
 from . import Cryengine_Importer
 from . import animations
+from . import bones
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
@@ -81,21 +82,13 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
         min=0)
 
     def execute(self, context):
-        import fnmatch
         filepath = self.properties.filepath
         Cryengine_Importer.import_asset_geometry(filepath)
 
         if self.import_animations:
             anim_files, armature = Cryengine_Importer.discover_asset_animations(filepath)
             if anim_files and armature:
-                # Apply filename filter — auto-wrap as *filter* if no wildcards
-                if self.animation_filter and self.animation_filter != "*":
-                    pattern = self.animation_filter
-                    if "*" not in pattern and "?" not in pattern:
-                        pattern = f"*{pattern}*"
-                    anim_files = [f for f in anim_files
-                                  if fnmatch.fnmatch(os.path.basename(f).lower(),
-                                                     pattern.lower())]
+                anim_files = animations.filter_animation_files(anim_files, self.animation_filter)
 
                 # Apply max count limit
                 if self.animation_max_count > 0:
@@ -143,6 +136,14 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         description="Link variant-specific weapons into Variants/<VARIANT> collections "
                     "by reading Libs/MechLoadout/<variant>.xml",
         default=True)
+    import_animations: BoolProperty(
+        name="Import Animations",
+        description="Import the mech's animation clips as actions for use in the NLA",
+        default=False)
+    animation_filter: StringProperty(
+        name="Filter",
+        description="Filename pattern to filter animations (e.g. walk, *run_fwd*)",
+        default="")
     texture_type: EnumProperty(
         name="Texture Type",
         description="Identify the type of texture file imported into the Texture nodes.",
@@ -196,6 +197,11 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         row.prop(self, "add_control_bones")
         row = layout.row(align=True)
         row.prop(self, "import_loadouts")
+        row = layout.row(align=True)
+        row.prop(self, "import_animations")
+        sub = layout.column()
+        sub.enabled = self.import_animations
+        sub.prop(self, "animation_filter")
 
 @orientation_helper(axis_forward='Y', axis_up='Z')
 class PrefabImporter(bpy.types.Operator, ImportHelper):
@@ -339,6 +345,38 @@ class MessageOperator(bpy.types.Operator):
         self.report({self.severity}, self.message)
         return {'FINISHED'}
 
+def _has_ik_switch(context):
+    obj = context.object
+    return obj is not None and obj.type == 'ARMATURE' and bones.IK_FK_PROP in obj
+
+class SnapIkToFk(bpy.types.Operator):
+    """Move the IK controls onto the current animated pose and switch to IK"""
+    bl_idname = "pose.cryengine_snap_ik_to_fk"
+    bl_label = "Snap IK to Animation"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _has_ik_switch(context)
+
+    def execute(self, context):
+        bones.snap_ik_to_fk(context.object)
+        return {'FINISHED'}
+
+class MechRigPanel(bpy.types.Panel):
+    bl_label = "Mech Rig"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return _has_ik_switch(context)
+
+    def draw(self, context):
+        self.layout.prop(context.object, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
+        self.layout.operator(SnapIkToFk.bl_idname)
+
 def menu_func_mech_import(self, context):
     self.layout.operator(MechImporter.bl_idname, text="Import Mech")
 
@@ -353,6 +391,8 @@ classes = (
      MechImporter,
      PrefabImporter,
      AnimationImportModal,
+     SnapIkToFk,
+     MechRigPanel,
      MessageOperator
  )
 

@@ -169,15 +169,15 @@ def create_IKs(mech):
     bpy.ops.object.mode_set(mode='POSE')
     bpose = armature.pose
 
-    # Feet: copy rotation from Foot_IK, disable inherit rotation
+    # Feet: match Foot_IK's world rotation (Foot_IK is an exact copy of the
+    # foot, so no offset). Feet keep inheriting rotation so that with the IK
+    # switch off they follow the calf and play retargeted animation exactly.
     for side in ['R', 'L']:
-        amt.bones[f'Bip01_{side}_Foot'].use_inherit_rotation = False
         crc_foot = bpose.bones[f"Bip01_{side}_Foot"].constraints.new('COPY_ROTATION')
         crc_foot.target = armature
         crc_foot.subtarget = f"Foot_IK.{side}"
-        crc_foot.target_space = 'LOCAL_WITH_PARENT'
-        crc_foot.owner_space = 'LOCAL_WITH_PARENT'
-        crc_foot.use_offset = True
+        crc_foot.target_space = 'WORLD'
+        crc_foot.owner_space = 'WORLD'
 
     # Legs: IK on calf with pole target on knee
     for side in ['R', 'L']:
@@ -228,6 +228,7 @@ def create_IKs(mech):
     for bone in ['Foot_IK.R', 'Foot_IK.L', 'Bip01_Pelvis', 'Bip01_Pitch']:
         bpose.bones[bone].use_custom_shape_bone_size = False
 
+    bones.add_ik_switch(armature)
     bones.set_bone_collections(armature)
 
 def get_chain_count(bone):
@@ -652,8 +653,23 @@ def import_asset(filepath, import_animations=True):
 
     return {'FINISHED'}
 
+def import_mech_animations(cdf_file, bodydir, armature, pattern, report):
+    """Import the mech's animation clips (<skeleton>_anim_*.usda in the body
+    directory) onto `armature` as fake-user actions, ready for the NLA."""
+    skeleton = (animations.get_skeleton_name_from_cdf(cdf_file)
+                or os.path.splitext(os.path.basename(cdf_file))[0])
+    files = animations.filter_animation_files(
+        animations.discover_animation_files(bodydir, skeleton), pattern)
+    for anim_file in files:
+        name = os.path.splitext(os.path.basename(anim_file))[0]
+        if animations.import_animation(anim_file, armature):
+            report.add_imported(name)
+        else:
+            report.add_skipped(name, "no animation data")
+
 def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                add_control_bones=True, import_loadouts=True, path):
+                add_control_bones=True, import_loadouts=True,
+                import_animations=False, animation_filter="", path):
     print("Import Mech")
     print(path)
     report = ImportReport()
@@ -714,6 +730,10 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         bpy.ops.object.mode_set(mode='OBJECT')
 
     materials.remove_unlinked_materials()
+
+    # After create_IKs, so clips are retargeted onto the final rest pose.
+    if import_animations and armature_obj is not None:
+        import_mech_animations(cdf_file, bodydir, armature_obj, animation_filter, report)
 
     if auto_save_file == True:
         save_file(path)

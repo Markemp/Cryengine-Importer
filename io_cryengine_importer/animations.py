@@ -1,6 +1,7 @@
 import os
 import re
 import glob
+import fnmatch
 import xml.etree.ElementTree as ET
 import bpy
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -35,6 +36,17 @@ def retarget_rotation(c, q):
 def retarget_location(c, loc):
     """Move a pose location key into the mech bone's rest space: c^-1 * loc."""
     return _quat_mul(_quat_mul(_quat_inv(c), (0.0, *loc)), c)[1:]
+
+
+def filter_animation_files(files, pattern):
+    """Keep files whose name matches pattern (case-insensitive). Text without
+    wildcards matches anywhere in the name; empty or '*' keeps everything."""
+    if not pattern or pattern == "*":
+        return list(files)
+    if "*" not in pattern and "?" not in pattern:
+        pattern = f"*{pattern}*"
+    return [f for f in files
+            if fnmatch.fnmatch(os.path.basename(f).lower(), pattern.lower())]
 
 
 def get_skeleton_name_from_chrparams(chrparams_path):

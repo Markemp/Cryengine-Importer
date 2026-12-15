@@ -357,3 +357,119 @@ def align_bone_y_axis(obj, bone, vec):
     vec = vec * bone_e.length
 
     bone_e.tail = bone_e.head + vec
+
+IK_FK_PROP = "ik_fk"
+
+
+def _ik_switch_constraints(armature):
+    """The constraints that make up the IK rig: IK solvers and the Copy
+    Rotations that hand control-bone rotation to the limbs."""
+    for pb in armature.pose.bones:
+        for con in pb.constraints:
+            if con.type in ('IK', 'COPY_ROTATION') and con.target == armature:
+                yield pb, con
+
+
+def add_ik_switch(armature):
+    """Add an `ik_fk` property (1 = IK controls drive the limbs, 0 = the
+    action's FK keys do) and drive every IK rig constraint's influence by it."""
+    armature[IK_FK_PROP] = 1.0
+    armature.id_properties_ui(IK_FK_PROP).update(
+        min=0.0, max=1.0, description="1 = pose limbs with IK controls, 0 = play animation (FK)")
+    for _, con in _ik_switch_constraints(armature):
+        driver = con.driver_add("influence").driver
+        driver.type = 'AVERAGE'
+        var = driver.variables.new()
+        var.type = 'SINGLE_PROP'
+        var.targets[0].id_type = 'OBJECT'
+        var.targets[0].id = armature
+        var.targets[0].data_path = f'["{IK_FK_PROP}"]'
+
+
+def snap_ik_to_fk(armature):
+    """Move the IK controls onto the current FK (animated) pose, then switch to
+    IK, so the limbs don't jump. Each IK target follows the bone it drives (the
+    Copy Rotation owner, else the IK owner). Each pole is then turned about the
+    limb's root->end axis until the IK solver puts the knee/elbow back where
+    the FK pose had it (the legacy solver's pole_angle reference isn't simple
+    enough to invert, so this searches with the solver itself)."""
+    pose, bones_ = armature.pose.bones, armature.data.bones
+    _set_ik_fk(armature, 0.0)
+
+    rotation_owner = {con.subtarget: pb.name for pb, con in _ik_switch_constraints(armature)
+                      if con.type == 'COPY_ROTATION'}
+    placements = {}  # control bone -> armature-space matrix
+    poles = []       # (pole bone, joint bone, FK joint position, root head, axis)
+    for pb, con in _ik_switch_constraints(armature):
+        if con.type != 'IK' or not con.subtarget:
+            continue
+        ref = rotation_owner.get(con.subtarget, pb.name)
+        placements[con.subtarget] = (pose[ref].matrix @ bones_[ref].matrix_local.inverted()
+                                     @ bones_[con.subtarget].matrix_local)
+        if not con.pole_subtarget:
+            continue
+
+        chain = [pb.name]
+        while len(chain) < max(con.chain_count, 2) and bones_[chain[-1]].parent:
+            chain.append(bones_[chain[-1]].parent.name)
+        root, end = chain[-1], pb.name
+        root_rest, end_rest = bones_[root].head_local, bones_[end].tail_local
+
+        # The knee/elbow: the interior joint furthest off the root->end line at rest.
+        joint = max(chain[:-1], key=lambda n: _off_axis(root_rest, bones_[n].head_local, end_rest))
+        distance = (bones_[con.pole_subtarget].head_local - bones_[joint].head_local).length
+
+        # Start along the current bend (or off the root's X axis for a straight limb).
+        start = utilities.pole_position(pose[root].head, pose[joint].head, pose[end].tail, distance)
+        if start is None:
+            start = pose[joint].head + pose[root].x_axis * distance
+        matrix = bones_[con.pole_subtarget].matrix_local.copy()
+        matrix.translation = start
+        placements[con.pole_subtarget] = matrix
+        poles.append((con.pole_subtarget, joint, pose[joint].head.copy(), pose[root].head.copy(),
+                      (pose[end].tail - pose[root].head).normalized()))
+
+    for name, matrix in placements.items():
+        pose[name].matrix = matrix
+        bpy.context.view_layer.update()
+    _set_ik_fk(armature, 1.0)
+    for pole in poles:
+        _fit_pole(armature, *pole)
+
+
+def _fit_pole(armature, pole_name, joint_name, fk_joint, root_head, axis,
+              steps=24, levels=3):
+    """Coarse-to-fine search (15 deg, 1.25 deg, ~0.1 deg) for the rotation of
+    the pole about the limb axis that best restores the FK joint position."""
+    pole, joint = armature.pose.bones[pole_name], armature.pose.bones[joint_name]
+    base = pole.matrix.copy()
+
+    def place(phi):
+        m = base.copy()
+        m.translation = Matrix.Rotation(phi, 4, axis) @ (base.translation - root_head) + root_head
+        pole.matrix = m
+        bpy.context.view_layer.update()
+
+    def error(phi):
+        place(phi)
+        return (joint.head - fk_joint).length
+
+    best, span = 0.0, math.pi
+    for _ in range(levels):
+        candidates = [best + span * (2 * i / steps - 1) for i in range(steps + 1)]
+        best = min(candidates, key=error)
+        span = 2 * span / steps
+    place(best)
+
+
+def _set_ik_fk(armature, value):
+    # Setting a custom property from Python doesn't tag the object, so the
+    # drivers wouldn't re-evaluate on view_layer.update() without update_tag().
+    armature[IK_FK_PROP] = value
+    armature.update_tag()
+    bpy.context.view_layer.update()
+
+
+def _off_axis(root, joint, end):
+    axis, rel = end - root, joint - root
+    return (rel - axis * (rel.dot(axis) / axis.length_squared)).length

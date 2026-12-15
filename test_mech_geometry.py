@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import ik_pole_angle, normalize_part_name, select_root_mesh
+from io_cryengine_importer.utilities import ik_pole_angle, normalize_part_name, pole_position, select_root_mesh
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -103,6 +103,27 @@ class TestIkPoleAngle(unittest.TestCase):
 
     def test_independent_of_pole_distance(self):
         self.assertAlmostEqual(self.angle((1, 0, 0), pole=(0, 50, 5)), math.pi / 2)
+
+
+class TestPolePosition(unittest.TestCase):
+    # Hip above the foot with the knee bent forward (+Y).
+    HIP = (0, 0, 10)
+    KNEE = (0, 2, 5)
+    FOOT = (0, 0, 0)
+
+    def assertPointAlmostEqual(self, a, b):
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y)
+
+    def test_pole_sits_out_along_the_bend_direction(self):
+        self.assertPointAlmostEqual(pole_position(self.HIP, self.KNEE, self.FOOT, 4), (0, 6, 5))
+
+    def test_bend_direction_ignores_knee_height(self):
+        # Knee off the hip-foot midpoint: only the perpendicular part counts.
+        self.assertPointAlmostEqual(pole_position(self.HIP, (0, 2, 8), self.FOOT, 4), (0, 6, 8))
+
+    def test_straight_limb_has_no_bend_direction(self):
+        self.assertIsNone(pole_position(self.HIP, (0, 0, 5), self.FOOT, 4))
 
 
 if __name__ == "__main__":

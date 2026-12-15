@@ -384,5 +384,28 @@ class TestRetargetKeys(unittest.TestCase):
         self.assertTupleAlmostEqual(retarget_location(self.Z90, (1.0, 0.0, 5.0)), (0.0, -1.0, 5.0))
 
 
+class TestFilterAnimationFiles(unittest.TestCase):
+    FILES = [r"D:\body\adder_anim_walk_fwd.usda", r"D:\body\adder_anim_run_fwd.usda",
+             r"D:\body\adder_anim_Walk_Bwd.usda"]
+
+    def filter(self, pattern):
+        from io_cryengine_importer.animations import filter_animation_files
+        return filter_animation_files(self.FILES, pattern)
+
+    def test_empty_or_star_keeps_everything(self):
+        self.assertEqual(self.filter(""), self.FILES)
+        self.assertEqual(self.filter("*"), self.FILES)
+
+    def test_plain_text_matches_anywhere_case_insensitive(self):
+        self.assertEqual(self.filter("walk"), [self.FILES[0], self.FILES[2]])
+
+    def test_wildcards_are_used_as_given(self):
+        self.assertEqual(self.filter("*run*"), [self.FILES[1]])
+        self.assertEqual(self.filter("run"), [self.FILES[1]])
+
+    def test_matches_file_name_not_directory(self):
+        self.assertEqual(self.filter("body"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

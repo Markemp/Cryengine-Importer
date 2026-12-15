@@ -51,6 +51,21 @@ def ik_pole_angle(base_head, base_x_axis, base_y_axis, target, pole):
                       / math.sqrt(dot(base_y_axis, base_y_axis)),
                       dot(base_x_axis, projected_pole_axis))
 
+def pole_position(root, joint, end, distance):
+    """Where to put a 2-bone IK pole so it matches the limb's current bend:
+    `distance` out from the joint (knee/elbow), perpendicular to root->end, on
+    the bend side.
+    Returns None for a straight limb, which has no bend direction."""
+    axis = [end[i] - root[i] for i in range(3)]
+    rel = [joint[i] - root[i] for i in range(3)]
+    t = sum(rel[i] * axis[i] for i in range(3)) / sum(a * a for a in axis)
+    bend = [rel[i] - t * axis[i] for i in range(3)]
+    length = math.sqrt(sum(b * b for b in bend))
+    if length < 1e-6:
+        return None
+    scale = distance / length
+    return tuple(joint[i] + bend[i] * scale for i in range(3))
+
 def get_scaling_factor(o):
     local_bbox_center = 0.125 * sum((mathutils.Vector(b) for b in o.bound_box), mathutils.Vector())
     global_bbox_center = o.matrix_world @ local_bbox_center

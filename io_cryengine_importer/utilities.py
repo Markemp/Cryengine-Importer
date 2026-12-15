@@ -1,8 +1,15 @@
+import math
 import os
 import re
 import bpy
 import mathutils
 from . import constants
+
+def import_usd(filepath, **options):
+    """bpy.ops.wm.usd_import that never touches the scene frame range: mech,
+    part and prefab USDs are static (0-0), and animation clips each have
+    their own range, kept on the action instead."""
+    return bpy.ops.wm.usd_import(filepath=filepath, set_frame_range=False, **options)
 
 def cleanup_usd_import(new_objects):
     """Delete all EMPTY objects created by USD import hierarchy.
@@ -32,6 +39,45 @@ def select_root_mesh(meshes, part_names):
         if normalize_part_name(name) in wanted:
             return i
     return min(range(len(meshes)), key=lambda i: meshes[i][1])
+
+MIN_BONE_LENGTH = 0.001  # 1 mm: anything shorter points in a meaningless direction
+
+def aim_tail(head, child_heads, min_length=MIN_BONE_LENGTH):
+    """Where a bone's tail should go so bones form readable chains: its child's
+    head, or the centroid of several. None means keep the bone's original
+    (USD) tail and roll: there are no children, or they start on top of the
+    head, so aiming at them would give a near-zero bone with a random axis."""
+    if not child_heads:
+        return None
+    target = tuple(sum(c[i] for c in child_heads) / len(child_heads) for i in range(3))
+    if math.dist(head, target) < min_length:
+        return None
+    return target
+
+def minimize_angle(error, steps=24, levels=4):
+    """The angle in (-pi, pi] where error(angle) is smallest: a full-circle
+    scan in 15 deg steps, then finer scans around the best (1.25, ~0.1,
+    ~0.01 deg). Used where Blender's own IK solver is the error function."""
+    best, span = 0.0, math.pi
+    for _ in range(levels):
+        best = min((best + span * (2 * i / steps - 1) for i in range(steps + 1)), key=error)
+        span = 2 * span / steps
+    return math.atan2(math.sin(best), math.cos(best))
+
+def pole_position(root, joint, end, distance):
+    """Where to put a 2-bone IK pole so it matches the limb's current bend:
+    `distance` out from the joint (knee/elbow), perpendicular to root->end, on
+    the bend side.
+    Returns None for a straight limb, which has no bend direction."""
+    axis = [end[i] - root[i] for i in range(3)]
+    rel = [joint[i] - root[i] for i in range(3)]
+    t = sum(rel[i] * axis[i] for i in range(3)) / sum(a * a for a in axis)
+    bend = [rel[i] - t * axis[i] for i in range(3)]
+    length = math.sqrt(sum(b * b for b in bend))
+    if length < 1e-6:
+        return None
+    scale = distance / length
+    return tuple(joint[i] + bend[i] * scale for i in range(3))
 
 def get_scaling_factor(o):
     local_bbox_center = 0.125 * sum((mathutils.Vector(b) for b in o.bound_box), mathutils.Vector())

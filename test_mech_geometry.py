@@ -18,7 +18,9 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.utilities import normalize_part_name, select_root_mesh
+import math
+
+from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -72,6 +74,77 @@ class TestSelectRootMesh(unittest.TestCase):
     def test_fallback_tie_takes_first(self):
         meshes = [("barrel041", 3), ("a", 2), ("b", 2)]
         self.assertEqual(select_root_mesh(meshes, ["no_match"]), 1)
+
+
+class TestPolePosition(unittest.TestCase):
+    # Hip above the foot with the knee bent forward (+Y).
+    HIP = (0, 0, 10)
+    KNEE = (0, 2, 5)
+    FOOT = (0, 0, 0)
+
+    def assertPointAlmostEqual(self, a, b):
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y)
+
+    def test_pole_sits_out_along_the_bend_direction(self):
+        self.assertPointAlmostEqual(pole_position(self.HIP, self.KNEE, self.FOOT, 4), (0, 6, 5))
+
+    def test_bend_direction_ignores_knee_height(self):
+        # Knee off the hip-foot midpoint: only the perpendicular part counts.
+        self.assertPointAlmostEqual(pole_position(self.HIP, (0, 2, 8), self.FOOT, 4), (0, 6, 8))
+
+    def test_straight_limb_has_no_bend_direction(self):
+        self.assertIsNone(pole_position(self.HIP, (0, 0, 5), self.FOOT, 4))
+
+
+class TestAimTail(unittest.TestCase):
+    HEAD = (0, 0, 10)
+
+    def test_single_child_head(self):
+        self.assertEqual(aim_tail(self.HEAD, [(0, 0, 8)]), (0, 0, 8))
+
+    def test_centroid_of_several_children(self):
+        self.assertEqual(aim_tail(self.HEAD, [(1, 0, 8), (-1, 0, 8)]), (0, 0, 8))
+
+    def test_no_children_keeps_original(self):
+        self.assertIsNone(aim_tail(self.HEAD, []))
+
+    def test_child_on_top_of_head_keeps_original(self):
+        # e.g. MWO ForearmPitch -> Elbow, 0.26 mm apart: aiming there gives a
+        # random direction, so the bone keeps its USD orientation instead.
+        self.assertIsNone(aim_tail(self.HEAD, [(0.0002, 0, 10.0001)]))
+
+    def test_just_over_the_threshold_is_aimed(self):
+        self.assertEqual(aim_tail(self.HEAD, [(0, 0, 9.998)]), (0, 0, 9.998))
+
+
+class TestMinimizeAngle(unittest.TestCase):
+    @staticmethod
+    def bowl(center):
+        # Smallest at `center`, measured around the circle.
+        return lambda a: abs(math.atan2(math.sin(a - center), math.cos(a - center)))
+
+    def test_finds_minimum(self):
+        self.assertAlmostEqual(minimize_angle(self.bowl(1.0)), 1.0, places=3)
+
+    def test_finds_minimum_near_the_seam(self):
+        best = minimize_angle(self.bowl(3.1))
+        self.assertAlmostEqual(math.cos(best - 3.1), 1.0, places=5)
+
+    def test_finds_narrow_minimum_between_coarse_samples(self):
+        # A dip narrower than the 15 deg coarse step still has a slope to follow.
+        error = lambda a: min(1.0, abs(a + 1.338) * 2)
+        self.assertAlmostEqual(minimize_angle(error), -1.338, places=3)
+
+
+class TestImportUsd(unittest.TestCase):
+    def test_never_lets_blender_change_the_scene_frame_range(self):
+        # Mech, part and prefab USDs are static (range 0-0); letting each import
+        # set the scene range left playback stuck on frame 0.
+        bpy_mock.ops.wm.usd_import.reset_mock()
+        import_usd("adder.usda", import_meshes=True)
+        bpy_mock.ops.wm.usd_import.assert_called_once_with(
+            filepath="adder.usda", import_meshes=True, set_frame_range=False)
 
 
 if __name__ == "__main__":

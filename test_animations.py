@@ -3,6 +3,7 @@ import tempfile
 import os
 import shutil
 import sys
+import unittest.mock
 from unittest.mock import MagicMock
 
 # Mock Blender modules so we can import animations without Blender
@@ -346,6 +347,126 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
             anim_files, armature = discover_asset_animations(asset_path)
 
         self.assertEqual(anim_files, [])
+
+
+class TestRetargetKeys(unittest.TestCase):
+    """Animation keys are relative to the animation skeleton's rest pose; the
+    mech skeleton has the same joint positions but re-aimed/un-rolled bones.
+    c is the per-bone rest offset (anim_rest^-1 @ mech_rest) as (w, x, y, z)."""
+    IDENTITY = (1.0, 0.0, 0.0, 0.0)
+    H = 0.7071067811865476  # cos/sin of 45 degrees
+    Z90 = (H, 0.0, 0.0, H)  # 90 degrees about +Z
+    X90 = (H, H, 0.0, 0.0)  # 90 degrees about +X
+
+    def assertTupleAlmostEqual(self, a, b):
+        self.assertEqual(len(a), len(b))
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y)
+
+    def test_identity_offset_leaves_rotation_unchanged(self):
+        from io_cryengine_importer.animations import retarget_rotation
+        self.assertTupleAlmostEqual(retarget_rotation(self.IDENTITY, self.X90), self.X90)
+
+    def test_rest_pose_stays_rest_pose(self):
+        from io_cryengine_importer.animations import retarget_rotation
+        self.assertTupleAlmostEqual(retarget_rotation(self.Z90, self.IDENTITY), self.IDENTITY)
+
+    def test_rotation_axis_is_moved_into_mech_bone_space(self):
+        # c^-1 turns +X into -Y, so 90 deg about X becomes 90 deg about -Y.
+        from io_cryengine_importer.animations import retarget_rotation
+        self.assertTupleAlmostEqual(retarget_rotation(self.Z90, self.X90), (self.H, 0.0, -self.H, 0.0))
+
+    def test_identity_offset_leaves_location_unchanged(self):
+        from io_cryengine_importer.animations import retarget_location
+        self.assertTupleAlmostEqual(retarget_location(self.IDENTITY, (1.0, 2.0, 3.0)), (1.0, 2.0, 3.0))
+
+    def test_location_is_moved_into_mech_bone_space(self):
+        from io_cryengine_importer.animations import retarget_location
+        self.assertTupleAlmostEqual(retarget_location(self.Z90, (1.0, 0.0, 5.0)), (0.0, -1.0, 5.0))
+
+
+class TestFilterAnimationFiles(unittest.TestCase):
+    FILES = [r"D:\body\adder_anim_walk_fwd.usda", r"D:\body\adder_anim_run_fwd.usda",
+             r"D:\body\adder_anim_Walk_Bwd.usda"]
+
+    def filter(self, pattern):
+        from io_cryengine_importer.animations import filter_animation_files
+        return filter_animation_files(self.FILES, pattern)
+
+    def test_empty_or_star_keeps_everything(self):
+        self.assertEqual(self.filter(""), self.FILES)
+        self.assertEqual(self.filter("*"), self.FILES)
+
+    def test_plain_text_matches_anywhere_case_insensitive(self):
+        self.assertEqual(self.filter("walk"), [self.FILES[0], self.FILES[2]])
+
+    def test_wildcards_are_used_as_given(self):
+        self.assertEqual(self.filter("*run*"), [self.FILES[1]])
+        self.assertEqual(self.filter("run"), [self.FILES[1]])
+
+    def test_matches_file_name_not_directory(self):
+        self.assertEqual(self.filter("body"), [])
+
+
+class TestGetUsdFps(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def _usda(self, metadata):
+        path = os.path.join(self.test_dir, "clip.usda")
+        with open(path, "w") as f:
+            f.write('#usda 1.0\n(\n' + metadata + ')\n\ndef Xform "root"\n{\n}\n')
+        return path
+
+    def fps(self, metadata):
+        from io_cryengine_importer.animations import get_usd_fps
+        return get_usd_fps(self._usda(metadata))
+
+    def test_reads_time_codes_per_second(self):
+        self.assertEqual(self.fps("    framesPerSecond = 24\n    timeCodesPerSecond = 30\n"), 30.0)
+
+    def test_falls_back_to_frames_per_second(self):
+        self.assertEqual(self.fps("    framesPerSecond = 25\n"), 25.0)
+
+    def test_none_when_unspecified(self):
+        self.assertIsNone(self.fps("    upAxis = \"Z\"\n"))
+
+    def test_ignores_values_after_the_header(self):
+        path = self._usda("    upAxis = \"Z\"\n")
+        with open(path, "a") as f:
+            f.write('def "x" { double timeCodesPerSecond = 60 }\n')
+        from io_cryengine_importer.animations import get_usd_fps
+        self.assertIsNone(get_usd_fps(path))
+
+    def test_none_for_missing_file(self):
+        from io_cryengine_importer.animations import get_usd_fps
+        self.assertIsNone(get_usd_fps(os.path.join(self.test_dir, "missing.usda")))
+
+
+class TestApplyUsdFps(unittest.TestCase):
+    def apply(self, fps):
+        from io_cryengine_importer import animations
+        scene = MagicMock()
+        scene.render.fps, scene.render.fps_base = 24, 1.0
+        with unittest.mock.patch.object(animations, "get_usd_fps", return_value=fps):
+            animations.apply_usd_fps(scene, "adder.usda")
+        return scene.render
+
+    def test_sets_whole_frame_rate(self):
+        render = self.apply(30.0)
+        self.assertEqual((render.fps, render.fps_base), (30, 1.0))
+
+    def test_fractional_rate_uses_fps_base(self):
+        render = self.apply(29.97)
+        self.assertEqual(render.fps, 30)
+        self.assertAlmostEqual(render.fps / render.fps_base, 29.97)
+
+    def test_leaves_scene_alone_when_unknown(self):
+        render = self.apply(None)
+        self.assertEqual((render.fps, render.fps_base), (24, 1.0))
 
 
 if __name__ == "__main__":

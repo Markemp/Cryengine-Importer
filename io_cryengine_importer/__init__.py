@@ -34,13 +34,25 @@ from bpy_extras.io_utils import ImportHelper, orientation_helper
 import os
 from . import Cryengine_Importer
 from . import animations
+from . import bones
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
     "anim_files": [],
     "armature": None,
     "asset_name": "",
+    "save_path": None,  # auto-save target once all clips are in
 }
+
+def _selected_file_ok(op):
+    """Blender's file browser can't disable its Import button: with nothing
+    selected the operator gets '<folder>\\.ext' or a folder. Reject anything
+    but an existing file of the importer's type before touching the scene."""
+    path = op.properties.filepath
+    if os.path.isfile(path) and path.lower().endswith(op.filename_ext):
+        return True
+    op.report({'ERROR'}, f"Select a {op.filename_ext} file to import.")
+    return False
 
 bl_info = {
     "name": 'Cryengine Importer',
@@ -81,21 +93,15 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
         min=0)
 
     def execute(self, context):
-        import fnmatch
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
         filepath = self.properties.filepath
         Cryengine_Importer.import_asset_geometry(filepath)
 
         if self.import_animations:
             anim_files, armature = Cryengine_Importer.discover_asset_animations(filepath)
             if anim_files and armature:
-                # Apply filename filter — auto-wrap as *filter* if no wildcards
-                if self.animation_filter and self.animation_filter != "*":
-                    pattern = self.animation_filter
-                    if "*" not in pattern and "?" not in pattern:
-                        pattern = f"*{pattern}*"
-                    anim_files = [f for f in anim_files
-                                  if fnmatch.fnmatch(os.path.basename(f).lower(),
-                                                     pattern.lower())]
+                anim_files = animations.filter_animation_files(anim_files, self.animation_filter)
 
                 # Apply max count limit
                 if self.animation_max_count > 0:
@@ -105,6 +111,7 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
                     _anim_import_state["anim_files"] = anim_files
                     _anim_import_state["armature"] = armature
                     _anim_import_state["asset_name"] = os.path.basename(filepath)
+                    _anim_import_state["save_path"] = None
                     bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
 
         return {'FINISHED'}
@@ -143,6 +150,14 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         description="Link variant-specific weapons into Variants/<VARIANT> collections "
                     "by reading Libs/MechLoadout/<variant>.xml",
         default=True)
+    import_animations: BoolProperty(
+        name="Import Animations",
+        description="Import the mech's animation clips as actions for use in the NLA",
+        default=False)
+    animation_filter: StringProperty(
+        name="Filter",
+        description="Filename pattern to filter animations (e.g. walk, *run_fwd*)",
+        default="")
     texture_type: EnumProperty(
         name="Texture Type",
         description="Identify the type of texture file imported into the Texture nodes.",
@@ -157,8 +172,10 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         name = "Use TIF",
         description = "Use TIF format for image textures",
         default = False)
-    
+
     def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
         if self.texture_type == 'OFF':
             self.use_tif = True
             self.use_dds = False
@@ -167,21 +184,39 @@ class MechImporter(bpy.types.Operator, ImportHelper):
             self.use_tif = False
         keywords = self.as_keywords(ignore=("texture_type", 
                                             "filter_glob",
+                                            "import_animations",
+                                            "animation_filter",
                                             "path_mode",
                                             "filepath",
                                             "check_extension",
                                             "axis_forward",
                                             "axis_up"))
-        if bpy.data.is_saved and context.preferences.filepaths.use_relative_paths:
-            import os
-            keywords["relpath"] = os.path.dirname(bpy.data.filepath)
         fdir = self.properties.filepath
         keywords["path"] = fdir
-        self.add_control_bones
+        # Clips import in a modal (one per tick, with progress text), so
+        # auto-save waits for it to finish.
+        keywords["auto_save_file"] = self.auto_save_file and not self.import_animations
         report = Cryengine_Importer.import_mech(context, **keywords)
         if report is not None:
             self.report({report.severity}, report.summary())
-        return { 'FINISHED'}
+        if not self.import_animations or report is None or report.error:
+            return {'FINISHED'}
+
+        # import_mech leaves the mech's armature active; clips are retargeted
+        # onto it, so they must come in after the rig is built.
+        armature = context.view_layer.objects.active
+        anim_files = Cryengine_Importer.find_mech_animations(
+            fdir, Cryengine_Importer.get_body_dir(fdir), self.animation_filter)
+        save_path = fdir if self.auto_save_file else None
+        if anim_files and armature is not None and armature.type == 'ARMATURE':
+            _anim_import_state["anim_files"] = anim_files
+            _anim_import_state["armature"] = armature
+            _anim_import_state["asset_name"] = os.path.basename(fdir)
+            _anim_import_state["save_path"] = save_path
+            bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
+        elif save_path:
+            Cryengine_Importer.save_file(save_path)
+        return {'FINISHED'}
 
     def draw(self, context):
         layout = self.layout
@@ -196,6 +231,11 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         row.prop(self, "add_control_bones")
         row = layout.row(align=True)
         row.prop(self, "import_loadouts")
+        row = layout.row(align=True)
+        row.prop(self, "import_animations")
+        sub = layout.column()
+        sub.enabled = self.import_animations
+        sub.prop(self, "animation_filter")
 
 @orientation_helper(axis_forward='Y', axis_up='Z')
 class PrefabImporter(bpy.types.Operator, ImportHelper):
@@ -229,6 +269,8 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         description = "Use TIF format for image textures",
         default = False)
     def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
         if self.texture_type == 'OFF':
             self.use_tif = True
             self.use_dds = False
@@ -269,6 +311,7 @@ class AnimationImportModal(bpy.types.Operator):
         self._anim_files = _anim_import_state["anim_files"]
         self._armature = _anim_import_state["armature"]
         self._asset_name = _anim_import_state["asset_name"]
+        self._save_path = _anim_import_state["save_path"]
         self._total = len(self._anim_files)
         self._index = 0
         self._imported = 0
@@ -304,7 +347,7 @@ class AnimationImportModal(bpy.types.Operator):
                 return {'FINISHED'}
 
             anim_file = self._anim_files[self._index]
-            anim_name = os.path.splitext(os.path.basename(anim_file))[0]
+            anim_name = os.path.basename(anim_file)
 
             if self._area:
                 self._area.header_text_set(
@@ -323,6 +366,9 @@ class AnimationImportModal(bpy.types.Operator):
         context.window_manager.event_timer_remove(self._timer)
         if self._area:
             self._area.header_text_set(None)
+        # Saved on cancel too: the mech and the clips imported so far are kept.
+        if self._save_path:
+            Cryengine_Importer.save_file(self._save_path)
 
 # -----------------------------------------------------------------------------
 #                                                                          Menu
@@ -339,6 +385,38 @@ class MessageOperator(bpy.types.Operator):
         self.report({self.severity}, self.message)
         return {'FINISHED'}
 
+def _has_ik_switch(context):
+    obj = context.object
+    return obj is not None and obj.type == 'ARMATURE' and bones.IK_FK_PROP in obj
+
+class SnapIkToFk(bpy.types.Operator):
+    """Move the IK controls onto the current animated pose and switch to IK"""
+    bl_idname = "pose.cryengine_snap_ik_to_fk"
+    bl_label = "Snap IK to Animation"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _has_ik_switch(context)
+
+    def execute(self, context):
+        bones.snap_ik_to_fk(context.object)
+        return {'FINISHED'}
+
+class MechRigPanel(bpy.types.Panel):
+    bl_label = "Mech Rig"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return _has_ik_switch(context)
+
+    def draw(self, context):
+        self.layout.prop(context.object, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
+        self.layout.operator(SnapIkToFk.bl_idname)
+
 def menu_func_mech_import(self, context):
     self.layout.operator(MechImporter.bl_idname, text="Import Mech")
 
@@ -353,6 +431,8 @@ classes = (
      MechImporter,
      PrefabImporter,
      AnimationImportModal,
+     SnapIkToFk,
+     MechRigPanel,
      MessageOperator
  )
 

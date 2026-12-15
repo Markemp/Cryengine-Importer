@@ -70,5 +70,141 @@ class TestImportMechSkeletonGuard(unittest.TestCase):
         geometry.assert_not_called()
 
 
+class TestMechImporterOperator(unittest.TestCase):
+    def test_saved_file_with_relative_paths_does_not_pass_relpath(self):
+        # import_mech takes no relpath; passing it raised TypeError whenever the
+        # .blend was saved and relative paths were enabled.
+        addon = sys.modules["io_cryengine_importer"]
+        op = addon.MechImporter()
+        op.texture_type = 'ON'
+        op.auto_save_file = False
+        op.add_control_bones = True
+        op.import_animations = False
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        cdf = os.path.join(root, "adder.cdf")
+        open(cdf, "w").close()
+        op.properties = MagicMock(filepath=cdf)
+        op.as_keywords = lambda ignore: {"auto_save_file": False}
+        op.report = MagicMock()
+        context = MagicMock()
+        context.preferences.filepaths.use_relative_paths = True
+        bpy_mock.data.is_saved = True
+        with patch.object(ci, "import_mech", return_value=None) as import_mech:
+            op.execute(context)
+        self.assertNotIn("relpath", import_mech.call_args.kwargs)
+
+
+class TestImportersRequireAFile(unittest.TestCase):
+    """Blender's file browser can't disable its Import button, so with nothing
+    selected the operator gets '<folder>\\.cdf' (or a folder). Each importer
+    must cancel before touching the scene."""
+    CASES = [("MechImporter", ".cdf", "import_mech"),
+             ("PrefabImporter", ".xml", "import_prefab"),
+             ("AssetImporter", ".usda", "import_asset_geometry")]
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addon = sys.modules["io_cryengine_importer"]
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def _run(self, op_name, entry, path):
+        op = getattr(self.addon, op_name)()
+        op.properties = MagicMock(filepath=path)
+        op.report = MagicMock()
+        with patch.object(ci, entry) as importer:
+            result = op.execute(MagicMock())
+        return result, importer, op.report
+
+    def _check_rejected(self, path_for):
+        for op_name, ext, entry in self.CASES:
+            with self.subTest(op_name):
+                result, importer, report = self._run(op_name, entry, path_for(ext))
+                self.assertEqual(result, {'CANCELLED'})
+                importer.assert_not_called()
+                self.assertEqual(report.call_args.args[0], {'ERROR'})
+                self.assertIn(ext, report.call_args.args[1])
+
+    def test_nothing_selected_is_rejected(self):
+        self._check_rejected(lambda ext: os.path.join(self.root, ext))
+
+    def test_folder_is_rejected(self):
+        self._check_rejected(lambda ext: self.root)
+
+    def test_wrong_file_type_is_rejected(self):
+        other = os.path.join(self.root, "notes.txt")
+        open(other, "w").close()
+        self._check_rejected(lambda ext: other)
+
+
+class TestGetBaseDir(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def _file(self, *parts):
+        path = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        return path
+
+    def test_returns_game_root_above_objects(self):
+        cdf = self._file("Game", "Objects", "mechs", "adder", "adder.cdf")
+        self.assertEqual(ci.get_base_dir(cdf), os.path.join(self.root, "Game"))
+
+    def test_returns_game_root_above_prefabs(self):
+        xml = self._file("Game", "Prefabs", "lib.xml")
+        self.assertEqual(ci.get_base_dir(xml), os.path.join(self.root, "Game"))
+
+    def test_returns_none_outside_a_game_tree(self):
+        cdf = self._file("Desktop", "adder.cdf")
+        self.assertIsNone(ci.get_base_dir(cdf))
+
+    def test_import_mech_outside_a_game_tree_stops_before_touching_scene(self):
+        cdf = self._file("Desktop", "adder.cdf")
+        with patch.object(ci.collections, "set_up_collections") as setup:
+            report = ci.import_mech(bpy_mock.context, auto_save_file=False, path=cdf)
+        self.assertEqual(report.severity, 'ERROR')
+        self.assertIn("Objects", report.summary())
+        setup.assert_not_called()
+
+    def test_import_prefab_outside_a_game_tree_stops(self):
+        xml = self._file("Desktop", "lib.xml")
+        with patch.object(ci.prefabs, "import_prefab_library") as library:
+            report = ci.import_prefab(bpy_mock.context, auto_save_file=False, path=xml)
+        self.assertEqual(report.severity, 'ERROR')
+        self.assertIn("Prefabs", report.summary())
+        library.assert_not_called()
+
+
+class TestFindMechAnimations(unittest.TestCase):
+    WALK = r"D:\body\adder_anim_walk_fwd.usda"
+    RUN = r"D:\body\adder_anim_run_fwd.usda"
+
+    def _find(self, pattern="", skeleton="adder"):
+        with patch.object(ci.animations, "get_skeleton_name_from_cdf", return_value=skeleton), \
+             patch.object(ci.animations, "discover_animation_files",
+                          return_value=[self.WALK, self.RUN]) as discover:
+            files = ci.find_mech_animations("adder.cdf", r"D:\body", pattern)
+        return files, discover
+
+    def test_finds_skeleton_clips_in_body_directory(self):
+        files, discover = self._find()
+        discover.assert_called_once_with(r"D:\body", "adder")
+        self.assertEqual(files, [self.WALK, self.RUN])
+
+    def test_filter_limits_clips(self):
+        files, _ = self._find(pattern="walk")
+        self.assertEqual(files, [self.WALK])
+
+    def test_falls_back_to_mech_name_when_cdf_has_no_model(self):
+        _, discover = self._find(skeleton=None)
+        discover.assert_called_once_with(r"D:\body", "adder")
+
+
 if __name__ == "__main__":
     unittest.main()

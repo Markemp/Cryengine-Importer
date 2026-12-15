@@ -44,13 +44,16 @@ def strip_slash(line_split):
     return False
 
 def get_base_dir(filepath):
-    dirpath = filepath
-    if os.path.isfile(filepath):
-        dirpath = os.path.dirname(filepath)
-    if os.path.basename(dirpath).lower() == 'objects' or os.path.basename(dirpath).lower() == 'prefabs':
-        return os.path.abspath(os.path.join(dirpath, os.pardir))
-    else:
-        return get_base_dir(os.path.abspath(os.path.join(dirpath, os.pardir)))
+    """The game root: the parent of the nearest 'Objects' or 'Prefabs'
+    directory above filepath, or None if there isn't one."""
+    dirpath = os.path.abspath(os.path.dirname(filepath) if os.path.isfile(filepath) else filepath)
+    while True:
+        if os.path.basename(dirpath).lower() in ('objects', 'prefabs'):
+            return os.path.dirname(dirpath)
+        parent = os.path.dirname(dirpath)
+        if parent == dirpath:  # reached the drive root
+            return None
+        dirpath = parent
 
 def get_body_dir(filepath):
     return os.path.join(os.path.dirname(filepath), 'body')
@@ -66,7 +69,10 @@ def create_collections():
             bpy.data.collections.new(obj.name)
             collections.move_object_to_collection(obj, obj.name)
 
-def create_IKs(mech):
+# Limbs whose best pole angle still moves them this far from rest get reported.
+IK_REST_DRIFT_WARNING = 0.1
+
+def create_IKs(mech, report=None):
     armature = bones.find_armature_in_objects(bpy.data.objects)
     amt = armature.data
     bpy.context.view_layer.objects.active = armature
@@ -161,15 +167,15 @@ def create_IKs(mech):
     bpy.ops.object.mode_set(mode='POSE')
     bpose = armature.pose
 
-    # Feet: copy rotation from Foot_IK, disable inherit rotation
+    # Feet: match Foot_IK's world rotation (Foot_IK is an exact copy of the
+    # foot, so no offset). Feet keep inheriting rotation so that with the IK
+    # switch off they follow the calf and play retargeted animation exactly.
     for side in ['R', 'L']:
-        amt.bones[f'Bip01_{side}_Foot'].use_inherit_rotation = False
         crc_foot = bpose.bones[f"Bip01_{side}_Foot"].constraints.new('COPY_ROTATION')
         crc_foot.target = armature
         crc_foot.subtarget = f"Foot_IK.{side}"
-        crc_foot.target_space = 'LOCAL_WITH_PARENT'
-        crc_foot.owner_space = 'LOCAL_WITH_PARENT'
-        crc_foot.use_offset = True
+        crc_foot.target_space = 'WORLD'
+        crc_foot.owner_space = 'WORLD'
 
     # Legs: IK on calf with pole target on knee
     for side in ['R', 'L']:
@@ -178,7 +184,6 @@ def create_IKs(mech):
         ik.subtarget = f'Foot_IK.{side}'
         ik.pole_target = armature
         ik.pole_subtarget = f'Knee_IK.{side}'
-        ik.pole_angle = -1.5708  # -π/2
         ik.chain_count = 2
 
     # Arms
@@ -199,7 +204,6 @@ def create_IKs(mech):
             ik.subtarget = f'Hand_IK.{side}'
             ik.pole_target = armature
             ik.pole_subtarget = f'Elbow_IK.{side}'
-            ik.pole_angle = -1.5708  # -π/2
             ik.chain_count = get_chain_count(bpose.bones[upper_arm])
     else:
         for side in ['R', 'L']:
@@ -220,6 +224,14 @@ def create_IKs(mech):
     for bone in ['Foot_IK.R', 'Foot_IK.L', 'Bip01_Pelvis', 'Bip01_Pitch']:
         bpose.bones[bone].use_custom_shape_bone_size = False
 
+    # Pole angles come from the solver: no fixed value or formula holds every
+    # mech's rest pose (a fixed -90° flipped forward knees backward).
+    for bone, drift in bones.fit_pole_angles(armature).items():
+        print(f"IK pole fit: {bone} rest drift {drift:.3f} m")
+        if drift > IK_REST_DRIFT_WARNING and report is not None:
+            report.add_warning(f"IK on {bone} moves it {drift:.2f} m from rest pose")
+
+    bones.add_ik_switch(armature)
     bones.set_bone_collections(armature)
 
 def get_chain_count(bone):
@@ -276,8 +288,8 @@ def set_custom_shapes(armature, mech):
 def import_geometry(usd_file, basedir):
     try:
         objects_before = set(bpy.data.objects)
-        bpy.ops.wm.usd_import(filepath=usd_file, import_skeletons=True, import_meshes=True,
-                               import_materials=True, import_usd_preview=True)
+        utilities.import_usd(usd_file, import_skeletons=True, import_meshes=True,
+                             import_materials=True, import_usd_preview=True)
         objects_after = set(bpy.data.objects)
         new_objects = list(objects_after - objects_before)
         return utilities.cleanup_usd_import(new_objects)
@@ -316,8 +328,8 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
             print('Material: ' + materialname)
             try:
                 objects_before = set(bpy.data.objects)
-                bpy.ops.wm.usd_import(filepath=binding, import_skeletons=True, import_meshes=True,
-                                       import_materials=True, import_usd_preview=True)
+                utilities.import_usd(binding, import_skeletons=True, import_meshes=True,
+                                     import_materials=True, import_usd_preview=True)
                 new_objects = list(set(bpy.data.objects) - objects_before)
             except Exception as e:
                 # Unable to open the file.  Probably not found (like Urbie lights, under purchasable).
@@ -606,7 +618,8 @@ def discover_asset_animations(filepath):
     Returns (anim_files, armature) or ([], None) if none found.
     """
     directory = os.path.dirname(filepath)
-    game_root = get_base_dir(filepath)
+    # Outside a game tree, resolve chrparams paths relative to the asset itself.
+    game_root = get_base_dir(filepath) or directory
     armature = bones.find_armature_in_objects(bpy.data.objects)
     model_name = os.path.splitext(os.path.basename(filepath))[0]
 
@@ -644,6 +657,14 @@ def import_asset(filepath, import_animations=True):
 
     return {'FINISHED'}
 
+def find_mech_animations(cdf_file, bodydir, pattern):
+    """The mech's animation clips (<skeleton>_anim_*.usda in the body
+    directory), filtered by pattern."""
+    skeleton = (animations.get_skeleton_name_from_cdf(cdf_file)
+                or os.path.splitext(os.path.basename(cdf_file))[0])
+    return animations.filter_animation_files(
+        animations.discover_animation_files(bodydir, skeleton), pattern)
+
 def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
                 add_control_bones=True, import_loadouts=True, path):
     print("Import Mech")
@@ -652,6 +673,10 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     cdf_file = path      # The input file
     # Split up path into the variables we want.
     constants.basedir = get_base_dir(path)
+    if constants.basedir is None:
+        report.fail(f"{path} is not under an Objects directory. Import the mech from "
+                    f"the converted game files (…/Objects/mechs/<mech>/<mech>.cdf).")
+        return report
     bodydir = get_body_dir(path)
     mechdir = os.path.dirname(path)
     mech = get_mech_name(path)
@@ -671,6 +696,8 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         report.fail(f"No armature found in {skeleton_file}. Reconvert the mech's "
                     f".chr with Cryengine Converter 2.0+.")
         return report
+    # Match the game's frame rate (30 for MWO) so animation clips play at speed.
+    animations.apply_usd_fps(bpy.context.scene, skeleton_file)
 
     # Create the materials.
     constants.materials = materials.create_materials(matfile, constants.basedir, use_dds, use_tif)
@@ -695,7 +722,7 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
     # Advanced Rigging stuff.  Make bone shapes, IKs, etc.
     if add_control_bones == True:
-        create_IKs(mech)
+        create_IKs(mech, report)
 
     # Ensure there's an active object before switching modes — post-import
     # steps (cockpit/loadout link/unlink) can leave context.active_object as
@@ -715,11 +742,15 @@ def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
                   auto_generate_preview=False, path):
     """Import a Cryengine PrefabsLibrary XML. Texture flags are kept for
     operator-preset compatibility but unused — USD materials drive textures."""
-    set_viewport_shading()
+    report = ImportReport()
     basedir = get_base_dir(path)
+    if basedir is None:
+        report.fail(f"{path} is not under a Prefabs directory. Import the prefab library "
+                    f"from the converted game files (…/Prefabs/<library>.xml).")
+        return report
+    set_viewport_shading()
     print("Basedir: " + basedir)
 
-    report = ImportReport()
     library_name = prefabs.import_prefab_library(path, basedir, report)
 
     if auto_save_file and library_name is not None:

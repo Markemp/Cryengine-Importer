@@ -3,6 +3,7 @@ import tempfile
 import os
 import shutil
 import sys
+import unittest.mock
 from unittest.mock import MagicMock
 
 # Mock Blender modules so we can import animations without Blender
@@ -405,6 +406,67 @@ class TestFilterAnimationFiles(unittest.TestCase):
 
     def test_matches_file_name_not_directory(self):
         self.assertEqual(self.filter("body"), [])
+
+
+class TestGetUsdFps(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def _usda(self, metadata):
+        path = os.path.join(self.test_dir, "clip.usda")
+        with open(path, "w") as f:
+            f.write('#usda 1.0\n(\n' + metadata + ')\n\ndef Xform "root"\n{\n}\n')
+        return path
+
+    def fps(self, metadata):
+        from io_cryengine_importer.animations import get_usd_fps
+        return get_usd_fps(self._usda(metadata))
+
+    def test_reads_time_codes_per_second(self):
+        self.assertEqual(self.fps("    framesPerSecond = 24\n    timeCodesPerSecond = 30\n"), 30.0)
+
+    def test_falls_back_to_frames_per_second(self):
+        self.assertEqual(self.fps("    framesPerSecond = 25\n"), 25.0)
+
+    def test_none_when_unspecified(self):
+        self.assertIsNone(self.fps("    upAxis = \"Z\"\n"))
+
+    def test_ignores_values_after_the_header(self):
+        path = self._usda("    upAxis = \"Z\"\n")
+        with open(path, "a") as f:
+            f.write('def "x" { double timeCodesPerSecond = 60 }\n')
+        from io_cryengine_importer.animations import get_usd_fps
+        self.assertIsNone(get_usd_fps(path))
+
+    def test_none_for_missing_file(self):
+        from io_cryengine_importer.animations import get_usd_fps
+        self.assertIsNone(get_usd_fps(os.path.join(self.test_dir, "missing.usda")))
+
+
+class TestApplyUsdFps(unittest.TestCase):
+    def apply(self, fps):
+        from io_cryengine_importer import animations
+        scene = MagicMock()
+        scene.render.fps, scene.render.fps_base = 24, 1.0
+        with unittest.mock.patch.object(animations, "get_usd_fps", return_value=fps):
+            animations.apply_usd_fps(scene, "adder.usda")
+        return scene.render
+
+    def test_sets_whole_frame_rate(self):
+        render = self.apply(30.0)
+        self.assertEqual((render.fps, render.fps_base), (30, 1.0))
+
+    def test_fractional_rate_uses_fps_base(self):
+        render = self.apply(29.97)
+        self.assertEqual(render.fps, 30)
+        self.assertAlmostEqual(render.fps / render.fps_base, 29.97)
+
+    def test_leaves_scene_alone_when_unknown(self):
+        render = self.apply(None)
+        self.assertEqual((render.fps, render.fps_base), (24, 1.0))
 
 
 if __name__ == "__main__":

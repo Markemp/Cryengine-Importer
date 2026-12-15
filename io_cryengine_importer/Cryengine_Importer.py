@@ -696,6 +696,8 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         report.fail(f"No armature found in {skeleton_file}. Reconvert the mech's "
                     f".chr with Cryengine Converter 2.0+.")
         return report
+    # Match the game's frame rate (30 for MWO) so animation clips play at speed.
+    animations.apply_usd_fps(bpy.context.scene, skeleton_file)
 
     # Create the materials.
     constants.materials = materials.create_materials(matfile, constants.basedir, use_dds, use_tif)

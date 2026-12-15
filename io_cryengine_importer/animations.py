@@ -49,6 +49,36 @@ def filter_animation_files(files, pattern):
             if fnmatch.fnmatch(os.path.basename(f).lower(), pattern.lower())]
 
 
+_USD_FPS = re.compile(r'^\s*(timeCodesPerSecond|framesPerSecond)\s*=\s*([\d.]+)')
+
+
+def get_usd_fps(usda_path):
+    """The frame rate from a .usda file's layer metadata: timeCodesPerSecond
+    (what time samples are keyed in), else framesPerSecond. None if neither
+    is set or the file can't be read. Only the header block is scanned."""
+    found = {}
+    try:
+        with open(usda_path, encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if (i > 0 and line.startswith(")")) or line.startswith("def "):
+                    break
+                m = _USD_FPS.match(line)
+                if m:
+                    found[m.group(1)] = float(m.group(2))
+    except OSError:
+        return None
+    return found.get("timeCodesPerSecond", found.get("framesPerSecond"))
+
+
+def apply_usd_fps(scene, usda_path):
+    """Set the scene frame rate to the .usda's, so clips play at the speed
+    they were authored at. Leaves the scene alone if the file doesn't say."""
+    fps = get_usd_fps(usda_path)
+    if fps:
+        scene.render.fps = round(fps)
+        scene.render.fps_base = round(fps) / fps
+
+
 def get_skeleton_name_from_chrparams(chrparams_path):
     """Return the skeleton name from a chrparams file path.
     The filename stem IS the skeleton name.
@@ -177,7 +207,8 @@ def import_animation(anim_file, main_armature):
     bpy.ops.wm.usd_import(
         filepath=anim_file,
         import_skeletons=True,
-        import_meshes=False
+        import_meshes=False,
+        set_frame_range=False  # each clip would otherwise overwrite the scene range
     )
 
     objects_after = set(bpy.data.objects)
@@ -206,6 +237,11 @@ def import_animation(anim_file, main_armature):
     action_name = os.path.splitext(os.path.basename(anim_file))[0]
     action.name = action_name
     action.use_fake_user = True
+    # Give the action its own range so the Action Editor and NLA strips know
+    # the clip's length independently of the scene range.
+    start, end = action.frame_range
+    action.use_frame_range = True
+    action.frame_start, action.frame_end = start, end
     print(f"  Action: {action.name}")
 
     # Delete all imported objects (skeleton, empties)

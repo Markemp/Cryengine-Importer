@@ -45,19 +45,17 @@ def import_armature(rig, mech_name):
         auxiliary_prefixes = ('target', 'bolton')
         for eb in armature.data.edit_bones:
             children = list(eb.children)
-            if children:
-                filtered = [c for c in children if not c.name.lower().startswith(auxiliary_prefixes)]
-                if not filtered:
-                    filtered = children
-                if len(filtered) == 1:
-                    eb.tail = filtered[0].head.copy()
-                else:
-                    centroid = Vector((0, 0, 0))
-                    for child in filtered:
-                        centroid += child.head
-                    centroid /= len(filtered)
-                    eb.tail = centroid
-            eb.roll = 0
+            filtered = [c for c in children if not c.name.lower().startswith(auxiliary_prefixes)]
+            tail = utilities.aim_tail(eb.head, [c.head for c in (filtered or children)])
+            if tail is not None:
+                eb.tail = tail
+                eb.roll = 0
+            elif children:
+                # Child sits on top of this bone: keep the USD orientation rather
+                # than aiming at a point ~0 away (a random bend axis for IK).
+                continue
+            else:
+                eb.roll = 0
         bpy.ops.object.mode_set(mode='OBJECT')
 
         # Move armature to Mech collection

@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import ik_pole_angle, normalize_part_name, pole_position, select_root_mesh
+from io_cryengine_importer.utilities import aim_tail, ik_pole_angle, normalize_part_name, pole_position, select_root_mesh
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -124,6 +124,27 @@ class TestPolePosition(unittest.TestCase):
 
     def test_straight_limb_has_no_bend_direction(self):
         self.assertIsNone(pole_position(self.HIP, (0, 0, 5), self.FOOT, 4))
+
+
+class TestAimTail(unittest.TestCase):
+    HEAD = (0, 0, 10)
+
+    def test_single_child_head(self):
+        self.assertEqual(aim_tail(self.HEAD, [(0, 0, 8)]), (0, 0, 8))
+
+    def test_centroid_of_several_children(self):
+        self.assertEqual(aim_tail(self.HEAD, [(1, 0, 8), (-1, 0, 8)]), (0, 0, 8))
+
+    def test_no_children_keeps_original(self):
+        self.assertIsNone(aim_tail(self.HEAD, []))
+
+    def test_child_on_top_of_head_keeps_original(self):
+        # e.g. MWO ForearmPitch -> Elbow, 0.26 mm apart: aiming there gives a
+        # random direction, so the bone keeps its USD orientation instead.
+        self.assertIsNone(aim_tail(self.HEAD, [(0.0002, 0, 10.0001)]))
+
+    def test_just_over_the_threshold_is_aimed(self):
+        self.assertEqual(aim_tail(self.HEAD, [(0, 0, 9.998)]), (0, 0, 9.998))
 
 
 if __name__ == "__main__":

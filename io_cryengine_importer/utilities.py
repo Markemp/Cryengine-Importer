@@ -51,6 +51,20 @@ def ik_pole_angle(base_head, base_x_axis, base_y_axis, target, pole):
                       / math.sqrt(dot(base_y_axis, base_y_axis)),
                       dot(base_x_axis, projected_pole_axis))
 
+MIN_BONE_LENGTH = 0.001  # 1 mm: anything shorter points in a meaningless direction
+
+def aim_tail(head, child_heads, min_length=MIN_BONE_LENGTH):
+    """Where a bone's tail should go so bones form readable chains: its child's
+    head, or the centroid of several. None means keep the bone's original
+    (USD) tail and roll: there are no children, or they start on top of the
+    head, so aiming at them would give a near-zero bone with a random axis."""
+    if not child_heads:
+        return None
+    target = tuple(sum(c[i] for c in child_heads) / len(child_heads) for i in range(3))
+    if math.dist(head, target) < min_length:
+        return None
+    return target
+
 def pole_position(root, joint, end, distance):
     """Where to put a 2-bone IK pole so it matches the limb's current bend:
     `distance` out from the joint (knee/elbow), perpendicular to root->end, on

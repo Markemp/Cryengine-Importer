@@ -44,13 +44,16 @@ def strip_slash(line_split):
     return False
 
 def get_base_dir(filepath):
-    dirpath = filepath
-    if os.path.isfile(filepath):
-        dirpath = os.path.dirname(filepath)
-    if os.path.basename(dirpath).lower() == 'objects' or os.path.basename(dirpath).lower() == 'prefabs':
-        return os.path.abspath(os.path.join(dirpath, os.pardir))
-    else:
-        return get_base_dir(os.path.abspath(os.path.join(dirpath, os.pardir)))
+    """The game root: the parent of the nearest 'Objects' or 'Prefabs'
+    directory above filepath, or None if there isn't one."""
+    dirpath = os.path.abspath(os.path.dirname(filepath) if os.path.isfile(filepath) else filepath)
+    while True:
+        if os.path.basename(dirpath).lower() in ('objects', 'prefabs'):
+            return os.path.dirname(dirpath)
+        parent = os.path.dirname(dirpath)
+        if parent == dirpath:  # reached the drive root
+            return None
+        dirpath = parent
 
 def get_body_dir(filepath):
     return os.path.join(os.path.dirname(filepath), 'body')
@@ -615,7 +618,8 @@ def discover_asset_animations(filepath):
     Returns (anim_files, armature) or ([], None) if none found.
     """
     directory = os.path.dirname(filepath)
-    game_root = get_base_dir(filepath)
+    # Outside a game tree, resolve chrparams paths relative to the asset itself.
+    game_root = get_base_dir(filepath) or directory
     armature = bones.find_armature_in_objects(bpy.data.objects)
     model_name = os.path.splitext(os.path.basename(filepath))[0]
 
@@ -676,6 +680,10 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     cdf_file = path      # The input file
     # Split up path into the variables we want.
     constants.basedir = get_base_dir(path)
+    if constants.basedir is None:
+        report.fail(f"{path} is not under an Objects directory. Import the mech from "
+                    f"the converted game files (…/Objects/mechs/<mech>/<mech>.cdf).")
+        return report
     bodydir = get_body_dir(path)
     mechdir = os.path.dirname(path)
     mech = get_mech_name(path)
@@ -743,11 +751,15 @@ def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
                   auto_generate_preview=False, path):
     """Import a Cryengine PrefabsLibrary XML. Texture flags are kept for
     operator-preset compatibility but unused — USD materials drive textures."""
-    set_viewport_shading()
+    report = ImportReport()
     basedir = get_base_dir(path)
+    if basedir is None:
+        report.fail(f"{path} is not under a Prefabs directory. Import the prefab library "
+                    f"from the converted game files (…/Prefabs/<library>.xml).")
+        return report
+    set_viewport_shading()
     print("Basedir: " + basedir)
 
-    report = ImportReport()
     library_name = prefabs.import_prefab_library(path, basedir, report)
 
     if auto_save_file and library_name is not None:

@@ -70,6 +70,48 @@ class TestImportMechSkeletonGuard(unittest.TestCase):
         geometry.assert_not_called()
 
 
+class TestGetBaseDir(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def _file(self, *parts):
+        path = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        return path
+
+    def test_returns_game_root_above_objects(self):
+        cdf = self._file("Game", "Objects", "mechs", "adder", "adder.cdf")
+        self.assertEqual(ci.get_base_dir(cdf), os.path.join(self.root, "Game"))
+
+    def test_returns_game_root_above_prefabs(self):
+        xml = self._file("Game", "Prefabs", "lib.xml")
+        self.assertEqual(ci.get_base_dir(xml), os.path.join(self.root, "Game"))
+
+    def test_returns_none_outside_a_game_tree(self):
+        cdf = self._file("Desktop", "adder.cdf")
+        self.assertIsNone(ci.get_base_dir(cdf))
+
+    def test_import_mech_outside_a_game_tree_stops_before_touching_scene(self):
+        cdf = self._file("Desktop", "adder.cdf")
+        with patch.object(ci.collections, "set_up_collections") as setup:
+            report = ci.import_mech(bpy_mock.context, auto_save_file=False, path=cdf)
+        self.assertEqual(report.severity, 'ERROR')
+        self.assertIn("Objects", report.summary())
+        setup.assert_not_called()
+
+    def test_import_prefab_outside_a_game_tree_stops(self):
+        xml = self._file("Desktop", "lib.xml")
+        with patch.object(ci.prefabs, "import_prefab_library") as library:
+            report = ci.import_prefab(bpy_mock.context, auto_save_file=False, path=xml)
+        self.assertEqual(report.severity, 'ERROR')
+        self.assertIn("Prefabs", report.summary())
+        library.assert_not_called()
+
+
 class TestImportMechAnimations(unittest.TestCase):
     WALK = r"D:\body\adder_anim_walk_fwd.usda"
     RUN = r"D:\body\adder_anim_run_fwd.usda"

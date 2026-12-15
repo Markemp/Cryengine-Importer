@@ -173,9 +173,6 @@ class MechImporter(bpy.types.Operator, ImportHelper):
                                             "check_extension",
                                             "axis_forward",
                                             "axis_up"))
-        if bpy.data.is_saved and context.preferences.filepaths.use_relative_paths:
-            import os
-            keywords["relpath"] = os.path.dirname(bpy.data.filepath)
         fdir = self.properties.filepath
         keywords["path"] = fdir
         self.add_control_bones

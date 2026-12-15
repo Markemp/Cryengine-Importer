@@ -70,6 +70,27 @@ class TestImportMechSkeletonGuard(unittest.TestCase):
         geometry.assert_not_called()
 
 
+class TestMechImporterOperator(unittest.TestCase):
+    def test_saved_file_with_relative_paths_does_not_pass_relpath(self):
+        # import_mech takes no relpath; passing it raised TypeError whenever the
+        # .blend was saved and relative paths were enabled.
+        addon = sys.modules["io_cryengine_importer"]
+        op = addon.MechImporter()
+        op.texture_type = 'ON'
+        op.auto_save_file = False
+        op.add_control_bones = True
+        op.import_animations = False
+        op.properties = MagicMock(filepath=r"D:\Game\Objects\mechs\adder\adder.cdf")
+        op.as_keywords = lambda ignore: {"auto_save_file": False}
+        op.report = MagicMock()
+        context = MagicMock()
+        context.preferences.filepaths.use_relative_paths = True
+        bpy_mock.data.is_saved = True
+        with patch.object(ci, "import_mech", return_value=None) as import_mech:
+            op.execute(context)
+        self.assertNotIn("relpath", import_mech.call_args.kwargs)
+
+
 class TestGetBaseDir(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()

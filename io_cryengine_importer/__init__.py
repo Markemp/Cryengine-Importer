@@ -42,6 +42,7 @@ _anim_import_state = {
     "armature": None,
     "asset_name": "",
     "save_path": None,  # auto-save target once all clips are in
+    "in_place": False,  # take each clip's ground travel out of the root bone
 }
 
 def _selected_file_ok(op):
@@ -112,6 +113,7 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
                     _anim_import_state["armature"] = armature
                     _anim_import_state["asset_name"] = os.path.basename(filepath)
                     _anim_import_state["save_path"] = None
+                    _anim_import_state["in_place"] = False
                     bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
 
         return {'FINISHED'}
@@ -158,6 +160,12 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         name="Filter",
         description="Filename pattern to filter animations (e.g. walk, *run_fwd*)",
         default="")
+    in_place_animations: BoolProperty(
+        name="In Place",
+        description="Hold the root bone at its first frame so clips play in place, as the game does. "
+                    "Each clip's motion is kept on its action as root_distance, root_speed, "
+                    "root_travel and root_turn",
+        default=True)
     texture_type: EnumProperty(
         name="Texture Type",
         description="Identify the type of texture file imported into the Texture nodes.",
@@ -186,6 +194,7 @@ class MechImporter(bpy.types.Operator, ImportHelper):
                                             "filter_glob",
                                             "import_animations",
                                             "animation_filter",
+                                            "in_place_animations",
                                             "path_mode",
                                             "filepath",
                                             "check_extension",
@@ -213,6 +222,7 @@ class MechImporter(bpy.types.Operator, ImportHelper):
             _anim_import_state["armature"] = armature
             _anim_import_state["asset_name"] = os.path.basename(fdir)
             _anim_import_state["save_path"] = save_path
+            _anim_import_state["in_place"] = self.in_place_animations
             bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
         elif save_path:
             Cryengine_Importer.save_file(save_path)
@@ -236,6 +246,7 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         sub = layout.column()
         sub.enabled = self.import_animations
         sub.prop(self, "animation_filter")
+        sub.prop(self, "in_place_animations")
 
 @orientation_helper(axis_forward='Y', axis_up='Z')
 class PrefabImporter(bpy.types.Operator, ImportHelper):
@@ -312,6 +323,8 @@ class AnimationImportModal(bpy.types.Operator):
         self._armature = _anim_import_state["armature"]
         self._asset_name = _anim_import_state["asset_name"]
         self._save_path = _anim_import_state["save_path"]
+        self._in_place = _anim_import_state["in_place"]
+        self._actions = []
         self._total = len(self._anim_files)
         self._index = 0
         self._imported = 0
@@ -354,9 +367,10 @@ class AnimationImportModal(bpy.types.Operator):
                     f"{self._asset_name} — Importing animation "
                     f"{self._index + 1}/{self._total}: {anim_name}")
 
-            action = animations.import_animation(anim_file, self._armature)
+            action = animations.import_animation(anim_file, self._armature, self._in_place)
             if action:
                 self._imported += 1
+                self._actions.append(action)
 
             self._index += 1
 
@@ -366,6 +380,7 @@ class AnimationImportModal(bpy.types.Operator):
         context.window_manager.event_timer_remove(self._timer)
         if self._area:
             self._area.header_text_set(None)
+        animations.orient_root_travel(self._actions)
         # Saved on cancel too: the mech and the clips imported so far are kept.
         if self._save_path:
             Cryengine_Importer.save_file(self._save_path)

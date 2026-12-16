@@ -368,22 +368,37 @@ def _ik_switch_constraints(armature):
                 yield pb, con
 
 
+def _ik_switch_variable(driver, armature):
+    """Add a driver variable that reads the armature's ik_fk switch."""
+    var = driver.variables.new()
+    var.name = "ik"
+    var.type = 'SINGLE_PROP'
+    var.targets[0].id_type = 'OBJECT'
+    var.targets[0].id = armature
+    var.targets[0].data_path = f'["{IK_FK_PROP}"]'
+    return var
+
+
 def add_ik_switch(armature):
     """Add an `ik_fk` property (1 = IK controls drive the limbs, 0 = the
     action's FK keys do) and drive every IK rig constraint's influence by it.
-    Starts at 0 so imported clips play; Snap IK to Animation switches to IK
-    without a jump."""
+    The control bones show only while it is above 0, so which mode the rig is
+    in can be seen (this overrides the collection's eye toggle). Starts at 0
+    so imported clips play; Snap IK to Animation switches to IK without a
+    jump. Run after set_bone_collections."""
     armature[IK_FK_PROP] = 0.0
     armature.id_properties_ui(IK_FK_PROP).update(
         min=0.0, max=1.0, description="1 = pose limbs with IK controls, 0 = play animation (FK)")
     for _, con in _ik_switch_constraints(armature):
         driver = con.driver_add("influence").driver
         driver.type = 'AVERAGE'
-        var = driver.variables.new()
-        var.type = 'SINGLE_PROP'
-        var.targets[0].id_type = 'OBJECT'
-        var.targets[0].id = armature
-        var.targets[0].data_path = f'["{IK_FK_PROP}"]'
+        _ik_switch_variable(driver, armature)
+
+    control = armature.data.collections_all.get(constants.CONTROL_BONES_COLLECTION)
+    if control:
+        driver = armature.data.driver_add(control.path_from_id("is_visible")).driver
+        driver.type = 'SCRIPTED'
+        driver.expression = f"{_ik_switch_variable(driver, armature).name} > 0"
 
 
 def snap_ik_to_fk(armature):

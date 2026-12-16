@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh
+from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh, tail_at_length
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -95,6 +95,27 @@ class TestPolePosition(unittest.TestCase):
 
     def test_straight_limb_has_no_bend_direction(self):
         self.assertIsNone(pole_position(self.HIP, (0, 0, 5), self.FOOT, 4))
+
+
+class TestTailAtLength(unittest.TestCase):
+    """A control bone copied from the bone it drives keeps that bone's
+    direction (so their local axes match) at a fixed widget-friendly length."""
+
+    def assertVec(self, a, b):
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y)
+
+    def test_shortens_along_the_bone(self):
+        self.assertVec(tail_at_length((1, 2, 3), (5, 2, 3), 1.0), (2, 2, 3))
+
+    def test_lengthens_along_the_bone(self):
+        self.assertVec(tail_at_length((0, 0, 0), (0, -0.5, 0), 2.0), (0, -2, 0))
+
+    def test_diagonal(self):
+        self.assertVec(tail_at_length((0, 0, 0), (3, 4, 0), 1.0), (0.6, 0.8, 0))
+
+    def test_zero_length_bone_points_forward(self):
+        self.assertVec(tail_at_length((1, 1, 1), (1, 1, 1), 1.0), (1, 2, 1))
 
 
 class TestAimTail(unittest.TestCase):

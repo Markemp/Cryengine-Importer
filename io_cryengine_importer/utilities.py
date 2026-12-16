@@ -54,6 +54,14 @@ def aim_tail(head, child_heads, min_length=MIN_BONE_LENGTH):
         return None
     return target
 
+def tail_at_length(head, tail, length):
+    """A tail `length` from head along the head->tail direction; forward
+    (+Y) when the bone has no length to give a direction."""
+    d = math.dist(head, tail)
+    if d == 0:
+        return (head[0], head[1] + length, head[2])
+    return tuple(h + (t - h) * length / d for h, t in zip(head, tail))
+
 def minimize_angle(error, steps=24, levels=4):
     """The angle in (-pi, pi] where error(angle) is smallest: a full-circle
     scan in 15 deg steps, then finer scans around the best (1.25, ~0.1,

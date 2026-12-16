@@ -469,5 +469,138 @@ class TestApplyUsdFps(unittest.TestCase):
         self.assertEqual((render.fps, render.fps_base), (24, 1.0))
 
 
+class TestMeasureRootMotion(unittest.TestCase):
+    """Ground distance and speed, and net (x, y, z) travel, from root
+    positions in armature space."""
+
+    def test_straight_walk(self):
+        from io_cryengine_importer.animations import measure_root_motion
+        m = measure_root_motion([(0, 0, 0), (0, 4, 0), (0, 8, 0)], 2.0)
+        self.assertAlmostEqual(m["distance"], 8)
+        self.assertAlmostEqual(m["speed"], 4)
+        self.assertEqual(m["travel"], (0, 8, 0))
+
+    def test_ignores_vertical_bob(self):
+        from io_cryengine_importer.animations import measure_root_motion
+        m = measure_root_motion([(0, 0, 0), (0, 4, 1), (0, 8, 0)], 2.0)
+        self.assertAlmostEqual(m["distance"], 8)
+
+    def test_climb_is_kept_in_travel(self):
+        from io_cryengine_importer.animations import measure_root_motion
+        m = measure_root_motion([(0, 0, 0), (0, 0, 6), (0, 0, 12.7)], 1.0)
+        self.assertEqual(m["travel"], (0, 0, 12.7))
+        self.assertEqual(m["distance"], 0)
+
+    def test_curved_path_sums_segments(self):
+        from io_cryengine_importer.animations import measure_root_motion
+        m = measure_root_motion([(0, 0, 0), (1, 0, 0), (1, 1, 0)], 1.0)
+        self.assertAlmostEqual(m["distance"], 2)
+        self.assertEqual(m["travel"], (1, 1, 0))
+
+    def test_standing_clip_is_zero(self):
+        from io_cryengine_importer.animations import measure_root_motion
+        m = measure_root_motion([(0, 0, 3)] * 4, 1.0)
+        self.assertEqual((m["distance"], m["speed"], m["travel"]), (0, 0, (0, 0, 0)))
+
+    def test_no_keys_or_no_duration(self):
+        from io_cryengine_importer.animations import measure_root_motion
+        self.assertEqual(measure_root_motion([], 1.0)["travel"], (0, 0, 0))
+        self.assertEqual(measure_root_motion([(0, 0, 0), (0, 1, 0)], 0)["speed"], 0)
+
+
+def _yaw(degrees):
+    import math
+    h = math.radians(degrees) / 2
+    return (math.cos(h), 0.0, 0.0, math.sin(h))
+
+
+class TestMeasureRootTurn(unittest.TestCase):
+    """Net turn about the vertical axis (radians, counter-clockwise positive)
+    from root rotations in armature space (w, x, y, z)."""
+
+    def test_left_and_right_turns(self):
+        import math
+        from io_cryengine_importer.animations import measure_root_turn
+        self.assertAlmostEqual(measure_root_turn([_yaw(a) for a in (0, 30, 68)]), math.radians(68))
+        self.assertAlmostEqual(measure_root_turn([_yaw(a) for a in (0, -30, -68)]), math.radians(-68))
+
+    def test_no_turn(self):
+        from io_cryengine_importer.animations import measure_root_turn
+        self.assertEqual(measure_root_turn([_yaw(0)] * 3), 0)
+        self.assertEqual(measure_root_turn([]), 0)
+
+    def test_turn_past_half_a_circle_adds_up(self):
+        import math
+        from io_cryengine_importer.animations import measure_root_turn
+        self.assertAlmostEqual(measure_root_turn([_yaw(a) for a in (0, 90, 170, 190, 270)]),
+                               math.radians(270))
+
+
+class TestIsAdditiveClip(unittest.TestCase):
+    def test_additive_names(self):
+        from io_cryengine_importer.animations import is_additive_clip
+        self.assertTrue(is_additive_clip("adder_anim_additive_hit_react_front"))
+        self.assertTrue(is_additive_clip("Raven_Anim_Additive_Recoil.001"))
+        self.assertFalse(is_additive_clip("adder_anim_walk_fwd"))
+
+
+class TestHoldKeys(unittest.TestCase):
+    """In Place holds the root at its first key (keeping, e.g., the walk
+    clips' constant -90 deg Bip01 offset) instead of snapping it to rest."""
+
+    class Key:
+        def __init__(self, frame, value):
+            self.co = [frame, value]
+            self.handle_left = [frame - 1, value - 0.5]
+            self.handle_right = [frame + 1, value + 0.5]
+
+    def test_every_key_and_handle_takes_the_first_value(self):
+        from io_cryengine_importer.animations import hold_keys
+        w = [self.Key(f, v) for f, v in [(0, 0.7), (5, 0.9), (10, 1.0)]]
+        z = [self.Key(f, v) for f, v in [(0, -0.7), (5, -0.4), (10, 0.0)]]
+        curves = [MagicMock(), MagicMock()]
+        hold_keys(curves, list(zip(w, z)))
+        for comp, first in ((w, 0.7), (z, -0.7)):
+            for k in comp:
+                self.assertEqual(
+                    (k.co[1], k.handle_left[1], k.handle_right[1]), (first, first, first))
+        self.assertEqual([k.co[0] for k in w], [0, 5, 10])  # frames untouched
+        for fc in curves:
+            fc.update.assert_called_once()
+
+
+class TestOrientTravels(unittest.TestCase):
+    """Turn every clip's travel so the mech's walk_fwd goes +Y (the Raven's
+    source clips travel along -X). Height is unchanged."""
+
+    def assertVec(self, a, b):
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y, places=5)
+
+    def test_turns_all_clips_by_the_walk_fwd_correction(self):
+        from io_cryengine_importer.animations import orient_travels
+        out = orient_travels({"raven_anim_walk_fwd": (-8, 0, 0),
+                              "raven_anim_walk_bwd": (8, 0, 0),
+                              "raven_anim_stand_to_walk_fwd": (-2, 0, 1)})
+        self.assertVec(out["raven_anim_walk_fwd"], (0, 8, 0))
+        self.assertVec(out["raven_anim_walk_bwd"], (0, -8, 0))
+        self.assertVec(out["raven_anim_stand_to_walk_fwd"], (0, 2, 1))
+
+    def test_already_forward_is_unchanged(self):
+        from io_cryengine_importer.animations import orient_travels
+        out = orient_travels({"adder_anim_walk_fwd": (0, 8, 0), "adder_anim_walk_bwd": (0, -8, 0)})
+        self.assertVec(out["adder_anim_walk_bwd"], (0, -8, 0))
+
+    def test_no_walk_fwd_or_standing_walk_fwd_leaves_travels_alone(self):
+        from io_cryengine_importer.animations import orient_travels
+        self.assertEqual(orient_travels({"x_anim_run_fwd": (-8, 0, 0)}), {"x_anim_run_fwd": (-8, 0, 0)})
+        self.assertEqual(orient_travels({"x_anim_walk_fwd": (0, 0, 2), "x_anim_run_fwd": (-8, 0, 0)})["x_anim_run_fwd"], (-8, 0, 0))
+
+    def test_reimported_walk_fwd_still_counts(self):
+        from io_cryengine_importer.animations import orient_travels
+        out = orient_travels({"raven_anim_walk_fwd.001": (-8, 0, 0)})
+        self.assertVec(out["raven_anim_walk_fwd.001"], (0, 8, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

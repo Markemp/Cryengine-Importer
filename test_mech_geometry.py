@@ -147,5 +147,15 @@ class TestImportUsd(unittest.TestCase):
             filepath="adder.usda", import_meshes=True, set_frame_range=False)
 
 
+class TestAddIkSwitch(unittest.TestCase):
+    def test_starts_on_animation(self):
+        """Most users play the imported clips, so the switch starts at 0 (FK)."""
+        from io_cryengine_importer.bones import IK_FK_PROP, add_ik_switch
+        armature = MagicMock()
+        armature.pose.bones = []
+        add_ik_switch(armature)
+        armature.__setitem__.assert_called_once_with(IK_FK_PROP, 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

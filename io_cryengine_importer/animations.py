@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import glob
@@ -5,7 +6,7 @@ import fnmatch
 import xml.etree.ElementTree as ET
 import bpy
 from .CryXmlB.CryXmlReader import CryXmlSerializer
-from . import utilities
+from . import constants, utilities
 
 # Names in chrparams AnimationList that are metadata, not animation files
 _CHRPARAMS_SPECIAL_NAMES = frozenset({
@@ -37,6 +38,45 @@ def retarget_rotation(c, q):
 def retarget_location(c, loc):
     """Move a pose location key into the mech bone's rest space: c^-1 * loc."""
     return _quat_mul(_quat_mul(_quat_inv(c), (0.0, *loc)), c)[1:]
+
+
+def measure_root_motion(points, seconds):
+    """Travel of a clip from its root positions in armature space: distance
+    along the ground path, speed, and net (x, y, z) travel."""
+    distance = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
+    travel = tuple(e - s for s, e in zip(points[0], points[-1])) if points else (0, 0, 0)
+    return {"distance": distance,
+            "speed": distance / seconds if seconds else 0,
+            "travel": travel}
+
+
+def measure_root_turn(quats):
+    """Net turn about the vertical axis (radians, counter-clockwise positive)
+    from root rotations in armature space, unwrapped so turns past half a
+    circle add up."""
+    yaws = [math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) for w, x, y, z in quats]
+    return sum((b - a + math.pi) % (2 * math.pi) - math.pi for a, b in zip(yaws, yaws[1:]))
+
+
+def is_additive_clip(name):
+    """Additive clips hold deltas to layer onto another clip, not poses."""
+    return "additive" in name.lower()
+
+
+_WALK_FWD = re.compile(r'_anim_walk_fwd(\.\d+)?$', re.IGNORECASE)
+
+
+def orient_travels(travels):
+    """Turn each clip's (x, y) travel so the mech's walk_fwd clip goes +Y.
+    The root track's direction depends on how each source scene was set up
+    (the Raven's walks along -X), so only one mech's own walk_fwd says which
+    way is forward. Without a moving walk_fwd the travels are left alone."""
+    fwd = next((t for name, t in travels.items() if _WALK_FWD.search(name)), None)
+    if not fwd or not any(fwd[:2]):
+        return dict(travels)
+    turn = math.atan2(fwd[0], fwd[1])  # angle that takes fwd onto +Y
+    cos, sin = math.cos(turn), math.sin(turn)
+    return {name: (x * cos - y * sin, x * sin + y * cos, z) for name, (x, y, z) in travels.items()}
 
 
 def filter_animation_files(files, pattern):
@@ -196,7 +236,7 @@ def discover_animation_files(directory, skeleton_name):
     return sorted(glob.glob(pattern))
 
 
-def import_animation(anim_file, main_armature):
+def import_animation(anim_file, main_armature, in_place=False):
     """Import a single animation USDA, extract the Action, assign it to the
     main armature, and clean up the imported skeleton.
     Returns the Action, or None on failure.
@@ -228,6 +268,9 @@ def import_animation(anim_file, main_armature):
     anim_armature = next((o for o in new_objects if o.type == 'ARMATURE'), None)
     if anim_armature and main_armature:
         retarget_action(action, anim_armature, main_armature)
+    if main_armature:
+        render = bpy.context.scene.render
+        apply_root_motion(action, main_armature, in_place, render.fps / render.fps_base)
 
     # Rename action from USD prim name to filename-derived name
     action_name = os.path.splitext(os.path.basename(anim_file))[0]
@@ -250,11 +293,9 @@ def import_animation(anim_file, main_armature):
 _BONE_PATH = re.compile(r'^pose\.bones\["(.+)"\]\.(location|rotation_quaternion)$')
 
 
-def retarget_action(action, anim_armature, main_armature):
-    """Rewrite the action's location and quaternion keys from anim_armature's
-    rest space into main_armature's, in place. Both armatures must share joint
-    positions. Bones that only one armature has are left alone."""
-    curves = {}  # (bone, prop) -> fcurves ordered by array_index
+def _bone_curves(action):
+    """{(bone, 'location' | 'rotation_quaternion'): {array_index: fcurve}}"""
+    curves = {}
     for layer in action.layers:
         for strip in layer.strips:
             for bag in strip.channelbags:
@@ -262,37 +303,105 @@ def retarget_action(action, anim_armature, main_armature):
                     m = _BONE_PATH.match(fc.data_path)
                     if m:
                         curves.setdefault(m.groups(), {})[fc.array_index] = fc
+    return curves
 
-    for (bone, prop), by_index in curves.items():
+
+def _keys_together(by_index, size):
+    """The keys of all components frame by frame, or None unless every
+    component is keyed on the same frames."""
+    comps = [by_index.get(i) for i in range(size)]
+    if None in comps:
+        return None
+    frames = {tuple(k.co[0] for k in fc.keyframe_points) for fc in comps}
+    if len(frames) != 1:
+        return None
+    return comps, list(zip(*(fc.keyframe_points for fc in comps)))
+
+
+def _map_keys(comps, keys, convert):
+    """Apply a linear map to keyframe values and both handles; linear maps
+    keep the curves exact."""
+    for ks in keys:
+        for attr in ('co', 'handle_left', 'handle_right'):
+            for k, v in zip(ks, convert([getattr(k, attr)[1] for k in ks])):
+                getattr(k, attr)[1] = v
+    for fc in comps:
+        fc.update()
+
+
+def hold_keys(comps, keys):
+    """Flatten the curves at their first key's values."""
+    first = [k.co[1] for k in keys[0]]
+    _map_keys(comps, keys, lambda values: first)
+
+
+def retarget_action(action, anim_armature, main_armature):
+    """Rewrite the action's location and quaternion keys from anim_armature's
+    rest space into main_armature's, in place. Both armatures must share joint
+    positions. Bones that only one armature has are left alone."""
+    for (bone, prop), by_index in _bone_curves(action).items():
         if bone not in anim_armature.data.bones or bone not in main_armature.data.bones:
             continue
-        size = 4 if prop == 'rotation_quaternion' else 3
-        comps = [by_index.get(i) for i in range(size)]
-        frames = [tuple(k.co[0] for k in fc.keyframe_points) if fc else None for fc in comps]
-        if None in comps or len(set(frames)) != 1:
+        together = _keys_together(by_index, 4 if prop == 'rotation_quaternion' else 3)
+        if together is None:
             print(f"  Skipping {bone}.{prop}: components not keyed on the same frames")
             continue
+        comps, keys = together
 
         rest_a = anim_armature.data.bones[bone].matrix_local.to_3x3()
         rest_m = main_armature.data.bones[bone].matrix_local.to_3x3()
         c = tuple((rest_a.inverted() @ rest_m).to_quaternion())
         convert = retarget_rotation if prop == 'rotation_quaternion' else retarget_location
-
-        # The map is linear, so applying it to values and handles keeps the curves exact.
-        for i in range(len(frames[0])):
-            keys = [fc.keyframe_points[i] for fc in comps]
-            for attr in ('co', 'handle_left', 'handle_right'):
-                values = convert(c, [getattr(k, attr)[1] for k in keys])
-                for k, v in zip(keys, values):
-                    getattr(k, attr)[1] = v
-        for fc in comps:
-            fc.update()
+        _map_keys(comps, keys, lambda values: convert(c, values))
 
     for slot in action.slots:
         slot.name_display = main_armature.name
 
 
-def import_all_animations_from_files(anim_files, main_armature):
+def apply_root_motion(action, armature, in_place, fps):
+    """Store the clip's root motion on the action as custom properties
+    (root_distance in m, root_speed in m/s, root_travel as armature
+    (x, y, z), root_turn in radians) and, if in_place, hold the root bone at
+    its first key. Not at rest: locomotion clips turn Bip01 -90 deg about Z
+    and the pelvis +90, so dropping the root's offset would turn the whole
+    mech sideways. Additive clips
+    hold deltas, not poses, and are left alone."""
+    root = constants.ROOT_NAME
+    if is_additive_clip(action.name) or root not in armature.data.bones:
+        return
+    curves = _bone_curves(action)
+    c = tuple(armature.data.bones[root].matrix_local.to_quaternion())
+    # Pose keys are in the bone's rest frame; c takes them to armature space.
+    location = _keys_together(curves.get((root, 'location'), {}), 3)
+    if location:
+        comps, keys = location
+        points = [retarget_location(_quat_inv(c), [k.co[1] for k in ks]) for ks in keys]
+        seconds = (keys[-1][0].co[0] - keys[0][0].co[0]) / fps if fps else 0
+        motion = measure_root_motion(points, seconds)
+        action["root_distance"] = motion["distance"]
+        action["root_speed"] = motion["speed"]
+        action["root_travel"] = motion["travel"]
+        if in_place:
+            hold_keys(comps, keys)
+    rotation = _keys_together(curves.get((root, 'rotation_quaternion'), {}), 4)
+    if rotation:
+        comps, keys = rotation
+        quats = [retarget_rotation(_quat_inv(c), [k.co[1] for k in ks]) for ks in keys]
+        action["root_turn"] = measure_root_turn(quats)
+        if in_place:
+            hold_keys(comps, keys)
+
+
+def orient_root_travel(actions):
+    """Turn the stored travel of a mech's clips so its walk_fwd goes +Y;
+    run once all of the mech's clips are in."""
+    by_name = {a.name: a for a in actions if "root_travel" in a}
+    measured = {name: tuple(a["root_travel"]) for name, a in by_name.items()}
+    for name, travel in orient_travels(measured).items():
+        by_name[name]["root_travel"] = travel
+
+
+def import_all_animations_from_files(anim_files, main_armature, in_place=False):
     """Import a list of animation USDA files.
     Returns a list of imported Actions.
     """
@@ -303,9 +412,10 @@ def import_all_animations_from_files(anim_files, main_armature):
     print(f"Importing {len(anim_files)} animation files")
     actions = []
     for anim_file in anim_files:
-        action = import_animation(anim_file, main_armature)
+        action = import_animation(anim_file, main_armature, in_place)
         if action:
             actions.append(action)
+    orient_root_travel(actions)
 
     print(f"Imported {len(actions)} animations")
     return actions

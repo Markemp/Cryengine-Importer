@@ -91,13 +91,23 @@ def set_bone_collections(armature):
     if deform_collection is None:
         deform_collection = armature.data.collections.new(name=constants.DEFORM_BONES_COLLECTION)
     
+    root_collection = armature.data.collections.get(constants.ROOT_BONE_COLLECTION)
+    if root_collection is None:
+        root_collection = armature.data.collections.new(name=constants.ROOT_BONE_COLLECTION)
+
     # Set visibility
     deform_collection.is_visible = False
     control_collection.is_visible = True
+    root_collection.is_visible = True
 
     # Assign bones to the appropriate collection and set colors
     for bone in armature.pose.bones:
-        if bone.name in constants.control_bones:
+        if bone.name == constants.ROOT_NAME:
+            # Only here, so the root stays visible in Animation mode, when
+            # the IK switch hides Control Bones.
+            root_collection.assign(bone.bone)
+            bone.bone.color.palette = 'THEME02'
+        elif bone.name in constants.control_bones:
             # Assign to control collection
             control_collection.assign(bone.bone)
             # Set bone color - control bones use THEME02
@@ -370,16 +380,6 @@ def _ik_switch_constraints(armature):
                 yield pb, con
 
 
-def _ik_switch_variable(driver, armature):
-    """Add a driver variable that reads the armature's ik_fk switch."""
-    var = driver.variables.new()
-    var.name = "ik"
-    var.type = 'SINGLE_PROP'
-    var.targets[0].id_type = 'OBJECT'
-    var.targets[0].id = armature
-    var.targets[0].data_path = f'["{IK_FK_PROP}"]'
-    return var
-
 def find_mech_armature(obj):
     """The rigged mech armature (one with the ik_fk switch) that obj is, is
     parented under, or is deformed by; None if there isn't one."""
@@ -396,6 +396,16 @@ def find_mech_armature(obj):
         obj = obj.parent
     return None
 
+
+def _ik_switch_variable(driver, armature):
+    """Add a driver variable that reads the armature's ik_fk switch."""
+    var = driver.variables.new()
+    var.name = "ik"
+    var.type = 'SINGLE_PROP'
+    var.targets[0].id_type = 'OBJECT'
+    var.targets[0].id = armature
+    var.targets[0].data_path = f'["{IK_FK_PROP}"]'
+    return var
 
 
 def add_ik_switch(armature):

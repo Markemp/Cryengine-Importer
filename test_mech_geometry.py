@@ -271,5 +271,31 @@ class TestFindMechArmature(unittest.TestCase):
         self.assertIsNone(self.find(None))
 
 
+class TestRootBoneCollection(unittest.TestCase):
+    """Bip01 (the root rose) stays visible in Animation mode, when Control
+    Bones are hidden, so it gets a collection of its own."""
+
+    def test_root_goes_only_into_its_own_visible_collection(self):
+        from io_cryengine_importer import constants
+        from io_cryengine_importer.bones import set_bone_collections
+        armature = MagicMock()
+        armature.mode = 'POSE'
+        made = {}
+        armature.data.collections.get.return_value = None
+        armature.data.collections.new.side_effect = lambda name: made.setdefault(name, MagicMock(name=name))
+        root, foot = MagicMock(), MagicMock()
+        root.name, foot.name = constants.ROOT_NAME, 'Foot_IK.R'
+        armature.pose.bones = [root, foot]
+
+        set_bone_collections(armature)
+
+        own = made[constants.ROOT_BONE_COLLECTION]
+        own.assign.assert_called_once_with(root.bone)
+        self.assertTrue(own.is_visible)
+        for name in (constants.CONTROL_BONES_COLLECTION, constants.DEFORM_BONES_COLLECTION):
+            self.assertNotIn(root.bone, [c.args[0] for c in made[name].assign.call_args_list])
+        made[constants.CONTROL_BONES_COLLECTION].assign.assert_called_once_with(foot.bone)
+
+
 if __name__ == "__main__":
     unittest.main()

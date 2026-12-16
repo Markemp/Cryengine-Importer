@@ -370,8 +370,10 @@ def _ik_switch_constraints(armature):
 
 def add_ik_switch(armature):
     """Add an `ik_fk` property (1 = IK controls drive the limbs, 0 = the
-    action's FK keys do) and drive every IK rig constraint's influence by it."""
-    armature[IK_FK_PROP] = 1.0
+    action's FK keys do) and drive every IK rig constraint's influence by it.
+    Starts at 0 so imported clips play; Snap IK to Animation switches to IK
+    without a jump."""
+    armature[IK_FK_PROP] = 0.0
     armature.id_properties_ui(IK_FK_PROP).update(
         min=0.0, max=1.0, description="1 = pose limbs with IK controls, 0 = play animation (FK)")
     for _, con in _ik_switch_constraints(armature):

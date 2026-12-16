@@ -123,10 +123,13 @@ def create_IKs(mech, report=None):
     if mech in constants.shoulder_only_mechs:
         print(f"Shoulder only mech: {mech}")
         for side in ['R', 'L']:
-            clavicle_name = f"Bip01_{side}_Clavicle"
-            shoulder = bones.copy_bone_simple(armature, clavicle_name, f"Shoulder.{side}")
-            amt.edit_bones[shoulder].head = amt.edit_bones[clavicle_name].tail
-            amt.edit_bones[shoulder].tail = amt.edit_bones[shoulder].head + mathutils.Vector((0, 1, 0))
+            # Copied from the upper arm so its local axes match the bone its
+            # Copy Rotation drives: a world-aligned control turned the arm
+            # about the wrong axis (rotate X, arm turns about Y).
+            upper_arm = f"Bip01_{side}_UpperArm"
+            shoulder = bones.copy_bone_simple(armature, upper_arm, f"Shoulder.{side}")
+            edit = amt.edit_bones[shoulder]
+            edit.tail = utilities.tail_at_length(edit.head, edit.tail, 1.0)
             amt.edit_bones[shoulder].use_deform = False
             amt.edit_bones[shoulder].use_connect = False
             amt.edit_bones[shoulder].use_inherit_rotation = False

@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh
+from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh, tail_at_length, upright_tail
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -95,6 +95,49 @@ class TestPolePosition(unittest.TestCase):
 
     def test_straight_limb_has_no_bend_direction(self):
         self.assertIsNone(pole_position(self.HIP, (0, 0, 5), self.FOOT, 4))
+
+
+class TestTailAtLength(unittest.TestCase):
+    """A control bone copied from the bone it drives keeps that bone's
+    direction (so their local axes match) at a fixed widget-friendly length."""
+
+    def assertVec(self, a, b):
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y)
+
+    def test_shortens_along_the_bone(self):
+        self.assertVec(tail_at_length((1, 2, 3), (5, 2, 3), 1.0), (2, 2, 3))
+
+    def test_lengthens_along_the_bone(self):
+        self.assertVec(tail_at_length((0, 0, 0), (0, -0.5, 0), 2.0), (0, -2, 0))
+
+    def test_diagonal(self):
+        self.assertVec(tail_at_length((0, 0, 0), (3, 4, 0), 1.0), (0.6, 0.8, 0))
+
+    def test_zero_length_bone_points_forward(self):
+        self.assertVec(tail_at_length((1, 1, 1), (1, 1, 1), 1.0), (1, 2, 1))
+
+
+class TestUprightTail(unittest.TestCase):
+    """A bone whose children cancel out (the Raven's pelvis: hips at +/-0.71 m,
+    Bip01_Pitch on its head) keeps its USD tail; when that is ~0 long too, it
+    points up instead, so its widget lies flat and copies of it have size."""
+
+    def test_usable_usd_bone_is_kept(self):
+        self.assertIsNone(upright_tail((0, 0, 7), (0, 0.5, 7), [(0.7, 0, 7)]))
+
+    def test_tiny_bone_points_up_as_far_as_its_farthest_child(self):
+        tail = upright_tail((0, 0, 6.92), (0, 0.0001, 6.92), [(0.708, 0, 6.92), (0, 0, 6.92), (-0.708, 0, 6.92)])
+        for got, want in zip(tail, (0, 0, 6.92 + 0.708)):
+            self.assertAlmostEqual(got, want)
+
+    def test_tiny_bone_without_children_gets_the_default_length(self):
+        from io_cryengine_importer.utilities import UPRIGHT_LENGTH
+        self.assertEqual(upright_tail((1, 2, 3), (1, 2, 3), []), (1, 2, 3 + UPRIGHT_LENGTH))
+
+    def test_children_on_the_head_get_the_default_length(self):
+        from io_cryengine_importer.utilities import UPRIGHT_LENGTH
+        self.assertEqual(upright_tail((1, 2, 3), (1, 2, 3), [(1, 2, 3)]), (1, 2, 3 + UPRIGHT_LENGTH))
 
 
 class TestAimTail(unittest.TestCase):
@@ -183,6 +226,75 @@ class TestAddIkSwitch(unittest.TestCase):
         armature.data.collections_all.get.return_value = None
         add_ik_switch(armature)
         armature.data.driver_add.assert_not_called()
+
+
+class TestFindMechArmature(unittest.TestCase):
+    """The Mech Rig panel works from any selected part of the mech, since at
+    Animation (ik_fk 0) the armature has no visible bones to click."""
+
+    class Obj(dict):
+        def __init__(self, type_, parent=None, modifiers=(), rig=False):
+            super().__init__()
+            self.type, self.parent, self.modifiers = type_, parent, list(modifiers)
+            if rig:
+                from io_cryengine_importer.bones import IK_FK_PROP
+                self[IK_FK_PROP] = 0.0
+
+    @staticmethod
+    def armature_modifier(obj):
+        mod = MagicMock()
+        mod.type, mod.object = 'ARMATURE', obj
+        return mod
+
+    def find(self, obj):
+        from io_cryengine_importer.bones import find_mech_armature
+        return find_mech_armature(obj)
+
+    def test_the_armature_itself(self):
+        rig = self.Obj('ARMATURE', rig=True)
+        self.assertIs(self.find(rig), rig)
+
+    def test_a_part_parented_to_it(self):
+        rig = self.Obj('ARMATURE', rig=True)
+        weapon = self.Obj('MESH', parent=self.Obj('EMPTY', parent=rig))
+        self.assertIs(self.find(weapon), rig)
+
+    def test_a_part_deformed_by_it(self):
+        rig = self.Obj('ARMATURE', rig=True)
+        self.assertIs(self.find(self.Obj('MESH', modifiers=[self.armature_modifier(rig)])), rig)
+
+    def test_armatures_without_the_switch_and_unrelated_objects(self):
+        plain = self.Obj('ARMATURE')
+        self.assertIsNone(self.find(plain))
+        self.assertIsNone(self.find(self.Obj('MESH', parent=plain, modifiers=[self.armature_modifier(plain)])))
+        self.assertIsNone(self.find(self.Obj('MESH')))
+        self.assertIsNone(self.find(None))
+
+
+class TestRootBoneCollection(unittest.TestCase):
+    """Bip01 (the root rose) stays visible in Animation mode, when Control
+    Bones are hidden, so it gets a collection of its own."""
+
+    def test_root_goes_only_into_its_own_visible_collection(self):
+        from io_cryengine_importer import constants
+        from io_cryengine_importer.bones import set_bone_collections
+        armature = MagicMock()
+        armature.mode = 'POSE'
+        made = {}
+        armature.data.collections.get.return_value = None
+        armature.data.collections.new.side_effect = lambda name: made.setdefault(name, MagicMock(name=name))
+        root, foot = MagicMock(), MagicMock()
+        root.name, foot.name = constants.ROOT_NAME, 'Foot_IK.R'
+        armature.pose.bones = [root, foot]
+
+        set_bone_collections(armature)
+
+        own = made[constants.ROOT_BONE_COLLECTION]
+        own.assign.assert_called_once_with(root.bone)
+        self.assertTrue(own.is_visible)
+        for name in (constants.CONTROL_BONES_COLLECTION, constants.DEFORM_BONES_COLLECTION):
+            self.assertNotIn(root.bone, [c.args[0] for c in made[name].assign.call_args_list])
+        made[constants.CONTROL_BONES_COLLECTION].assign.assert_called_once_with(foot.bone)
 
 
 if __name__ == "__main__":

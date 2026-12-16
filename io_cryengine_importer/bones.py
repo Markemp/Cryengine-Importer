@@ -46,7 +46,9 @@ def import_armature(rig, mech_name):
         for eb in armature.data.edit_bones:
             children = list(eb.children)
             filtered = [c for c in children if not c.name.lower().startswith(auxiliary_prefixes)]
-            tail = utilities.aim_tail(eb.head, [c.head for c in (filtered or children)])
+            heads = [c.head for c in (filtered or children)]
+            # A USD tail ~0 long has no direction to keep either: stand it up.
+            tail = utilities.aim_tail(eb.head, heads) or utilities.upright_tail(eb.head, eb.tail, heads)
             if tail is not None:
                 eb.tail = tail
                 eb.roll = 0
@@ -89,13 +91,23 @@ def set_bone_collections(armature):
     if deform_collection is None:
         deform_collection = armature.data.collections.new(name=constants.DEFORM_BONES_COLLECTION)
     
+    root_collection = armature.data.collections.get(constants.ROOT_BONE_COLLECTION)
+    if root_collection is None:
+        root_collection = armature.data.collections.new(name=constants.ROOT_BONE_COLLECTION)
+
     # Set visibility
     deform_collection.is_visible = False
     control_collection.is_visible = True
+    root_collection.is_visible = True
 
     # Assign bones to the appropriate collection and set colors
     for bone in armature.pose.bones:
-        if bone.name in constants.control_bones:
+        if bone.name == constants.ROOT_NAME:
+            # Only here, so the root stays visible in Animation mode, when
+            # the IK switch hides Control Bones.
+            root_collection.assign(bone.bone)
+            bone.bone.color.palette = 'THEME02'
+        elif bone.name in constants.control_bones:
             # Assign to control collection
             control_collection.assign(bone.bone)
             # Set bone color - control bones use THEME02
@@ -366,6 +378,23 @@ def _ik_switch_constraints(armature):
         for con in pb.constraints:
             if con.type in ('IK', 'COPY_ROTATION') and con.target == armature:
                 yield pb, con
+
+
+def find_mech_armature(obj):
+    """The rigged mech armature (one with the ik_fk switch) that obj is, is
+    parented under, or is deformed by; None if there isn't one."""
+    def rigged(o):
+        return o is not None and o.type == 'ARMATURE' and IK_FK_PROP in o
+    if obj is None:
+        return None
+    for mod in obj.modifiers:
+        if mod.type == 'ARMATURE' and rigged(mod.object):
+            return mod.object
+    while obj is not None:
+        if rigged(obj):
+            return obj
+        obj = obj.parent
+    return None
 
 
 def _ik_switch_variable(driver, armature):

@@ -697,6 +697,40 @@ class TestGetUsdStartRotation(unittest.TestCase):
         self.assertIsNone(get_usd_start_rotation(os.path.join(self.test_dir, "missing.usda")))
 
 
+class TestGetUsdAdditive(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def write(self, name, body):
+        path = os.path.join(self.test_dir, name)
+        with open(path, "w") as f:
+            f.write(body)
+        return path
+
+    def test_reads_the_flag(self):
+        from io_cryengine_importer.animations import get_usd_additive
+        self.assertTrue(get_usd_additive(self.write("a.usda", "    uniform bool cryengine:additive = 1\n")))
+        self.assertFalse(get_usd_additive(self.write("b.usda", "    uniform bool cryengine:additive = 0\n")))
+
+    def test_none_when_absent_or_missing(self):
+        from io_cryengine_importer.animations import get_usd_additive
+        self.assertIsNone(get_usd_additive(self.write("a.usda", 'def SkelAnimation "walk"\n{\n}\n')))
+        self.assertIsNone(get_usd_additive(os.path.join(self.test_dir, "missing.usda")))
+
+    def test_flag_wins_over_the_name(self):
+        from io_cryengine_importer.animations import clip_is_additive
+        self.assertTrue(clip_is_additive(self.write("x_anim_recoil.usda", "uniform bool cryengine:additive = 1\n")))
+        self.assertFalse(clip_is_additive(self.write("x_anim_additive_hit.usda", "uniform bool cryengine:additive = 0\n")))
+
+    def test_name_decides_without_a_flag(self):
+        from io_cryengine_importer.animations import clip_is_additive
+        self.assertTrue(clip_is_additive(self.write("x_anim_additive_hit.usda", "\n")))
+        self.assertFalse(clip_is_additive(self.write("x_anim_walk_fwd.usda", "\n")))
+
+
 class TestWalkFwdFallback(unittest.TestCase):
     """Files from before converter 2.1.0 have no start rotation, so the mech's
     walk_fwd still decides; newer files were already oriented per clip."""

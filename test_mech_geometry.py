@@ -156,6 +156,34 @@ class TestAddIkSwitch(unittest.TestCase):
         add_ik_switch(armature)
         armature.__setitem__.assert_called_once_with(IK_FK_PROP, 0.0)
 
+    def test_control_bones_show_only_while_ik_is_on(self):
+        """At 0 (Animation) the control bones would do nothing, so hide them."""
+        from io_cryengine_importer import constants
+        from io_cryengine_importer.bones import IK_FK_PROP, add_ik_switch
+        armature = MagicMock()
+        armature.pose.bones = []
+        control = armature.data.collections_all.get.return_value
+        control.path_from_id.return_value = 'collections_all["Control Bones"].is_visible'
+        add_ik_switch(armature)
+
+        armature.data.collections_all.get.assert_called_once_with(constants.CONTROL_BONES_COLLECTION)
+        control.path_from_id.assert_called_once_with("is_visible")
+        armature.data.driver_add.assert_called_once_with('collections_all["Control Bones"].is_visible')
+        driver = armature.data.driver_add.return_value.driver
+        self.assertEqual(driver.type, 'SCRIPTED')
+        var = driver.variables.new.return_value
+        self.assertEqual(driver.expression, f"{var.name} > 0")
+        self.assertIs(var.targets[0].id, armature)
+        self.assertEqual(var.targets[0].data_path, f'["{IK_FK_PROP}"]')
+
+    def test_no_control_bones_no_visibility_driver(self):
+        from io_cryengine_importer.bones import add_ik_switch
+        armature = MagicMock()
+        armature.pose.bones = []
+        armature.data.collections_all.get.return_value = None
+        add_ik_switch(armature)
+        armature.data.driver_add.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

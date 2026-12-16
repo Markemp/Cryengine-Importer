@@ -79,6 +79,44 @@ def orient_travels(travels):
     return {name: (x * cos - y * sin, x * sin + y * cos, z) for name, (x, y, z) in travels.items()}
 
 
+def planted_foot_travel(left, right):
+    """(x, y) travel from per-frame foot positions with the root held: the
+    lower foot is planted, and it slides backward as the body walks forward.
+    A step counts only when the same foot is lowest at both its ends."""
+    x = y = 0.0
+    for (l0, r0), (l1, r1) in zip(zip(left, right), zip(left[1:], right[1:])):
+        if l1[2] <= r1[2] and l0[2] <= r0[2]:
+            a, b = l0, l1
+        elif r1[2] < l1[2] and r0[2] < l0[2]:
+            a, b = r0, r1
+        else:
+            continue
+        x -= b[0] - a[0]
+        y -= b[1] - a[1]
+    return (x, y)
+
+
+MIN_FEET_TRAVEL = 0.5  # metres; below this the feet don't say which way
+
+
+def pick_travel(travel, start_rotation, feet):
+    """The clip's root-key travel, or that travel turned by the clip's start
+    rotation (the converter's start/end positions), whichever heads the way
+    the feet walk. Either can be the sideways one, depending on how the
+    source scene was set up. Unchanged without a start rotation or when the
+    feet barely move."""
+    if start_rotation is None or math.hypot(*feet) < MIN_FEET_TRAVEL:
+        return travel
+    w, qx, qy, qz = start_rotation
+    yaw = math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+    x, y, z = travel
+    turned = (x * math.cos(yaw) - y * math.sin(yaw), x * math.sin(yaw) + y * math.cos(yaw), z)
+
+    def agreement(t):
+        return (t[0] * feet[0] + t[1] * feet[1]) / (math.hypot(t[0], t[1]) or 1)
+    return turned if agreement(turned) > agreement(travel) else travel
+
+
 def filter_animation_files(files, pattern):
     """Keep files whose name matches pattern (case-insensitive). Text without
     wildcards matches anywhere in the name; empty or '*' keeps everything."""
@@ -109,6 +147,20 @@ def get_usd_fps(usda_path):
     except OSError:
         return None
     return found.get("timeCodesPerSecond", found.get("framesPerSecond"))
+
+
+_USD_START_ROTATION = re.compile(r'cryengine:startRotation\s*=\s*\(([^)]*)\)')
+
+
+def get_usd_start_rotation(usda_path):
+    """The clip's cryengine:startRotation (w, x, y, z), written by converter
+    2.1.0 and later; None if absent or the file can't be read."""
+    try:
+        with open(usda_path, encoding="utf-8", errors="replace") as f:
+            m = _USD_START_ROTATION.search(f.read())
+    except OSError:
+        return None
+    return tuple(float(v) for v in m.group(1).split(',')) if m else None
 
 
 def apply_usd_fps(scene, usda_path):
@@ -270,7 +322,8 @@ def import_animation(anim_file, main_armature, in_place=False):
         retarget_action(action, anim_armature, main_armature)
     if main_armature:
         render = bpy.context.scene.render
-        apply_root_motion(action, main_armature, in_place, render.fps / render.fps_base)
+        apply_root_motion(action, main_armature, in_place, render.fps / render.fps_base,
+                          get_usd_start_rotation(anim_file))
 
     # Rename action from USD prim name to filename-derived name
     action_name = os.path.splitext(os.path.basename(anim_file))[0]
@@ -358,13 +411,50 @@ def retarget_action(action, anim_armature, main_armature):
         slot.name_display = main_armature.name
 
 
-def apply_root_motion(action, armature, in_place, fps):
+def _foot_tracks(action, armature):
+    """Armature-space positions of Bip01_L_Foot and Bip01_R_Foot on every
+    frame of the action, with the root held at its first frame. Forward
+    kinematics straight from the curves, so the scene isn't touched."""
+    from mathutils import Matrix, Quaternion, Vector
+    curves = _bone_curves(action)
+    root = constants.ROOT_NAME
+    start, end = (int(round(f)) for f in action.frame_range)
+
+    def basis(bone, frame):
+        if bone == root:
+            frame = start
+        loc = curves.get((bone, 'location'), {})
+        rot = curves.get((bone, 'rotation_quaternion'), {})
+        t = Vector([loc[i].evaluate(frame) if i in loc else 0.0 for i in range(3)])
+        q = Quaternion([rot[i].evaluate(frame) if i in rot else float(i == 0) for i in range(4)])
+        return Matrix.Translation(t) @ q.normalized().to_matrix().to_4x4()
+
+    def position(name, frame):
+        chain = []
+        bone = armature.data.bones[name]
+        while bone:
+            chain.append(bone)
+            bone = bone.parent
+        m = Matrix()
+        for b in reversed(chain):
+            rest = b.parent.matrix_local.inverted() @ b.matrix_local if b.parent else b.matrix_local
+            m = m @ rest @ basis(b.name, frame)
+        return tuple(m.translation)
+
+    sides = [f"{root}_{s}_Foot" for s in "LR"]
+    if not all(name in armature.data.bones for name in sides):
+        return [], []
+    return tuple([position(name, f) for f in range(start, end + 1)] for name in sides)
+
+
+def apply_root_motion(action, armature, in_place, fps, start_rotation=None):
     """Store the clip's root motion on the action as custom properties
     (root_distance in m, root_speed in m/s, root_travel as armature
     (x, y, z), root_turn in radians) and, if in_place, hold the root bone at
     its first key. Not at rest: locomotion clips turn Bip01 -90 deg about Z
     and the pelvis +90, so dropping the root's offset would turn the whole
-    mech sideways. Additive clips
+    mech sideways. With the clip's start_rotation (converter 2.1.0+), the
+    travel's direction is checked against the planted feet. Additive clips
     hold deltas, not poses, and are left alone."""
     root = constants.ROOT_NAME
     if is_additive_clip(action.name) or root not in armature.data.bones:
@@ -380,7 +470,10 @@ def apply_root_motion(action, armature, in_place, fps):
         motion = measure_root_motion(points, seconds)
         action["root_distance"] = motion["distance"]
         action["root_speed"] = motion["speed"]
-        action["root_travel"] = motion["travel"]
+        travel = motion["travel"]
+        if start_rotation is not None:
+            travel = pick_travel(travel, start_rotation, planted_foot_travel(*_foot_tracks(action, armature)))
+        action["root_travel"] = travel
         if in_place:
             hold_keys(comps, keys)
     rotation = _keys_together(curves.get((root, 'rotation_quaternion'), {}), 4)
@@ -392,9 +485,13 @@ def apply_root_motion(action, armature, in_place, fps):
             hold_keys(comps, keys)
 
 
-def orient_root_travel(actions):
+def orient_root_travel(actions, anim_files):
     """Turn the stored travel of a mech's clips so its walk_fwd goes +Y;
-    run once all of the mech's clips are in."""
+    run once all of the mech's clips are in. Only for files from before
+    converter 2.1.0: newer ones carry a start rotation, and each clip's
+    travel was already matched to its feet on import."""
+    if any(get_usd_start_rotation(f) is not None for f in anim_files):
+        return
     by_name = {a.name: a for a in actions if "root_travel" in a}
     measured = {name: tuple(a["root_travel"]) for name, a in by_name.items()}
     for name, travel in orient_travels(measured).items():
@@ -415,7 +512,7 @@ def import_all_animations_from_files(anim_files, main_armature, in_place=False):
         action = import_animation(anim_file, main_armature, in_place)
         if action:
             actions.append(action)
-    orient_root_travel(actions)
+    orient_root_travel(actions, anim_files)
 
     print(f"Imported {len(actions)} animations")
     return actions

@@ -380,7 +380,7 @@ class AnimationImportModal(bpy.types.Operator):
         context.window_manager.event_timer_remove(self._timer)
         if self._area:
             self._area.header_text_set(None)
-        animations.orient_root_travel(self._actions)
+        animations.orient_root_travel(self._actions, self._anim_files)
         # Saved on cancel too: the mech and the clips imported so far are kept.
         if self._save_path:
             Cryengine_Importer.save_file(self._save_path)

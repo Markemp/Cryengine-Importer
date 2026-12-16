@@ -231,8 +231,8 @@ def create_IKs(mech, report=None):
         if drift > IK_REST_DRIFT_WARNING and report is not None:
             report.add_warning(f"IK on {bone} moves it {drift:.2f} m from rest pose")
 
-    bones.add_ik_switch(armature)
     bones.set_bone_collections(armature)
+    bones.add_ik_switch(armature)
 
 def get_chain_count(bone):
     count = 1

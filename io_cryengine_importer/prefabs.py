@@ -210,6 +210,11 @@ def _handle_geometry(parsed, parent_obj, basedir, geom_collection, id_map, repor
 
     if len(meshes) == 1:
         # Single-mesh model: rename the mesh and apply the brush transform.
+        # Replacing (not composing with) the mesh's own transform is
+        # deliberate: a single-node .cgf's node transform is where the piece
+        # sat in the artist's scene (e.g. industrial_catwalkpiece_d at
+        # -39,-64,0), which CryEngine ignores. Composing it moved 140 mech lab
+        # pieces by up to 365 m.
         primary = meshes[0]
         primary.name = parsed.name
         _link_to_collection(primary, geom_collection)

@@ -46,7 +46,9 @@ def import_armature(rig, mech_name):
         for eb in armature.data.edit_bones:
             children = list(eb.children)
             filtered = [c for c in children if not c.name.lower().startswith(auxiliary_prefixes)]
-            tail = utilities.aim_tail(eb.head, [c.head for c in (filtered or children)])
+            heads = [c.head for c in (filtered or children)]
+            # A USD tail ~0 long has no direction to keep either: stand it up.
+            tail = utilities.aim_tail(eb.head, heads) or utilities.upright_tail(eb.head, eb.tail, heads)
             if tail is not None:
                 eb.tail = tail
                 eb.roll = 0

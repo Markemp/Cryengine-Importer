@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh, tail_at_length
+from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh, tail_at_length, upright_tail
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -116,6 +116,28 @@ class TestTailAtLength(unittest.TestCase):
 
     def test_zero_length_bone_points_forward(self):
         self.assertVec(tail_at_length((1, 1, 1), (1, 1, 1), 1.0), (1, 2, 1))
+
+
+class TestUprightTail(unittest.TestCase):
+    """A bone whose children cancel out (the Raven's pelvis: hips at +/-0.71 m,
+    Bip01_Pitch on its head) keeps its USD tail; when that is ~0 long too, it
+    points up instead, so its widget lies flat and copies of it have size."""
+
+    def test_usable_usd_bone_is_kept(self):
+        self.assertIsNone(upright_tail((0, 0, 7), (0, 0.5, 7), [(0.7, 0, 7)]))
+
+    def test_tiny_bone_points_up_as_far_as_its_farthest_child(self):
+        tail = upright_tail((0, 0, 6.92), (0, 0.0001, 6.92), [(0.708, 0, 6.92), (0, 0, 6.92), (-0.708, 0, 6.92)])
+        for got, want in zip(tail, (0, 0, 6.92 + 0.708)):
+            self.assertAlmostEqual(got, want)
+
+    def test_tiny_bone_without_children_gets_the_default_length(self):
+        from io_cryengine_importer.utilities import UPRIGHT_LENGTH
+        self.assertEqual(upright_tail((1, 2, 3), (1, 2, 3), []), (1, 2, 3 + UPRIGHT_LENGTH))
+
+    def test_children_on_the_head_get_the_default_length(self):
+        from io_cryengine_importer.utilities import UPRIGHT_LENGTH
+        self.assertEqual(upright_tail((1, 2, 3), (1, 2, 3), [(1, 2, 3)]), (1, 2, 3 + UPRIGHT_LENGTH))
 
 
 class TestAimTail(unittest.TestCase):

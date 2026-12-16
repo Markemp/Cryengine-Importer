@@ -1,3 +1,4 @@
+import math
 import unittest
 import tempfile
 import os
@@ -600,6 +601,133 @@ class TestOrientTravels(unittest.TestCase):
         from io_cryengine_importer.animations import orient_travels
         out = orient_travels({"raven_anim_walk_fwd.001": (-8, 0, 0)})
         self.assertVec(out["raven_anim_walk_fwd.001"], (0, 8, 0))
+
+
+class TestPlantedFootTravel(unittest.TestCase):
+    """With the root held, a planted foot slides backward under the body;
+    the opposite of that slide is the way the clip walks."""
+
+    def travel(self, left, right):
+        from io_cryengine_importer.animations import planted_foot_travel
+        return planted_foot_travel(left, right)
+
+    def test_planted_feet_sliding_back_mean_walking_forward(self):
+        # Left planted sliding -Y while right swings +Y, then they swap.
+        left = [(0, 0, 0), (0, -1, 0), (0, -2, 0), (0, 0, 1), (0, 2, 1)]
+        right = [(0, -2, 1), (0, 0, 1), (0, 2, 1), (0, 1, 0), (0, 0, 0)]
+        x, y = self.travel(left, right)
+        self.assertAlmostEqual(x, 0)
+        self.assertAlmostEqual(y, 3)  # two left steps and one right step
+
+    def test_swinging_foot_is_ignored(self):
+        left = [(0, 0, 0), (0, 0, 0), (0, 0, 0)]
+        right = [(5, 0, 1), (0, 9, 2), (-3, 1, 1)]
+        self.assertEqual(self.travel(left, right), (0, 0))
+
+    def test_sideways_slide(self):
+        left = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+        right = [(0, 0, 1)] * 3
+        self.assertEqual(self.travel(left, right), (-2, 0))
+
+    def test_too_few_frames(self):
+        self.assertEqual(self.travel([], []), (0, 0))
+        self.assertEqual(self.travel([(0, 0, 0)], [(0, 0, 1)]), (0, 0))
+
+
+class TestPickTravel(unittest.TestCase):
+    """Root keys and the converter's start/end positions differ by the clip's
+    start rotation, and either can be the sideways one (Raven: root keys,
+    Adder: metadata). The feet decide which."""
+
+    RAVEN_START = (math.cos(math.radians(-88.3) / 2), 0, 0, math.sin(math.radians(-88.3) / 2))
+    ADDER_START = (math.cos(math.radians(-90) / 2), 0, 0, math.sin(math.radians(-90) / 2))
+
+    def pick(self, travel, start, feet):
+        from io_cryengine_importer.animations import pick_travel
+        return pick_travel(travel, start, feet)
+
+    def test_raven_root_keys_are_turned_onto_the_feet(self):
+        x, y, z = self.pick((-8.3, 0.25, 0), self.RAVEN_START, (0, 8.2))
+        self.assertLess(abs(x), 0.5)
+        self.assertAlmostEqual(math.hypot(x, y), math.hypot(-8.3, 0.25), places=5)
+        self.assertGreater(y, 8)
+
+    def test_raven_walking_backward(self):
+        x, y, _ = self.pick((8.3, -0.25, 0), self.RAVEN_START, (0, -8.2))
+        self.assertLess(abs(x), 0.5)
+        self.assertLess(y, -8)
+
+    def test_adder_root_keys_already_agree_with_the_feet(self):
+        self.assertEqual(self.pick((0, 8.4, 0), self.ADDER_START, (0, 7.8)), (0, 8.4, 0))
+
+    def test_height_is_kept(self):
+        self.assertAlmostEqual(self.pick((-9, 0, 2.5), self.RAVEN_START, (0, 7))[2], 2.5)
+
+    def test_unchanged_without_start_rotation(self):
+        self.assertEqual(self.pick((-8, 0, 0), None, (0, 8)), (-8, 0, 0))
+
+    def test_unchanged_when_the_feet_barely_move(self):
+        self.assertEqual(self.pick((-8, 0, 0), self.RAVEN_START, (0, 0.1)), (-8, 0, 0))
+
+
+class TestGetUsdStartRotation(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def read(self, body):
+        from io_cryengine_importer.animations import get_usd_start_rotation
+        path = os.path.join(self.test_dir, "clip.usda")
+        with open(path, "w") as f:
+            f.write(body)
+        return get_usd_start_rotation(path)
+
+    def test_reads_the_quaternion(self):
+        q = self.read('def SkelAnimation "walk"\n{\n'
+                      '    uniform quatf cryengine:startRotation = (0.71746814, 3.8E-05, -3.6E-05, -0.6965913)\n}\n')
+        self.assertEqual(q, (0.71746814, 3.8E-05, -3.6E-05, -0.6965913))
+
+    def test_none_when_absent(self):
+        self.assertIsNone(self.read('def SkelAnimation "walk"\n{\n}\n'))
+
+    def test_none_for_missing_file(self):
+        from io_cryengine_importer.animations import get_usd_start_rotation
+        self.assertIsNone(get_usd_start_rotation(os.path.join(self.test_dir, "missing.usda")))
+
+
+class TestWalkFwdFallback(unittest.TestCase):
+    """Files from before converter 2.1.0 have no start rotation, so the mech's
+    walk_fwd still decides; newer files were already oriented per clip."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def orient(self, with_start_rotation):
+        from io_cryengine_importer.animations import orient_root_travel
+        path = os.path.join(self.test_dir, "raven_anim_walk_fwd.usda")
+        with open(path, "w") as f:
+            f.write("uniform quatf cryengine:startRotation = (1, 0, 0, 0)\n" if with_start_rotation else "\n")
+        walk = {"root_travel": (-8.0, 0.0, 0.0)}
+        action = MagicMock()
+        action.name = "raven_anim_walk_fwd"
+        action.__contains__.side_effect = walk.__contains__
+        action.__getitem__.side_effect = walk.__getitem__
+        action.__setitem__.side_effect = walk.__setitem__
+        orient_root_travel([action], [path])
+        return walk["root_travel"]
+
+    def test_old_files_use_walk_fwd(self):
+        x, y, _ = self.orient(False)
+        self.assertAlmostEqual(x, 0)
+        self.assertAlmostEqual(y, 8)
+
+    def test_new_files_are_left_as_picked(self):
+        self.assertEqual(self.orient(True), (-8.0, 0.0, 0.0))
 
 
 if __name__ == "__main__":

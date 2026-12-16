@@ -401,8 +401,7 @@ class MessageOperator(bpy.types.Operator):
         return {'FINISHED'}
 
 def _has_ik_switch(context):
-    obj = context.object
-    return obj is not None and obj.type == 'ARMATURE' and bones.IK_FK_PROP in obj
+    return bones.find_mech_armature(context.object) is not None
 
 class SnapIkToFk(bpy.types.Operator):
     """Move the IK controls onto the current animated pose and switch to IK"""
@@ -415,7 +414,7 @@ class SnapIkToFk(bpy.types.Operator):
         return _has_ik_switch(context)
 
     def execute(self, context):
-        bones.snap_ik_to_fk(context.object)
+        bones.snap_ik_to_fk(bones.find_mech_armature(context.object))
         return {'FINISHED'}
 
 class MechRigPanel(bpy.types.Panel):
@@ -429,7 +428,8 @@ class MechRigPanel(bpy.types.Panel):
         return _has_ik_switch(context)
 
     def draw(self, context):
-        self.layout.prop(context.object, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
+        armature = bones.find_mech_armature(context.object)
+        self.layout.prop(armature, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
         self.layout.operator(SnapIkToFk.bl_idname)
 
 def menu_func_mech_import(self, context):

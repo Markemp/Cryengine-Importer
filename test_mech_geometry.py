@@ -228,5 +228,48 @@ class TestAddIkSwitch(unittest.TestCase):
         armature.data.driver_add.assert_not_called()
 
 
+class TestFindMechArmature(unittest.TestCase):
+    """The Mech Rig panel works from any selected part of the mech, since at
+    Animation (ik_fk 0) the armature has no visible bones to click."""
+
+    class Obj(dict):
+        def __init__(self, type_, parent=None, modifiers=(), rig=False):
+            super().__init__()
+            self.type, self.parent, self.modifiers = type_, parent, list(modifiers)
+            if rig:
+                from io_cryengine_importer.bones import IK_FK_PROP
+                self[IK_FK_PROP] = 0.0
+
+    @staticmethod
+    def armature_modifier(obj):
+        mod = MagicMock()
+        mod.type, mod.object = 'ARMATURE', obj
+        return mod
+
+    def find(self, obj):
+        from io_cryengine_importer.bones import find_mech_armature
+        return find_mech_armature(obj)
+
+    def test_the_armature_itself(self):
+        rig = self.Obj('ARMATURE', rig=True)
+        self.assertIs(self.find(rig), rig)
+
+    def test_a_part_parented_to_it(self):
+        rig = self.Obj('ARMATURE', rig=True)
+        weapon = self.Obj('MESH', parent=self.Obj('EMPTY', parent=rig))
+        self.assertIs(self.find(weapon), rig)
+
+    def test_a_part_deformed_by_it(self):
+        rig = self.Obj('ARMATURE', rig=True)
+        self.assertIs(self.find(self.Obj('MESH', modifiers=[self.armature_modifier(rig)])), rig)
+
+    def test_armatures_without_the_switch_and_unrelated_objects(self):
+        plain = self.Obj('ARMATURE')
+        self.assertIsNone(self.find(plain))
+        self.assertIsNone(self.find(self.Obj('MESH', parent=plain, modifiers=[self.armature_modifier(plain)])))
+        self.assertIsNone(self.find(self.Obj('MESH')))
+        self.assertIsNone(self.find(None))
+
+
 if __name__ == "__main__":
     unittest.main()

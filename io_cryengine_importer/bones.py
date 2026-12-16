@@ -380,6 +380,23 @@ def _ik_switch_variable(driver, armature):
     var.targets[0].data_path = f'["{IK_FK_PROP}"]'
     return var
 
+def find_mech_armature(obj):
+    """The rigged mech armature (one with the ik_fk switch) that obj is, is
+    parented under, or is deformed by; None if there isn't one."""
+    def rigged(o):
+        return o is not None and o.type == 'ARMATURE' and IK_FK_PROP in o
+    if obj is None:
+        return None
+    for mod in obj.modifiers:
+        if mod.type == 'ARMATURE' and rigged(mod.object):
+            return mod.object
+    while obj is not None:
+        if rigged(obj):
+            return obj
+        obj = obj.parent
+    return None
+
+
 
 def add_ik_switch(armature):
     """Add an `ik_fk` property (1 = IK controls drive the limbs, 0 = the

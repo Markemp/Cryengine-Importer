@@ -259,6 +259,26 @@ def get_usd_start_rotation(usda_path):
     return tuple(float(v) for v in m.group(1).split(',')) if m else None
 
 
+_USD_ADDITIVE = re.compile(r'cryengine:additive\s*=\s*([01])')
+
+
+def get_usd_additive(usda_path):
+    """The clip's cryengine:additive flag (converter 2.1.0+); None if absent
+    or the file can't be read."""
+    try:
+        with open(usda_path, encoding="utf-8", errors="replace") as f:
+            m = _USD_ADDITIVE.search(f.read())
+    except OSError:
+        return None
+    return m.group(1) == "1" if m else None
+
+
+def clip_is_additive(anim_file):
+    """The file's additive flag, or its name for files without one."""
+    flag = get_usd_additive(anim_file)
+    return is_additive_clip(os.path.basename(anim_file)) if flag is None else flag
+
+
 def apply_usd_fps(scene, usda_path):
     """Set the scene frame rate to the .usda's, so clips play at the speed
     they were authored at. Leaves the scene alone if the file doesn't say."""
@@ -419,7 +439,7 @@ def import_animation(anim_file, main_armature, in_place=False):
     if main_armature:
         render = bpy.context.scene.render
         apply_root_motion(action, main_armature, in_place, render.fps / render.fps_base,
-                          get_usd_start_rotation(anim_file))
+                          get_usd_start_rotation(anim_file), clip_is_additive(anim_file))
 
     # Rename action from USD prim name to filename-derived name
     action_name = os.path.splitext(os.path.basename(anim_file))[0]
@@ -543,7 +563,7 @@ def _foot_tracks(action, armature):
     return tuple([position(name, f) for f in range(start, end + 1)] for name in sides)
 
 
-def apply_root_motion(action, armature, in_place, fps, start_rotation=None):
+def apply_root_motion(action, armature, in_place, fps, start_rotation=None, additive=False):
     """Store the clip's root motion on the action as custom properties
     (root_distance in m, root_speed in m/s, root_travel as armature
     (x, y, z), root_turn in radians) and, if in_place, hold the root bone at
@@ -553,7 +573,7 @@ def apply_root_motion(action, armature, in_place, fps, start_rotation=None):
     travel's direction is checked against the planted feet. Additive clips
     hold deltas, not poses, and are left alone."""
     root = constants.ROOT_NAME
-    if is_additive_clip(action.name) or root not in armature.data.bones:
+    if additive or root not in armature.data.bones:
         return
     curves = _bone_curves(action)
     c = tuple(armature.data.bones[root].matrix_local.to_quaternion())

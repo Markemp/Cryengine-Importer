@@ -22,5 +22,9 @@ __pycache__/
 # Cache files
 io_cryengine_importer/__pycache__/
 
+# Build output (Deploy-Addon.ps1, Build-Release.ps1); the zip ships on GitHub Releases
+/io_cryengine_importer.zip
+/dist/
+
 # Claude configs
 .claude/

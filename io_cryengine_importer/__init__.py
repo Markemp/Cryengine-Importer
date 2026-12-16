@@ -417,6 +417,31 @@ class SnapIkToFk(bpy.types.Operator):
         bones.snap_ik_to_fk(bones.find_mech_armature(context.object))
         return {'FINISHED'}
 
+class BakePathSpeed(bpy.types.Operator):
+    """Key the mech's Follow Path so it moves along its curve as fast as its NLA clips walk"""
+    bl_idname = "object.cryengine_bake_path_speed"
+    bl_label = "Bake Path Speed"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _has_ik_switch(context)
+
+    def execute(self, context):
+        scene = context.scene
+        try:
+            travelled, length = animations.bake_path_speed(
+                bones.find_mech_armature(context.object), scene.frame_start, scene.frame_end)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        if travelled > length:
+            self.report({'WARNING'}, f"Clips travel {travelled:.1f} m but the curve is {length:.1f} m: "
+                                     "the mech stops at its end")
+        else:
+            self.report({'INFO'}, f"Baked {travelled:.1f} m along a {length:.1f} m curve")
+        return {'FINISHED'}
+
 class MechRigPanel(bpy.types.Panel):
     bl_label = "Mech Rig"
     bl_space_type = 'VIEW_3D'
@@ -431,6 +456,7 @@ class MechRigPanel(bpy.types.Panel):
         armature = bones.find_mech_armature(context.object)
         self.layout.prop(armature, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
         self.layout.operator(SnapIkToFk.bl_idname)
+        self.layout.operator(BakePathSpeed.bl_idname)
 
 def menu_func_mech_import(self, context):
     self.layout.operator(MechImporter.bl_idname, text="Import Mech")
@@ -447,6 +473,7 @@ classes = (
      PrefabImporter,
      AnimationImportModal,
      SnapIkToFk,
+     BakePathSpeed,
      MechRigPanel,
      MessageOperator
  )

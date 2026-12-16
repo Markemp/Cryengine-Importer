@@ -730,5 +730,111 @@ class TestWalkFwdFallback(unittest.TestCase):
         self.assertEqual(self.orient(True), (-8.0, 0.0, 0.0))
 
 
+class TestDistanceByFrame(unittest.TestCase):
+    """How far a mech has travelled by each frame, from its NLA tracks (bottom
+    to top): Replace strips set the speed from their clip's root_distance;
+    overlays and clips without root motion don't."""
+
+    WALK = dict(distance=8.34, length=60)  # raven walk_fwd: 8.34 m per 60-frame cycle
+    RUN = dict(distance=27.0, length=30)
+
+    def strip(self, start, end, clip, scale=1.0, blend_in=0.0, blend_out=0.0, blend_type="REPLACE"):
+        from io_cryengine_importer.animations import Strip
+        return Strip(start=start, end=end, distance=clip["distance"], length=clip["length"],
+                     scale=scale, blend_in=blend_in, blend_out=blend_out, blend_type=blend_type)
+
+    def dist(self, tracks, first=1, last=200):
+        from io_cryengine_importer.animations import distance_by_frame
+        d = distance_by_frame(tracks, first, last)
+        self.assertEqual(len(d), last - first + 1)
+        return lambda frame: d[frame - first]
+
+    def test_repeated_walk_then_hold(self):
+        d = self.dist([[self.strip(1, 121, self.WALK)]])
+        self.assertAlmostEqual(d(1), 0)
+        self.assertAlmostEqual(d(61), 8.34)
+        self.assertAlmostEqual(d(121), 16.68)
+        self.assertAlmostEqual(d(200), 16.68)
+
+    def test_slowed_strip_covers_one_cycle_over_its_length(self):
+        d = self.dist([[self.strip(1, 121, self.WALK, scale=2.0)]])
+        self.assertAlmostEqual(d(121), 8.34)
+
+    def test_gap_between_strips_stands_still(self):
+        d = self.dist([[self.strip(1, 61, self.WALK), self.strip(81, 141, self.WALK)]])
+        self.assertAlmostEqual(d(81), 8.34)
+        self.assertAlmostEqual(d(141), 16.68)
+
+    def test_walk_then_run(self):
+        d = self.dist([[self.strip(1, 61, self.WALK), self.strip(61, 91, self.RUN)]])
+        self.assertAlmostEqual(d(91), 8.34 + 27.0)
+
+    def test_blend_in_eases_from_the_speed_below(self):
+        walk, run = 8.34 / 60, 27.0 / 30
+        d = self.dist([[self.strip(1, 200, self.WALK)], [self.strip(51, 200, self.RUN, blend_in=10)]])
+        # frames 51-61 average half-way between the two speeds
+        self.assertAlmostEqual(d(61), 60 * walk + 10 * (run - walk) * 0.5)
+        self.assertAlmostEqual(d(71) - d(61), 10 * run)
+
+    def test_blend_out_eases_back(self):
+        walk, run = 8.34 / 60, 27.0 / 30
+        d = self.dist([[self.strip(1, 200, self.WALK)], [self.strip(1, 61, self.RUN, blend_out=10)]])
+        self.assertAlmostEqual(d(61) - d(51), 10 * walk + 10 * (run - walk) * 0.5)
+
+    def test_standing_clip_on_top_stops_the_mech(self):
+        stand = dict(distance=0.0, length=45)
+        d = self.dist([[self.strip(1, 200, self.WALK)], [self.strip(61, 106, stand)]])
+        self.assertAlmostEqual(d(106), d(61))
+
+    def test_overlays_and_clips_without_root_motion_change_nothing(self):
+        hit = dict(distance=None, length=29)
+        d = self.dist([[self.strip(1, 121, self.WALK)],
+                       [self.strip(30, 59, hit)],
+                       [self.strip(60, 90, self.RUN, blend_type="COMBINE")]])
+        self.assertAlmostEqual(d(121), 16.68)
+
+    def test_no_tracks(self):
+        self.assertEqual(self.dist([], 1, 3)(3), 0)
+
+
+class TestStripsFromNla(unittest.TestCase):
+    """Blender NLA tracks -> Strip lists for distance_by_frame."""
+
+    class Action(dict):
+        def __init__(self, frame_range, **props):
+            super().__init__(**props)
+            self.frame_range = frame_range
+
+    def nla_strip(self, action, start, end, mute=False, scale=1.0, blend_type='REPLACE'):
+        from types import SimpleNamespace
+        return SimpleNamespace(action=action, frame_start=start, frame_end=end, mute=mute, scale=scale,
+                               blend_in=2.0, blend_out=3.0, blend_type=blend_type)
+
+    def convert(self, tracks):
+        from types import SimpleNamespace
+        from io_cryengine_importer.animations import strips_from_nla
+        return strips_from_nla([SimpleNamespace(mute=m, strips=s) for m, s in tracks])
+
+    def test_strip_fields(self):
+        walk = self.Action((0.0, 60.0), root_distance=8.34)
+        (track,) = self.convert([(False, [self.nla_strip(walk, 1.0, 121.0, scale=1.5, blend_type='COMBINE')])])
+        s = track[0]
+        self.assertEqual((s.start, s.end, s.distance, s.length, s.scale, s.blend_in, s.blend_out, s.blend_type),
+                         (1.0, 121.0, 8.34, 60.0, 1.5, 2.0, 3.0, 'COMBINE'))
+
+    def test_clip_without_root_motion_has_no_distance(self):
+        hit = self.Action((0.0, 29.0))
+        (track,) = self.convert([(False, [self.nla_strip(hit, 1.0, 30.0)])])
+        self.assertIsNone(track[0].distance)
+
+    def test_muted_tracks_strips_and_empty_strips_are_skipped(self):
+        walk = self.Action((0.0, 60.0), root_distance=8.34)
+        tracks = self.convert([(True, [self.nla_strip(walk, 1.0, 61.0)]),
+                               (False, [self.nla_strip(walk, 1.0, 61.0, mute=True),
+                                        self.nla_strip(None, 61.0, 90.0),
+                                        self.nla_strip(walk, 90.0, 150.0)])])
+        self.assertEqual([[s.start for s in t] for t in tracks], [[90.0]])
+
+
 if __name__ == "__main__":
     unittest.main()

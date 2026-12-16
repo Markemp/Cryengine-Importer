@@ -1,4 +1,5 @@
 import math
+from collections import namedtuple
 import os
 import re
 import glob
@@ -115,6 +116,101 @@ def pick_travel(travel, start_rotation, feet):
     def agreement(t):
         return (t[0] * feet[0] + t[1] * feet[1]) / (math.hypot(t[0], t[1]) or 1)
     return turned if agreement(turned) > agreement(travel) else travel
+
+
+# An NLA strip as distance_by_frame sees it: scene frames [start, end), the
+# clip's root_distance (None without root motion) per `length` action frames,
+# stretched over scene time by scale.
+Strip = namedtuple('Strip', 'start end distance length scale blend_in blend_out blend_type')
+
+
+def _strip_weight(strip, t):
+    """How much the strip counts at scene time t: 0 outside it, ramping over
+    its blend in and out."""
+    if not strip.start <= t < strip.end:
+        return 0.0
+    w = 1.0
+    if strip.blend_in > 0:
+        w = min(w, (t - strip.start) / strip.blend_in)
+    if strip.blend_out > 0:
+        w = min(w, (strip.end - t) / strip.blend_out)
+    return max(0.0, w)
+
+
+def speed_at(tracks, t):
+    """Metres per frame at scene time t. Tracks go bottom to top; each Replace
+    strip with root motion blends from the speed below to its clip's own.
+    Overlays (Add, Combine) and clips without root motion leave it alone."""
+    speed = 0.0
+    for track in tracks:
+        for s in track:
+            if s.blend_type != 'REPLACE' or s.distance is None or not s.length:
+                continue
+            w = _strip_weight(s, t)
+            if w:
+                speed += (s.distance / s.length / (s.scale or 1.0) - speed) * w
+    return speed
+
+
+def distance_by_frame(tracks, first, last):
+    """Metres travelled by each frame from first to last (0 at first)."""
+    out = [0.0]
+    for frame in range(first, last):
+        out.append(out[-1] + speed_at(tracks, frame + 0.5))
+    return out
+
+
+def strips_from_nla(nla_tracks):
+    """NLA tracks (bottom to top) as Strip lists, without muted tracks,
+    muted strips or strips with no action."""
+    tracks = []
+    for track in nla_tracks:
+        if track.mute:
+            continue
+        tracks.append([Strip(start=s.frame_start, end=s.frame_end, distance=s.action.get("root_distance"),
+                             length=s.action.frame_range[1] - s.action.frame_range[0], scale=s.scale,
+                             blend_in=s.blend_in, blend_out=s.blend_out, blend_type=s.blend_type)
+                       for s in track.strips if not s.mute and s.action is not None])
+    return tracks
+
+
+def _channelbags(action):
+    return [bag for layer in action.layers for strip in layer.strips for bag in strip.channelbags]
+
+
+def bake_path_speed(armature, first, last):
+    """Key the armature's Follow Path constraint so the mech moves along its
+    curve as fast as its NLA clips walk: Fixed Position on, offset_factor =
+    distance travelled / curve length on every frame from first to last
+    (held at the curve's end). Replaces an earlier bake. Returns (metres
+    travelled, curve length); ValueError without a Follow Path on a curve."""
+    con = next((c for c in armature.constraints
+                if c.type == 'FOLLOW_PATH' and c.target is not None and c.target.type == 'CURVE'), None)
+    if con is None:
+        raise ValueError("Add a Follow Path constraint targeting a curve to the armature first")
+    curve = con.target
+    # Follow Path runs along the first spline; assumes the curve is scaled uniformly.
+    length = curve.data.splines[0].calc_length() * curve.matrix_world.to_scale()[0] if curve.data.splines else 0
+    if length <= 0:
+        raise ValueError(f"Curve {curve.name} has no length")
+    ad = armature.animation_data
+    distances = distance_by_frame(strips_from_nla(ad.nla_tracks if ad else []), first, last)
+
+    path = con.path_from_id("offset_factor")
+    if ad and ad.action:
+        for bag in _channelbags(ad.action):
+            for fc in [fc for fc in bag.fcurves if fc.data_path == path]:
+                bag.fcurves.remove(fc)
+    con.use_fixed_location = True
+    for frame, d in zip(range(first, last + 1), distances):
+        con.offset_factor = min(d / length, 1.0)
+        armature.keyframe_insert(path, frame=frame)
+    for bag in _channelbags(armature.animation_data.action):
+        for fc in bag.fcurves:
+            if fc.data_path == path:
+                for k in fc.keyframe_points:
+                    k.interpolation = 'LINEAR'
+    return distances[-1], length
 
 
 def filter_animation_files(files, pattern):

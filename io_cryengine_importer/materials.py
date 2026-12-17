@@ -108,6 +108,19 @@ def override_targets(slot_sources, override_root, override_mtl):
     return targets
 
 
+def slot_sources_info(material_names, sources):
+    """Per slot, where its material comes from in the model's .mtl: {mtl, index,
+    name} (index -1 / name "" when unknown), or {} for a slot the converter
+    didn't tag. Stored on objects as cryengine_slots."""
+    info = []
+    for name in material_names:
+        source = sources.get(name) if name else None
+        info.append({} if source is None else
+                    {"mtl": source.mtl, "index": -1 if source.index is None else source.index,
+                     "name": source.name or ""})
+    return info
+
+
 def blender_material_name(matfile, name):
     """<mtl stem>_mtl_<submaterial>, the converter's USD material name."""
     stem = os.path.splitext(os.path.basename(matfile.replace("\\", "/")))[0]
@@ -457,8 +470,12 @@ def rebuild_usd_materials(usd_file, objects, file_extension):
     """Rebuild, in place and keeping their names, the objects' materials the
     converter (2.1.1+) tagged with their .mtl, for the shaders we handle. The
     rest keep the USD preview material. Each material is built once and marked
-    with its .mtl, so repeated imports reuse it."""
+    with its .mtl, so repeated imports reuse it. Each mesh records its slots'
+    .mtl sources as cryengine_slots."""
     sources = _usd_material_sources(usd_file)
+    for obj in objects:
+        if obj.type == 'MESH':
+            obj["cryengine_slots"] = slot_sources_info([m.name if m else None for m in obj.data.materials], sources)
     mtls = {}
     for material in {slot.material for obj in objects for slot in obj.material_slots if slot.material}:
         source = sources.get(material.name)

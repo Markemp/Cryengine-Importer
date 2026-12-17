@@ -21,7 +21,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.materials import (
-    read_material, read_material_sources, MaterialSource, material_source_file, find_submaterial, is_hidden_material, override_targets, blender_material_name,
+    read_material, read_material_sources, MaterialSource, material_source_file, find_submaterial, is_hidden_material, override_targets, slot_sources_info, blender_material_name,
     DEFAULT_SKIN_COLOR)
 import struct
 import zlib
@@ -256,6 +256,26 @@ class TestOverrideTargets(unittest.TestCase):
         mtl = "Materials/designtools/collision_proxy_entitiesonly.mtl"
         self.assertEqual(self.names([MaterialSource(DAY, 0, "a"), MaterialSource(DAY, 1, "b")], proxy, mtl),
                          ["collision_proxy_entitiesonly_mtl_collision_proxy_entitiesonly"] * 2)
+
+
+class TestSlotSourcesInfo(unittest.TestCase):
+    """What each slot of an imported object is in its model's .mtl, kept on the
+    object so a material-set switcher can swap in another .mtl later."""
+    SOURCES = {"rivercity_floodlight_mtl_Hanger_Doors": MaterialSource(DAY, 0, "Hanger_Doors"),
+               "rivercity_floodlight_mtl_proxy": MaterialSource(DAY, 2, "proxy")}
+
+    def test_each_slot_records_mtl_index_and_name(self):
+        self.assertEqual(slot_sources_info(["rivercity_floodlight_mtl_Hanger_Doors", "rivercity_floodlight_mtl_proxy"],
+                                           self.SOURCES),
+                         [{"mtl": DAY, "index": 0, "name": "Hanger_Doors"}, {"mtl": DAY, "index": 2, "name": "proxy"}])
+
+    def test_unknown_slot_is_empty(self):
+        self.assertEqual(slot_sources_info(["Material", None], self.SOURCES), [{}, {}])
+
+    def test_missing_index_or_name(self):
+        sources = {"crate_mtl_crate": MaterialSource("Objects/crate.mtl", None, None)}
+        self.assertEqual(slot_sources_info(["crate_mtl_crate"], sources),
+                         [{"mtl": "Objects/crate.mtl", "index": -1, "name": ""}])
 
 
 class TestBlenderMaterialName(unittest.TestCase):

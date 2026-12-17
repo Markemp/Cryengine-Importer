@@ -474,7 +474,8 @@ def rebuild_usd_materials(usd_file, objects, file_extension):
 def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
     """Give the objects (a prefab brush with Material=) the override .mtl's
     materials, slot by slot, named <override stem>_mtl_<name> so the model's
-    other copies keep their own. False if the .mtl can't be read."""
+    other copies keep their own. The replaced materials are kept (fake user)
+    so either set can be chosen later. False if the .mtl can't be read."""
     root = _load_mtl(override_mtl)
     if root is None:
         return False
@@ -492,6 +493,8 @@ def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
                 if not _build_from_mtl(material, material_xml, override_mtl, file_extension):
                     bpy.data.materials.remove(material)
                     continue
+            if slots[i] is not None:
+                slots[i].use_fake_user = True  # Keep the model's own material to switch back to
             slots[i] = material
     return True
 

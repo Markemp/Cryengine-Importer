@@ -7,6 +7,7 @@ collection; placements become copies sharing its mesh data.
 import os
 
 import bpy
+import mathutils
 
 from . import constants, materials, utilities
 
@@ -56,6 +57,34 @@ def _import(usd_path, collection):
         mesh.parent = root
         mesh.matrix_local = local
     return root
+
+
+def place_objects(placements, collection, prototype_for):
+    """One object per placement in collection, sharing its prototype's mesh data
+    (a container Empty with shared parts for a multi-mesh prototype).
+    prototype_for(placement) gives the prototype root or None.
+    Returns ([(placement, object)], [placements with no prototype])."""
+    placed, missing = [], []
+    for placement in placements:
+        prototype = prototype_for(placement)
+        if prototype is None:
+            missing.append(placement)
+            continue
+        obj = bpy.data.objects.new(placement.name, prototype.data)
+        collection.objects.link(obj)
+        obj.matrix_world = to_matrix(placement.matrix)
+        for part in prototype.children:
+            child = bpy.data.objects.new(part.name, part.data)
+            collection.objects.link(child)
+            child.parent = obj
+            child.matrix_local = part.matrix_local
+        placed.append((placement, obj))
+    return placed, missing
+
+
+def to_matrix(matrix):
+    """A placement's row-major 3x4 tuple as a mathutils 4x4 Matrix."""
+    return mathutils.Matrix((matrix[0:4], matrix[4:8], matrix[8:12], (0.0, 0.0, 0.0, 1.0)))
 
 
 def _remove(obj):

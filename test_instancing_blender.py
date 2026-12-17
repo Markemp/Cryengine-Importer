@@ -12,7 +12,8 @@ import unittest
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from io_cryengine_importer.instancing import load_prototype
+from io_cryengine_importer.instancing import load_prototype, place_objects
+from io_cryengine_importer.placements import Placement, trs_matrix
 
 TRIANGLE = """
         def Mesh "{name}"
@@ -111,6 +112,56 @@ class TestPrototypeCleanup(BlenderTestCase):
         path = self.write("occluder.usda", usda(("_occlusion_box", (0, 0, 0))))
         self.assertIsNone(load_prototype(path, self.collection, {}))
         self.assertEqual(len(bpy.data.objects), 0)
+
+
+QUARTER_TURN_Z = (0.7071068, 0.0, 0.0, 0.7071068)
+
+
+def placement(name, pos, rotate=None, mesh="rock.cgf"):
+    return Placement(mesh=mesh, matrix=trs_matrix(pos, rotate, None), kind="brush", name=name)
+
+
+class TestPlaceObjects(BlenderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.target = bpy.data.collections.new("Brushes")
+        bpy.context.scene.collection.children.link(self.target)
+
+    def assertWorld(self, obj, matrix):
+        for r in range(3):
+            for c in range(4):
+                self.assertAlmostEqual(obj.matrix_world[r][c], matrix[r * 4 + c], places=5)
+
+    def test_copies_share_the_prototype_mesh(self):
+        prototype = load_prototype(self.write("rock.usda", usda(("rock", (5, 0, 0)))), self.collection, {})
+        places = [placement("rock_a", (1, 0, 0)), placement("rock_b", (0, 2, 0), QUARTER_TURN_Z),
+                  placement("rock_c", (0, 0, 3))]
+        placed, missing = place_objects(places, self.target, lambda p: prototype)
+        self.assertEqual(missing, [])
+        self.assertEqual([o.name for _, o in placed], ["rock_a", "rock_b", "rock_c"])
+        self.assertEqual({o.data for _, o in placed}, {prototype.data})
+        for p, obj in placed:
+            self.assertWorld(obj, p.matrix)
+            self.assertEqual([c.name for c in obj.users_collection], ["Brushes"])
+        self.assertEqual(len(self.collection.objects), 1)
+
+    def test_multi_mesh_copy_is_a_container_with_shared_parts(self):
+        prototype = load_prototype(self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0)))),
+                                   self.collection, {})
+        p = placement("crane_1", (100, 0, 0), QUARTER_TURN_Z)
+        [(_, container)], _ = place_objects([p], self.target, lambda _: prototype)
+        self.assertEqual((container.type, container.name), ('EMPTY', "crane_1"))
+        self.assertWorld(container, p.matrix)
+        bpy.context.view_layer.update()  # Children's world matrices are evaluated lazily
+        arm = next(c for c in container.children if c.data == bpy.data.objects["arm"].data)
+        self.assertAlmostEqual(arm.matrix_world.translation.x, 100, places=4)  # (5, 0, 0) turned onto +Y
+        self.assertAlmostEqual(arm.matrix_world.translation.y, 5, places=4)
+        self.assertEqual({c.users_collection[0].name for c in container.children}, {"Brushes"})
+
+    def test_placements_without_a_prototype_are_returned(self):
+        p = placement("ghost", (0, 0, 0))
+        placed, missing = place_objects([p], self.target, lambda _: None)
+        self.assertEqual((placed, missing), ([], [p]))
 
 
 if __name__ == "__main__":

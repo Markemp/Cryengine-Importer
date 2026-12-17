@@ -21,7 +21,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.materials import (
-    read_material, read_material_sources, MaterialSource, material_source_file, find_submaterial, blender_material_name,
+    read_material, read_material_sources, MaterialSource, material_source_file, find_submaterial, is_hidden_material, override_targets, slot_sources_info, blender_material_name,
     DEFAULT_SKIN_COLOR)
 import struct
 import zlib
@@ -199,6 +199,83 @@ class TestFindSubmaterial(unittest.TestCase):
     def test_mtl_without_submaterials_is_its_own_material(self):
         single = ET.fromstring('<Material Name="crate" Shader="Illum"/>')
         self.assertIs(find_submaterial(single, 0, "crate"), single)
+
+
+class TestHiddenMaterial(unittest.TestCase):
+    """CryEngine never draws materials flagged collision proxy (0x2000) or
+    no-draw (0x400), whatever their shader."""
+    def test_collision_proxy_flag(self):
+        self.assertTrue(is_hidden_material(ET.fromstring('<Material MtlFlags="532512" Shader="Illum"/>')))
+
+    def test_nodraw_flag(self):
+        self.assertTrue(is_hidden_material(ET.fromstring('<Material MtlFlags="1024" Shader="Illum"/>')))
+
+    def test_ordinary_material(self):
+        self.assertFalse(is_hidden_material(ET.fromstring('<Material MtlFlags="524416" Shader="Illum"/>')))
+
+    def test_no_flags(self):
+        self.assertFalse(is_hidden_material(ET.fromstring('<Material Shader="Illum"/>')))
+
+
+NIGHT_MTL = ET.fromstring("""
+<Material MtlFlags="524544">
+  <SubMaterials>
+    <Material Name="Hanger_Doors" Shader="Illum"/>
+    <Material Name="Hanger_PanelsA" Shader="Illum"/>
+    <Material Name="proxy" Shader="Nodraw"/>
+  </SubMaterials>
+</Material>
+""")
+NIGHT = "Objects/environments/city/rivercity_floodlight/rivercity_floodlight_night.mtl"
+DAY = "Objects/environments/city/rivercity_floodlight/rivercity_floodlight.mtl"
+
+
+class TestOverrideTargets(unittest.TestCase):
+    """A prefab brush's Material= swaps each slot for the override .mtl's
+    submaterial at the same index (or with the same name)."""
+    def names(self, sources, root, mtl):
+        return [t[0] if t else None for t in override_targets(sources, root, mtl)]
+
+    def test_each_slot_takes_the_override_submaterial(self):
+        sources = [MaterialSource(DAY, 0, "Hanger_Doors"), MaterialSource(DAY, 2, "proxy")]
+        self.assertEqual(self.names(sources, NIGHT_MTL, NIGHT),
+                         ["rivercity_floodlight_night_mtl_Hanger_Doors", "rivercity_floodlight_night_mtl_proxy"])
+
+    def test_target_carries_its_submaterial(self):
+        target = override_targets([MaterialSource(DAY, 1, "Hanger_PanelsA")], NIGHT_MTL, NIGHT)[0]
+        self.assertEqual(target[1].get("Name"), "Hanger_PanelsA")
+
+    def test_slot_without_a_source_is_kept(self):
+        self.assertEqual(self.names([None], NIGHT_MTL, NIGHT), [None])
+
+    def test_slot_the_override_lacks_is_kept(self):
+        self.assertEqual(self.names([MaterialSource(DAY, 7, "glass")], NIGHT_MTL, NIGHT), [None])
+
+    def test_single_material_override_covers_every_slot(self):
+        proxy = ET.fromstring('<Material MtlFlags="532512" Shader="Illum"/>')
+        mtl = "Materials/designtools/collision_proxy_entitiesonly.mtl"
+        self.assertEqual(self.names([MaterialSource(DAY, 0, "a"), MaterialSource(DAY, 1, "b")], proxy, mtl),
+                         ["collision_proxy_entitiesonly_mtl_collision_proxy_entitiesonly"] * 2)
+
+
+class TestSlotSourcesInfo(unittest.TestCase):
+    """What each slot of an imported object is in its model's .mtl, kept on the
+    object so a material-set switcher can swap in another .mtl later."""
+    SOURCES = {"rivercity_floodlight_mtl_Hanger_Doors": MaterialSource(DAY, 0, "Hanger_Doors"),
+               "rivercity_floodlight_mtl_proxy": MaterialSource(DAY, 2, "proxy")}
+
+    def test_each_slot_records_mtl_index_and_name(self):
+        self.assertEqual(slot_sources_info(["rivercity_floodlight_mtl_Hanger_Doors", "rivercity_floodlight_mtl_proxy"],
+                                           self.SOURCES),
+                         [{"mtl": DAY, "index": 0, "name": "Hanger_Doors"}, {"mtl": DAY, "index": 2, "name": "proxy"}])
+
+    def test_unknown_slot_is_empty(self):
+        self.assertEqual(slot_sources_info(["Material", None], self.SOURCES), [{}, {}])
+
+    def test_missing_index_or_name(self):
+        sources = {"crate_mtl_crate": MaterialSource("Objects/crate.mtl", None, None)}
+        self.assertEqual(slot_sources_info(["crate_mtl_crate"], sources),
+                         [{"mtl": "Objects/crate.mtl", "index": -1, "name": ""}])
 
 
 class TestBlenderMaterialName(unittest.TestCase):

@@ -86,6 +86,41 @@ def find_submaterial(mtl_root, index, name):
     return next((m for m in submaterials if name is not None and m.get("Name") == name), None)
 
 
+MTL_FLAG_NODRAW = 0x400
+MTL_FLAG_COLLISION_PROXY = 0x2000
+
+
+def is_hidden_material(material_xml):
+    """CryEngine never draws a material flagged no-draw or collision proxy,
+    whatever its shader."""
+    return bool(int(material_xml.get("MtlFlags", "0")) & (MTL_FLAG_NODRAW | MTL_FLAG_COLLISION_PROXY))
+
+
+def override_targets(slot_sources, override_root, override_mtl):
+    """For each slot's MaterialSource (or None): (Blender material name, .mtl
+    <Material>) from the override .mtl, or None to keep the slot."""
+    stem = os.path.splitext(os.path.basename(override_mtl.replace("\\", "/")))[0]
+    targets = []
+    for source in slot_sources:
+        submaterial = find_submaterial(override_root, source.index, source.name) if source else None
+        targets.append(None if submaterial is None else
+                       (blender_material_name(override_mtl, submaterial.get("Name") or stem), submaterial))
+    return targets
+
+
+def slot_sources_info(material_names, sources):
+    """Per slot, where its material comes from in the model's .mtl: {mtl, index,
+    name} (index -1 / name "" when unknown), or {} for a slot the converter
+    didn't tag. Stored on objects as cryengine_slots."""
+    info = []
+    for name in material_names:
+        source = sources.get(name) if name else None
+        info.append({} if source is None else
+                    {"mtl": source.mtl, "index": -1 if source.index is None else source.index,
+                     "name": source.name or ""})
+    return info
+
+
 def blender_material_name(matfile, name):
     """<mtl stem>_mtl_<submaterial>, the converter's USD material name."""
     stem = os.path.splitext(os.path.basename(matfile.replace("\\", "/")))[0]
@@ -435,33 +470,81 @@ def rebuild_usd_materials(usd_file, objects, file_extension):
     """Rebuild, in place and keeping their names, the objects' materials the
     converter (2.1.1+) tagged with their .mtl, for the shaders we handle. The
     rest keep the USD preview material. Each material is built once and marked
-    with its .mtl, so repeated imports reuse it."""
-    with open(usd_file, encoding="utf-8", errors="replace") as f:
-        sources = read_material_sources(f.read())
+    with its .mtl, so repeated imports reuse it. Each mesh records its slots'
+    .mtl sources as cryengine_slots."""
+    sources = _usd_material_sources(usd_file)
+    for obj in objects:
+        if obj.type == 'MESH':
+            obj["cryengine_slots"] = slot_sources_info([m.name if m else None for m in obj.data.materials], sources)
     mtls = {}
     for material in {slot.material for obj in objects for slot in obj.material_slots if slot.material}:
         source = sources.get(material.name)
         if source is None or material.get("cryengine_mtl"):
             continue
         if source.mtl not in mtls:
-            path = material_source_file(source.mtl, constants.basedir)
-            mtls[source.mtl] = _read_mtl(path) if path and os.path.isfile(path) else None
+            mtls[source.mtl] = _load_mtl(source.mtl)
         material_xml = mtls[source.mtl] and find_submaterial(mtls[source.mtl], source.index, source.name)
-        if material_xml is None:
-            continue
-        info = read_material(material_xml)
-        if info.shader not in REBUILT_SHADERS:
-            continue
-        material.use_nodes = True
-        if info.shader == "nodraw":
-            create_nodraw_shader_material(material_xml, material, file_extension)
-        elif info.shader == "glass":
-            build_glass(material, info, file_extension)
-        else:
-            paint = (paint_group(f"{mech_name(source.mtl)} Paint", info.skin_colors)
-                     if "CUSTOMIZEDSKIN" in info.flags else None)
-            build_material(material, info, file_extension, paint)
-        material["cryengine_mtl"] = source.mtl
+        if material_xml is not None:
+            _build_from_mtl(material, material_xml, source.mtl, file_extension)
+
+
+def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
+    """Give the objects (a prefab brush with Material=) the override .mtl's
+    materials, slot by slot, named <override stem>_mtl_<name> so the model's
+    other copies keep their own. The replaced materials are kept (fake user)
+    so either set can be chosen later. False if the .mtl can't be read."""
+    root = _load_mtl(override_mtl)
+    if root is None:
+        return False
+    sources = _usd_material_sources(usd_file)
+    for obj in objects:
+        slots = obj.data.materials
+        targets = override_targets([sources.get(m.name) if m else None for m in slots], root, override_mtl)
+        for i, target in enumerate(targets):
+            if target is None:
+                continue
+            name, material_xml = target
+            material = bpy.data.materials.get(name)
+            if material is None:
+                material = bpy.data.materials.new(name)
+                if not _build_from_mtl(material, material_xml, override_mtl, file_extension):
+                    bpy.data.materials.remove(material)
+                    continue
+            if slots[i] is not None:
+                slots[i].use_fake_user = True  # Keep the model's own material to switch back to
+            slots[i] = material
+    return True
+
+
+def _usd_material_sources(usd_file):
+    with open(usd_file, encoding="utf-8", errors="replace") as f:
+        return read_material_sources(f.read())
+
+
+def _load_mtl(mtl):
+    """A cryengine:mtl / Material= path's root <Material>, or None."""
+    path = material_source_file(mtl, constants.basedir)
+    return _read_mtl(path) if path and os.path.isfile(path) else None
+
+
+def _build_from_mtl(material, material_xml, mtl, file_extension):
+    """Rebuild a material from its .mtl <Material> and mark it with the .mtl.
+    False, leaving it alone, if its shader isn't one we handle."""
+    info = read_material(material_xml)
+    shader = "nodraw" if is_hidden_material(material_xml) else info.shader
+    if shader not in REBUILT_SHADERS:
+        return False
+    material.use_nodes = True
+    if shader == "nodraw":
+        create_nodraw_shader_material(material_xml, material, file_extension)
+    elif shader == "glass":
+        build_glass(material, info, file_extension)
+    else:
+        paint = (paint_group(f"{mech_name(mtl)} Paint", info.skin_colors)
+                 if "CUSTOMIZEDSKIN" in info.flags else None)
+        build_material(material, info, file_extension, paint)
+    material["cryengine_mtl"] = mtl
+    return True
 
 
 def flipbook_image(frames, gfx):

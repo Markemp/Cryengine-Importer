@@ -306,6 +306,65 @@ class TestImportLevelTerrain(LevelTestCase):
         self.assertIn("spacing", self.report.error)
 
 
+def curved_leaf(x, y):
+    """A 5 x 5 leaf (samples 16 m apart) whose heights curve: z = 10 + (i^2 + j^2) / 2."""
+    samples = [(round((10 + (i * i + j * j) / 2) / 0.05) << 4) for i in range(5) for j in range(5)]
+    return node_bytes(size=5, surface_types=b"\x00", bounds=(x, y, 0, x + 64, y + 64, 100), offset=0.0,
+                      height_range=0.001, samples=samples)
+
+
+def region_level_terrain():
+    """A 128 m level of 2 x 2 curved sectors with a rock in the first and the last."""
+    quadtree = node_bytes() + b"".join(curved_leaf(x, y) for x in (0, 64) for y in (0, 64))
+    return terrain_dat_bytes(brushes=["objects/rock.cgf"], sectors_per_side=2, ocean=-100.0, terrain=quadtree,
+                             records=[brush_bytes(0, matrix=trs_matrix((32, 32, 0), None, None), layer=1),
+                                      brush_bytes(0, matrix=trs_matrix((96, 96, 0), None, None), layer=1)])
+
+
+class TestImportRegion(LevelTestCase):
+    """The region is the far sector (64-128 m)."""
+    def setUp(self):
+        super().setUp()
+        self.level_pak(region_level_terrain())
+
+    def run_region(self, **options):
+        return self.run_import(mode='OBJECTS', terrain_spacing=32, region_centre=(100, 100), region_radius=10, **options)
+
+    def test_only_placements_inside_are_imported(self):
+        self.run_region()
+        [rock] = bpy.data.collections["Brushes"].objects
+        self.assertWorld(rock, trs_matrix((96, 96, 0), None, None))
+        self.assertNotIn("crate", bpy.data.objects)  # Mission entities at x 0-5 m are outside too
+        self.assertNotIn("lamp", bpy.data.objects)
+
+    def test_coarse_terrain_leaves_the_region_to_the_detail_mesh(self):
+        self.run_region()
+        terrain = bpy.data.collections["Terrain"].objects
+        coarse, detail = terrain["Terrain"].data, terrain["Terrain detail"].data
+        self.assertEqual(len(coarse.polygons), 16 - 4)  # 4 x 4 quads at 32 m, less the region's 2 x 2
+        self.assertEqual(len(detail.polygons), 32 * 32)  # 64 m at the heightmap's 2 m
+        xs = [v.co.x for v in detail.vertices]
+        self.assertEqual((min(xs), max(xs)), (64, 128))
+
+    def test_detail_border_follows_the_coarse_edge(self):
+        # Inside, the detail mesh follows the samples; on its border it takes the coarse
+        # edge's straight line, so the two meshes meet without cracks
+        self.run_region()
+        z = {(round(v.co.x), round(v.co.y)): v.co.z for v in bpy.data.collections["Terrain"].objects["Terrain detail"].data.vertices}
+        corner, far = z[(64, 64)], z[(64, 96)]
+        self.assertAlmostEqual(z[(64, 80)], (corner + far) / 2, places=3)   # Border: straight
+        self.assertAlmostEqual(z[(80, 80)], 10 + (1 + 1) / 2, places=3)     # Inside: the sample
+
+    def test_no_radius_imports_everything(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32, region_centre=(100, 100), region_radius=0)
+        self.assertEqual(len(bpy.data.collections["Brushes"].objects), 2)
+        self.assertNotIn("Terrain detail", bpy.data.objects)
+
+    def test_region_outside_the_level_fails_the_import(self):
+        self.assertIsNone(self.run_import(region_centre=(-500, 0), region_radius=10))
+        self.assertIn("outside", self.report.error)
+
+
 class TestLevelOperator(LevelTestCase):
     @classmethod
     def setUpClass(cls):
@@ -324,6 +383,15 @@ class TestLevelOperator(LevelTestCase):
         self.assertNotIn("Vegetation", bpy.data.collections)
         self.assertNotIn("Entities", bpy.data.collections)
         self.assertEqual(len(bpy.data.collections["Terrain"].objects["Terrain"].data.vertices), 9)
+
+    def test_region_fields(self):
+        self.level_pak(region_level_terrain())
+        result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', terrain='32',
+                                                      region_x=100, region_y=100, region_radius=10,
+                                                      auto_save_file=False)
+        self.assertEqual(result, {'FINISHED'})
+        self.assertEqual(len(bpy.data.collections["Brushes"].objects), 1)
+        self.assertIn("Terrain detail", bpy.data.objects)
 
 
 if __name__ == "__main__":

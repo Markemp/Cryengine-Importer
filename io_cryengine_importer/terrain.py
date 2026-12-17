@@ -22,9 +22,10 @@ def leaf_heights(leaf):
     return (leaf.offset + (raw >> 4).astype(np.float32) * step).astype(np.float32), (raw & 0xF) == HOLE
 
 
-def height_grid(leaves, header, spacing):
-    """(heights, holes) over the whole terrain at spacing metres, (n + 1) x (n + 1)
-    for n = terrain size / spacing. Each leaf is resampled bilinearly; a grid point
+def height_grid(leaves, header, spacing, area=None):
+    """(heights, holes) at spacing metres over area (min x, min y, max x, max y, on
+    sector lines), default the whole terrain: one point per spacing plus the far
+    edge, indexed from the area's corner. Each leaf is resampled bilinearly; a grid point
     is a hole if any sample it interpolates from is one (a hole's height means
     nothing) or no leaf covers it. spacing must be at least the heightmap unit and
     divide the sector."""
@@ -33,19 +34,24 @@ def height_grid(leaves, header, spacing):
         raise ValueError(f"Terrain spacing {spacing} m must be at least {header.unit_size} m and divide "
                          f"the {sector} m sector")
     per_sector = int(sector // spacing)
-    size = int(round(header.heightmap_size * header.unit_size / spacing)) + 1
-    heights = np.zeros((size, size), np.float32)
-    holes = np.zeros((size, size), bool)
-    covered = np.zeros((size, size), bool)
+    if area is None:
+        extent = header.heightmap_size * header.unit_size
+        area = (0, 0, extent, extent)
+    shape = (int(round((area[2] - area[0]) / spacing)) + 1, int(round((area[3] - area[1]) / spacing)) + 1)
+    heights = np.zeros(shape, np.float32)
+    holes = np.zeros(shape, bool)
+    covered = np.zeros(shape, bool)
     for leaf in leaves:
+        if not (area[0] <= leaf.bounds[0] < area[2] and area[1] <= leaf.bounds[1] < area[3]):
+            continue
         samples, sample_holes = leaf_heights(leaf)
         t = np.linspace(0, leaf.size - 1, per_sector + 1)
         i0 = np.minimum(t.astype(int), leaf.size - 2)
         f = (t - i0).astype(np.float32)
         across_x = samples[i0] * (1 - f)[:, None] + samples[i0 + 1] * f[:, None]
         grid = across_x[:, i0] * (1 - f)[None, :] + across_x[:, i0 + 1] * f[None, :]
-        x = int(round(leaf.bounds[0] / spacing))
-        y = int(round(leaf.bounds[1] / spacing))
+        x = int(round((leaf.bounds[0] - area[0]) / spacing))
+        y = int(round((leaf.bounds[1] - area[1]) / spacing))
         heights[x:x + per_sector + 1, y:y + per_sector + 1] = grid
         covered[x:x + per_sector + 1, y:y + per_sector + 1] = True
         if sample_holes.any():

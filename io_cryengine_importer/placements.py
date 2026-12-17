@@ -63,6 +63,30 @@ class Placement:
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
 
 
+def region_square(centre, radius, header):
+    """The import region: the square centre +- radius (x, y in metres), snapped out
+    to whole terrain sectors and clamped to the level, as (min x, min y, max x,
+    max y). None when radius is 0 (the whole level)."""
+    if radius <= 0:
+        return None
+    sector = header.sector_size
+    size = header.heightmap_size * header.unit_size
+    low = [max(0, math.floor((c - radius) / sector) * sector) for c in centre]
+    high = [min(size, math.ceil((c + radius) / sector) * sector) for c in centre]
+    if any(h <= l for l, h in zip(low, high)):
+        raise ValueError(f"Import region around {tuple(centre)} is outside the {size:g} m level")
+    return (low[0], low[1], high[0], high[1])
+
+
+def in_region(matrix, square):
+    """True if the world matrix's position lies in the square (edges included), or
+    there is no region."""
+    if square is None:
+        return True
+    x, y = matrix[3], matrix[7]
+    return square[0] <= x <= square[2] and square[1] <= y <= square[3]
+
+
 def use_instances(mode, count):
     """Whether count placements go in as Geometry Nodes instances ('INSTANCES') or
     real objects ('OBJECTS'); 'AUTO' picks objects up to INSTANCES_THRESHOLD."""

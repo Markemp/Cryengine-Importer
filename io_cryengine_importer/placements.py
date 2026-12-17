@@ -1,0 +1,127 @@
+"""Flat placements: every mesh a prefab, level or (later) .soc file puts in the world.
+
+No bpy: parsers produce placements, and the instancing backend turns them into
+Blender objects or Geometry Nodes instances. Matrices are row-major 3x4 tuples
+(12 floats, translation in the 4th column), the layout terrain.dat brushes use.
+"""
+
+import math
+import posixpath
+from dataclasses import dataclass
+from typing import Optional
+
+from .terrain_dat import BrushRecord
+
+
+@dataclass(frozen=True)
+class Placement:
+    mesh: str                       # .cgf/.cga path, as the source gives it
+    matrix: tuple                   # World, row-major 3x4
+    kind: str                       # "brush" / "vegetation" / "entity"
+    name: str
+    layer: Optional[str] = None     # Level layer (game mode); None for prefabs
+    material: Optional[str] = None  # Material override (.mtl path, no extension), or None
+    groups: tuple = ()              # Ids of the enclosing prefab Groups, outermost first
+
+
+def trs_matrix(pos, rotate, scale):
+    """Position, rotation quaternion (w, x, y, z) and scale as a 3x4 matrix: T @ R @ S.
+    Missing parts are identity; a near-zero scale axis counts as 1."""
+    tx, ty, tz = pos if pos is not None else (0.0, 0.0, 0.0)
+    w, x, y, z = rotate if rotate is not None else (1.0, 0.0, 0.0, 0.0)
+    sx, sy, sz = (s if abs(s) > 1e-6 else 1.0 for s in (scale if scale is not None else (1.0, 1.0, 1.0)))
+    return (
+        (1 - 2 * (y * y + z * z)) * sx, 2 * (x * y - w * z) * sy, 2 * (x * z + w * y) * sz, tx,
+        2 * (x * y + w * z) * sx, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z - w * x) * sz, ty,
+        2 * (x * z - w * y) * sx, 2 * (y * z + w * x) * sy, (1 - 2 * (x * x + y * y)) * sz, tz,
+    )
+
+
+IDENTITY = trs_matrix(None, None, None)
+
+
+def multiply(a, b):
+    """a @ b for row-major 3x4 matrices (an implied 0 0 0 1 bottom row)."""
+    return tuple(
+        sum(a[r * 4 + k] * b[k * 4 + c] for k in range(3)) + (a[r * 4 + 3] if c == 3 else 0.0)
+        for r in range(3) for c in range(4))
+
+
+def flatten(objects):
+    """Parsed prefab/mission objects as world placements, walking Groups in order.
+    Returns (placements for everything with a model,
+             [(object, world matrix, groups)] for the rest, Groups included).
+
+    A Group's members are relative to it. A Parent= link makes an object relative
+    to that object, unless it names the Group the object is already in."""
+    entries = []  # (object, enclosing group id, groups)
+    _collect(objects, None, (), entries)
+    by_id = {obj.id: (obj, enclosing) for obj, enclosing, _ in entries}
+    worlds = {}
+
+    def world(obj, enclosing, visiting=()):
+        if obj.id in worlds:
+            return worlds[obj.id]
+        if obj.id in visiting:
+            raise ValueError(f"Parent loop through {obj.name} ({obj.id})")
+        parent = by_id.get(obj.parent_id) if obj.parent_id != enclosing else None
+        if parent is None:
+            parent = by_id.get(enclosing)
+        base = world(*parent, visiting + (obj.id,)) if parent else IDENTITY
+        worlds[obj.id] = multiply(base, trs_matrix(obj.pos, obj.rotate, obj.scale))
+        return worlds[obj.id]
+
+    placements, others = [], []
+    for obj, enclosing, groups in entries:
+        matrix = world(obj, enclosing)
+        if obj.geometry_path:
+            placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
+                                        kind="brush" if obj.type == "Brush" else "entity",
+                                        name=obj.name, material=obj.material, groups=groups))
+        else:
+            others.append((obj, matrix, groups))
+    return placements, others
+
+
+def _collect(objects, enclosing, groups, entries):
+    for obj in objects:
+        entries.append((obj, enclosing, groups))
+        if obj.children:
+            _collect(obj.children, obj.id, groups + (obj.id,), entries)
+
+
+def placements_from_terrain(tables, records, layer_names):
+    """terrain.dat brush and vegetation records as placements.
+    layer_names maps a record's layer id to its name; id 0 (vegetation and
+    unlayered brushes) and unknown ids give no layer."""
+    placements = []
+    for record in records:
+        brush = isinstance(record, BrushRecord)
+        table = tables.brushes if brush else tables.vegetation
+        if record.index >= len(table):
+            raise ValueError(f"terrain.dat {'brush' if brush else 'vegetation'} {record.index} "
+                             f"is past its table ({len(table)} entries)")
+        mesh = table[record.index]
+        if brush:
+            matrix, material = record.matrix, _material(tables, record.material)
+        else:
+            angle = record.angle / 255 * 2 * math.pi  # Inferred, not checked against the game
+            half = angle / 2
+            matrix = trs_matrix(record.position, (math.cos(half), 0.0, 0.0, math.sin(half)), (record.scale,) * 3)
+            material = None
+        placements.append(Placement(mesh=mesh, matrix=matrix, kind="brush" if brush else "vegetation",
+                                    name=_stem(mesh), layer=layer_names.get(record.layer) if record.layer else None,
+                                    material=material))
+    return placements
+
+
+def _material(tables, index):
+    if index < 0:
+        return None
+    if index >= len(tables.materials):
+        raise ValueError(f"terrain.dat material {index} is past its table ({len(tables.materials)} entries)")
+    return tables.materials[index]
+
+
+def _stem(path):
+    return posixpath.splitext(posixpath.basename(path.replace("\\", "/")))[0]

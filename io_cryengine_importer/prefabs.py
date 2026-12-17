@@ -2,13 +2,14 @@
 
 The parser layer (parse_prefabs_library + ParsedObject/ParsedPrefab dataclasses)
 has no Blender dependencies and can be tested standalone. The Blender layer
-(import_prefab_library + handlers) consumes the parsed model and instantiates
+(import_prefab_library) consumes the parsed model and instantiates
 Blender objects.
 
 To support a different container format later (e.g. Star Citizen .soc files),
 write a new parser that emits the same ParsedPrefab/ParsedObject structure and
-reuse the dispatch + handlers here. New object types can be plugged in by
-extending _HANDLERS or _LIGHT_ENTITY_CLASSES.
+reuse the Blender layer here. Objects are flattened into world placements
+(placements.py) and placed through the shared instancing backend
+(instancing.py), the same path levels use.
 """
 
 import math
@@ -17,9 +18,9 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import bpy
-import mathutils
 
-from . import collections, constants, materials, utilities
+from . import collections, constants, instancing
+from .placements import flatten
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 
@@ -154,134 +155,17 @@ def _resolve_usda_path(basedir, geometry):
     return os.path.normpath(os.path.join(basedir, stem + ".usda"))
 
 
-def _import_usda(usd_path):
-    """Import a USDA file, strip USD hierarchy empties, return new objects."""
-    if not os.path.isfile(usd_path):
-        return None
-    try:
-        objects_before = set(bpy.data.objects)
-        utilities.import_usd(usd_path, import_meshes=True,
-                             import_materials=True, import_usd_preview=True,
-                             mtl_name_collision_mode='REFERENCE_EXISTING')
-        objects_after = set(bpy.data.objects)
-        new_objects = list(objects_after - objects_before)
-        materials.rebuild_usd_materials(usd_path, new_objects, constants.texture_extension)
-        return utilities.cleanup_usd_import(new_objects)
-    except Exception as e:
-        print(f"  USD import failed: {usd_path} ({e})")
-        return None
-
-
-def _link_to_collection(obj, collection):
-    """Ensure obj is in `collection` and remove it from any others (incl.
-    the default Scene Collection where USD imports land)."""
-    if obj.name not in collection.objects:
-        collection.objects.link(obj)
-    for other in list(obj.users_collection):
-        if other != collection:
-            other.objects.unlink(obj)
-
-
-def _apply_local_transform(blender_obj, parsed):
-    """Apply pos/rotate/scale from the parsed XML as LOCAL transforms.
-    For top-level objects parent_obj is None, so local==world."""
-    blender_obj.rotation_mode = 'QUATERNION'
-    matrix = mathutils.Matrix.Identity(4)
-    if parsed.pos is not None:
-        matrix = mathutils.Matrix.Translation(mathutils.Vector(parsed.pos))
-    if parsed.rotate is not None:
-        w, x, y, z = parsed.rotate
-        matrix = matrix @ mathutils.Quaternion((w, x, y, z)).to_matrix().to_4x4()
-    if parsed.scale is not None:
-        sx, sy, sz = (s if abs(s) > 1e-6 else 1.0 for s in parsed.scale)
-        scale_mat = mathutils.Matrix.Diagonal((sx, sy, sz, 1.0))
-        matrix = matrix @ scale_mat
-    blender_obj.matrix_local = matrix
-
-
-def _handle_geometry(parsed, parent_obj, basedir, geom_collection, id_map, report):
-    """Brush, GeomEntity, or Entity-with-model: import the USD, link, parent."""
-    usd_path = _resolve_usda_path(basedir, parsed.geometry_path)
-    if usd_path is None:
-        report.add_skipped(parsed.name, f"{parsed.type} has no geometry path")
-        return None
-    if not os.path.isfile(usd_path):
-        report.add_skipped(parsed.name, f"USD not found: {usd_path}")
-        return None
-
-    new_objects = _import_usda(usd_path)
-    if not new_objects:
-        report.add_skipped(parsed.name, "USD import returned no objects")
-        return None
-
-    meshes = [o for o in new_objects if o.type == 'MESH']
-    if not meshes:
-        report.add_skipped(parsed.name, "USD import had no mesh")
-        return None
-
-    override = override_mtl_path(parsed.material)
-    if override and not materials.apply_mtl_override(usd_path, meshes, override, constants.texture_extension):
-        report.add_warning(f"{parsed.name}: Material {override} not found; kept the model's own")
-
-    if len(meshes) == 1:
-        # Single-mesh model: rename the mesh and apply the brush transform.
-        # Replacing (not composing with) the mesh's own transform is
-        # deliberate: a single-node .cgf's node transform is where the piece
-        # sat in the artist's scene (e.g. industrial_catwalkpiece_d at
-        # -39,-64,0), which CryEngine ignores. Composing it moved 140 mech lab
-        # pieces by up to 365 m.
-        primary = meshes[0]
-        primary.name = parsed.name
-        _link_to_collection(primary, geom_collection)
-        if parent_obj is not None:
-            primary.parent = parent_obj
-        _apply_local_transform(primary, parsed)
-        anchor = primary
+def _place(obj, world, groups, group_objects):
+    """Put obj at its world matrix, parented to its innermost group's Empty."""
+    if groups:
+        parent, parent_world = group_objects[groups[-1]]
+        obj.parent = parent
+        obj.matrix_basis = instancing.to_matrix(parent_world).inverted() @ instancing.to_matrix(world)
     else:
-        # Multi-mesh model (e.g. mechbay_armhousing01.usda has Object003 +
-        # Object005 sub-meshes).  cleanup_usd_import deleted the parent Xform
-        # empties, leaving each mesh at its model-local position with no parent.
-        # Create a container Empty named after the brush, parent every mesh to
-        # it preserving their model-local positions, then apply the brush
-        # transform to the container.
-        container = bpy.data.objects.new(parsed.name, None)
-        container.empty_display_type = 'PLAIN_AXES'
-        _link_to_collection(container, geom_collection)
-        for mesh in meshes:
-            saved_world = mesh.matrix_world.copy()  # = model-local after cleanup
-            mesh.parent = container
-            mesh.matrix_parent_inverse = mathutils.Matrix.Identity(4)
-            mesh.matrix_local = saved_world
-            _link_to_collection(mesh, geom_collection)
-        if parent_obj is not None:
-            container.parent = parent_obj
-        _apply_local_transform(container, parsed)
-        anchor = container
-
-    id_map[parsed.id] = anchor
-    report.add_imported(parsed.name)
-    return anchor
+        obj.matrix_basis = instancing.to_matrix(world)
 
 
-def _handle_group(parsed, parent_obj, basedir, geom_collection, lights_collection, id_map, report):
-    """Create an Empty for the group, parent it, then dispatch nested children."""
-    empty = bpy.data.objects.new(parsed.name, None)
-    empty.empty_display_type = 'PLAIN_AXES'
-    _link_to_collection(empty, geom_collection)
-
-    if parent_obj is not None:
-        empty.parent = parent_obj
-    _apply_local_transform(empty, parsed)
-
-    id_map[parsed.id] = empty
-
-    for child in parsed.children:
-        _dispatch_object(child, empty, basedir, geom_collection, lights_collection, id_map, report)
-
-    return empty
-
-
-def _handle_entity_light(parsed, parent_obj, basedir, geom_collection, lights_collection, id_map, report):
+def _make_light(parsed, lights_collection, report):
     props = parsed.properties or {}
     color_block = props.get("Color", {}) if isinstance(props.get("Color"), dict) else {}
     projector = props.get("Projector", {}) if isinstance(props.get("Projector"), dict) else {}
@@ -307,42 +191,9 @@ def _handle_entity_light(parsed, parent_obj, basedir, geom_collection, lights_co
     if light_type == 'SPOT':
         light_data.spot_size = math.radians(min(fov, 180.0))
 
-    _link_to_collection(light_obj, lights_collection)
-    if parent_obj is not None:
-        light_obj.parent = parent_obj
-    _apply_local_transform(light_obj, parsed)
-
-    id_map[parsed.id] = light_obj
+    lights_collection.objects.link(light_obj)
     report.add_imported(f"Light/{parsed.name}")
     return light_obj
-
-
-_HANDLERS = {
-    "Brush": lambda parsed, parent, basedir, geo, lights, ids, rep:
-        _handle_geometry(parsed, parent, basedir, geo, ids, rep),
-    "GeomEntity": lambda parsed, parent, basedir, geo, lights, ids, rep:
-        _handle_geometry(parsed, parent, basedir, geo, ids, rep),
-    "Group": _handle_group,
-}
-
-
-def _dispatch_object(parsed, parent_obj, basedir, geom_collection, lights_collection, id_map, report):
-    handler = _HANDLERS.get(parsed.type)
-    if handler is not None:
-        return handler(parsed, parent_obj, basedir, geom_collection, lights_collection, id_map, report)
-
-    if parsed.type == "Entity":
-        if parsed.entity_class in _LIGHT_ENTITY_CLASSES:
-            return _handle_entity_light(parsed, parent_obj, basedir,
-                                        geom_collection, lights_collection, id_map, report)
-        if parsed.geometry_path:
-            return _handle_geometry(parsed, parent_obj, basedir,
-                                    geom_collection, id_map, report)
-        report.add_skipped(parsed.name, f"Entity class not supported: {parsed.entity_class}")
-        return None
-
-    report.add_skipped(parsed.name, f"Object type not supported: {parsed.type}")
-    return None
 
 
 def _ensure_collection(name, parent_name=None):
@@ -357,7 +208,8 @@ def _ensure_collection(name, parent_name=None):
 def import_prefab_library(xml_path, basedir, report):
     """Top-level entry: parse a PrefabsLibrary XML and import every <Prefab>
     into its own collection under a library-named root collection. Each prefab
-    gets a 'Lights' sub-collection.
+    gets a 'Lights' sub-collection. Each model is imported once into a hidden
+    '<library> Prototypes' collection; placed objects share its mesh data.
 
     Returns the library name on success, None if parsing failed.
     """
@@ -375,6 +227,16 @@ def import_prefab_library(xml_path, basedir, report):
     scene_root = bpy.context.scene.collection
     if library_name not in [c.name for c in scene_root.children]:
         scene_root.children.link(root_coll)
+    prototypes_coll = _ensure_collection(f"{library_name} Prototypes", library_name)
+    layer = collections._find_layer_collection(bpy.context.view_layer.layer_collection, prototypes_coll.name)
+    if layer is not None:
+        layer.exclude = True
+    cache = {}
+
+    def prototype_for(placement):
+        usd_path = _resolve_usda_path(basedir, placement.mesh)
+        return instancing.load_prototype(usd_path, prototypes_coll, cache,
+                                         override=override_mtl_path(placement.material), report=report)
 
     for prefab in parsed_prefabs:
         if not prefab.objects:
@@ -386,9 +248,37 @@ def import_prefab_library(xml_path, basedir, report):
 
         prefab_coll = _ensure_collection(prefab.name, library_name)
         lights_coll = _ensure_collection(f"{prefab.name} Lights", prefab.name)
+        placements, others = flatten(prefab.objects)
 
-        id_map = {}
-        for obj in prefab.objects:
-            _dispatch_object(obj, None, basedir, prefab_coll, lights_coll, id_map, report)
+        group_objects = {}  # Group id -> (Empty, world matrix)
+        for parsed, world, groups in others:
+            if parsed.type == "Group":
+                obj = bpy.data.objects.new(parsed.name, None)
+                obj.empty_display_type = 'PLAIN_AXES'
+                prefab_coll.objects.link(obj)
+                group_objects[parsed.id] = (obj, world)
+            elif parsed.type == "Entity" and parsed.entity_class in _LIGHT_ENTITY_CLASSES:
+                obj = _make_light(parsed, lights_coll, report)
+            elif parsed.type == "Entity":
+                report.add_skipped(parsed.name, f"Entity class not supported: {parsed.entity_class}")
+                continue
+            elif parsed.type in ("Brush", "GeomEntity"):
+                report.add_skipped(parsed.name, f"{parsed.type} has no geometry path")
+                continue
+            else:
+                report.add_skipped(parsed.name, f"Object type not supported: {parsed.type}")
+                continue
+            obj.rotation_mode = 'QUATERNION'
+            _place(obj, world, groups, group_objects)
+
+        placed, missing = instancing.place_objects(placements, prefab_coll, prototype_for)
+        for placement, obj in placed:
+            obj.rotation_mode = 'QUATERNION'
+            _place(obj, placement.matrix, placement.groups, group_objects)
+            report.add_imported(placement.name)
+        for placement in missing:
+            usd_path = _resolve_usda_path(basedir, placement.mesh)
+            reason = f"USD not found: {usd_path}" if not os.path.isfile(usd_path) else "USD import had no mesh"
+            report.add_skipped(placement.name, reason)
 
     return library_name

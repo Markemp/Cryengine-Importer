@@ -280,10 +280,16 @@ class TestPlaceInstances(BlenderTestCase):
 
     def test_one_point_object_per_prototype_and_one_node_group(self):
         points, _ = place_instances(self.places, self.target, lambda p: self.prototype_for(p.mesh))
-        self.assertEqual(sorted((o.name, len(o.data.vertices)) for o in points), [("crane instances", 1), ("rock instances", 2)])
+        self.assertEqual(sorted((o.name, len(o.data.vertices)) for o in points), [("crane_1 instances", 1), ("rock_a instances", 2)])
         self.assertEqual({o.modifiers[0].node_group for o in points}, {bpy.data.node_groups["CryEngine Instances"]})
         self.assertEqual(len(bpy.data.node_groups), 1)
         self.assertEqual({c.name for o in points for c in o.users_collection}, {"Brushes"})
+
+    def test_point_objects_are_named_after_the_placement(self):
+        # Level brushes' meshes are all "Merged"; the placement name (brush/10.cgf -> "10") tells them apart
+        named = [placement("10", (0, 0, 0)), placement("10", (5, 0, 0))]
+        [points], _ = place_instances(named, self.target, lambda p: self.rock)
+        self.assertEqual(points.name, "10 instances")
 
     def test_a_second_call_reuses_the_node_group(self):
         place_instances(self.places[:1], self.target, lambda p: self.rock)

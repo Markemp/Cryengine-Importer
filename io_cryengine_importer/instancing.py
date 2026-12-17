@@ -128,9 +128,10 @@ TRANSFORM_ATTRIBUTE = "transform"
 
 
 def place_instances(placements, collection, prototype_for):
-    """Geometry Nodes instances: one point object per prototype in collection, one
-    point per placement carrying its world matrix, instanced through one shared
-    node group. Returns ([point objects], [placements with no prototype])."""
+    """Geometry Nodes instances: one point object per prototype in collection, named
+    after its first placement, one point per placement carrying its world matrix,
+    instanced through one shared node group. Returns ([point objects], [placements
+    with no prototype])."""
     by_prototype, missing = {}, []
     for placement in placements:
         prototype = prototype_for(placement)
@@ -141,7 +142,7 @@ def place_instances(placements, collection, prototype_for):
     group = _instances_node_group()
     points = []
     for prototype, group_placements in by_prototype.items():
-        mesh = bpy.data.meshes.new(f"{base_name(prototype)} instances")
+        mesh = bpy.data.meshes.new(f"{group_placements[0].name} instances")
         mesh.vertices.add(len(group_placements))
         mesh.vertices.foreach_set("co", [v for p in group_placements for v in p.matrix[3::4]])
         attribute = mesh.attributes.new(TRANSFORM_ATTRIBUTE, 'FLOAT4X4', 'POINT')

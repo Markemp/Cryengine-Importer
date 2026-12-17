@@ -1,4 +1,5 @@
 import os, os.path
+import re
 from collections import namedtuple
 import bpy
 from . import utilities
@@ -33,6 +34,36 @@ def read_material(material_xml):
     return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
                         _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
                         float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")))
+
+# Where the converter (2.1.1+) says each USD material came from.
+MaterialSource = namedtuple('MaterialSource', 'mtl index name')
+_USD_MATERIAL = re.compile(r'def Material "([^"]+)"')
+_USD_STRING = r'uniform string cryengine:{}\s*=\s*"((?:[^"\\]|\\.)*)"'
+_USD_MTL = re.compile(_USD_STRING.format("mtl"))
+_USD_SUBMATERIAL_NAME = re.compile(_USD_STRING.format("submaterialName"))
+_USD_SUBMATERIAL_INDEX = re.compile(r'uniform int cryengine:submaterialIndex\s*=\s*(\d+)')
+
+
+def _usd_unescape(text):
+    return re.sub(r'\\(.)', r'\1', text)
+
+
+def read_material_sources(usda_text):
+    """{material prim name: MaterialSource} for each material whose .mtl the
+    converter recorded. Index or name is None if missing."""
+    sources = {}
+    parts = _USD_MATERIAL.split(usda_text)
+    for prim, body in zip(parts[1::2], parts[2::2]):
+        mtl = _USD_MTL.search(body)
+        if not mtl:
+            continue
+        index = _USD_SUBMATERIAL_INDEX.search(body)
+        name = _USD_SUBMATERIAL_NAME.search(body)
+        sources[prim] = MaterialSource(_usd_unescape(mtl.group(1)),
+                                       int(index.group(1)) if index else None,
+                                       _usd_unescape(name.group(1)) if name else None)
+    return sources
+
 
 def fix_submaterials(mats_raw):
     submats = mats_raw.findall("SubMaterials")

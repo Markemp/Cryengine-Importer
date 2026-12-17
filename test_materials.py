@@ -19,7 +19,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.materials import read_material, DEFAULT_SKIN_COLOR
+from io_cryengine_importer.materials import (
+    read_material, read_material_sources, MaterialSource, DEFAULT_SKIN_COLOR)
 
 MECH_BODY = """
 <Material Name="raven_body" Shader="Mech"
@@ -88,6 +89,60 @@ class TestReadMaterial(unittest.TestCase):
 
     def test_tint_defaults_to_clear(self):
         self.assertEqual(self.read('<Material Shader="Glass"/>').tint, (1.0, 1.0, 1.0))
+
+
+def usd_material(prim, attributes=""):
+    """A material prim as the converter writes it."""
+    return f'''
+        def Material "{prim}"
+        {{
+            token outputs:surface.connect = </x/_materials/{prim}/Principled_BSDF.outputs:surface>
+{attributes}
+            def Shader "Principled_BSDF"
+            {{
+                uniform token info:id = "UsdPreviewSurface"
+            }}
+        }}
+'''
+
+
+GLASS_ATTRIBUTES = '''
+            uniform string cryengine:mtl = "D:/depot/MWO/Objects/mechs/raven/cockpit_standard/raven_a_cockpit_standard.mtl"
+            uniform int cryengine:submaterialIndex = 11
+            uniform string cryengine:submaterialName = "glass"'''
+
+
+class TestReadMaterialSources(unittest.TestCase):
+    def test_reads_mtl_index_and_name(self):
+        usda = usd_material("raven_a_cockpit_standard_mtl_glass", GLASS_ATTRIBUTES)
+        self.assertEqual(read_material_sources(usda), {
+            "raven_a_cockpit_standard_mtl_glass": MaterialSource(
+                "D:/depot/MWO/Objects/mechs/raven/cockpit_standard/raven_a_cockpit_standard.mtl",
+                11, "glass")})
+
+    def test_material_without_mtl_is_skipped(self):
+        usda = usd_material("mechDefault_mtl_material3", '''
+            uniform int cryengine:submaterialIndex = 3
+            uniform string cryengine:submaterialName = "material3"''')
+        self.assertEqual(read_material_sources(usda), {})
+
+    def test_usda_from_older_converter_gives_nothing(self):
+        self.assertEqual(read_material_sources(usd_material("crate_mtl_crate")), {})
+
+    def test_each_material_keeps_its_own_attributes(self):
+        usda = (usd_material("mechDefault_mtl_material0", '''
+            uniform int cryengine:submaterialIndex = 0''')
+                + usd_material("raven_a_cockpit_standard_mtl_glass", GLASS_ATTRIBUTES))
+        self.assertEqual(list(read_material_sources(usda)), ["raven_a_cockpit_standard_mtl_glass"])
+
+    def test_unescapes_backslashes_and_quotes(self):
+        usda = usd_material("odd_mtl_odd", r'''
+            uniform string cryengine:mtl = "C:\\games\\odd.mtl"
+            uniform int cryengine:submaterialIndex = 0
+            uniform string cryengine:submaterialName = "say \"hi\""''')
+        source = read_material_sources(usda)["odd_mtl_odd"]
+        self.assertEqual(source.mtl, "C:\\games\\odd.mtl")
+        self.assertEqual(source.name, 'say "hi"')
 
 
 if __name__ == "__main__":

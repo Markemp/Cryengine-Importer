@@ -26,6 +26,7 @@ import bpy.types
 import bpy.utils
 from bpy.props import (
         BoolProperty,
+        FloatProperty,
         IntProperty,
         StringProperty,
         EnumProperty)
@@ -344,6 +345,15 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
                ('4', "4 m", "4 M quads: slow, about 0.6 GB"),
                ('2', "2 m (full)", "17 M quads: very slow, about 4 GB")),
         default='8')
+    region_radius: FloatProperty(
+        name="Region Radius",
+        description="Import only what lies within this distance of the centre (snapped out to 64 m "
+                    "sectors), with full-resolution terrain there. 0 imports the whole level",
+        default=0.0, min=0.0, unit='LENGTH')
+    region_x: FloatProperty(name="Centre X", description="Region centre, world X (defaults to the 3D cursor)",
+                            unit='LENGTH')
+    region_y: FloatProperty(name="Centre Y", description="Region centre, world Y (defaults to the 3D cursor)",
+                            unit='LENGTH')
     entities: BoolProperty(
         name="Entities",
         description="Import the mission's entities: models and lights, by layer (only main shown by default)",
@@ -353,6 +363,10 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         description="Save the .blend next to level.pak",
         default=True)
 
+    def invoke(self, context, event):
+        self.region_x, self.region_y = context.scene.cursor.location[:2]
+        return ImportHelper.invoke(self, context, event)
+
     def execute(self, context):
         if not _selected_file_ok(self):
             return {'CANCELLED'}
@@ -360,7 +374,9 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         report = Cryengine_Importer.import_level(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
             mode=self.mode, vegetation=self.vegetation, entities=self.entities,
-            terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain), path=self.properties.filepath)
+            terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
+            region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
+            path=self.properties.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -371,6 +387,13 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         box.row().prop(self, "texture_type", expand=True)
         layout.prop(self, "mode")
         layout.prop(self, "terrain")
+        region = layout.box()
+        region.label(text="Import Region")
+        region.prop(self, "region_radius")
+        row = region.row(align=True)
+        row.enabled = self.region_radius > 0
+        row.prop(self, "region_x")
+        row.prop(self, "region_y")
         layout.prop(self, "vegetation")
         layout.prop(self, "entities")
         layout.prop(self, "auto_save_file")

@@ -746,8 +746,22 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         save_file(path)
     return report
 
+LEVEL_CLIP_END = 20000.0  # Metres: an 8 km level's diagonal with room to orbit
+
+
+def fit_view_clip_end(context, clip_end):
+    """Raise every 3D view's clip end to clip_end (never lower it), so a whole level
+    isn't cut off by the default 1 km."""
+    screen = getattr(context, "screen", None)
+    for area in (screen.areas if screen else ()):
+        for space in area.spaces:
+            if space.type == 'VIEW_3D':
+                space.clip_end = max(space.clip_end, clip_end)
+
+
 def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                 mode='AUTO', vegetation=True, entities=True, terrain_spacing=8, path):
+                 mode='AUTO', vegetation=True, entities=True, terrain_spacing=8,
+                 region_centre=(0, 0), region_radius=0, path):
     """Import a CryEngine level from its level.pak: terrain.dat brushes and
     vegetation and the mission's entities, as objects or Geometry Nodes
     instances (mode)."""
@@ -762,7 +776,10 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     constants.texture_extension = ".tif" if use_tif else ".dds"
 
     level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation, entities=entities,
-                                terrain_spacing=terrain_spacing)
+                                terrain_spacing=terrain_spacing, region_centre=region_centre,
+                                region_radius=region_radius)
+    if level is not None:
+        fit_view_clip_end(context, LEVEL_CLIP_END)
 
     if auto_save_file and level is not None and not bpy.path.abspath("//"):
         blend_path = os.path.join(os.path.dirname(path), level + ".blend")

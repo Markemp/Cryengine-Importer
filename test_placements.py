@@ -19,7 +19,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.placements import Placement, flatten, trs_matrix
+from io_cryengine_importer.placements import Placement, flatten, placements_from_terrain, trs_matrix
+from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord
 from io_cryengine_importer.prefabs import ParsedObject
 
 IDENTITY = (1.0, 0.0, 0.0, 0.0,
@@ -163,6 +164,48 @@ class TestFlattenGroupsAndParents(MatrixAssertions):
         _, others = flatten([group("g", [lamp], pos=(5, 0, 0))])
         self.assertEqual([(o.name, g) for o, _, g in others], [("g", ()), ("lamp", ("{g}",))])
         self.assertMatrixAlmostEqual(others[1][1], (1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 1))
+
+
+TABLES = TerrainTables(vegetation=["objects/vegetation/grass_a.cgf"],
+                       brushes=["objects/rocks/rock_a.cgf", "%level%/Brush/12.cgf"],
+                       materials=["materials/rock_wet"], end=0)
+BOX = (0.0,) * 6
+BRUSH_MATRIX = (0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 200.0, 0.0, 0.0, 1.0, 30.0)
+
+
+class TestPlacementsFromTerrain(MatrixAssertions):
+    def test_brush_matrix_passes_through(self):
+        [p] = placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, -1)], {1: "main"})
+        self.assertEqual(p, Placement(mesh="objects/rocks/rock_a.cgf", matrix=BRUSH_MATRIX, kind="brush",
+                                      name="rock_a", layer="main", material=None))
+
+    def test_brush_material_override(self):
+        [p] = placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, 0)], {})
+        self.assertEqual(p.material, "materials/rock_wet")
+
+    def test_level_brush_path_is_kept(self):
+        [p] = placements_from_terrain(TABLES, [BrushRecord(1, 1, BOX, BRUSH_MATRIX, -1)], {})
+        self.assertEqual((p.mesh, p.name), ("%level%/Brush/12.cgf", "12"))
+
+    def test_vegetation_position_scale_and_angle(self):
+        # Angle byte 64 is 64 / 255 of a turn about Z (inferred, not checked against the game)
+        [p] = placements_from_terrain(TABLES, [VegetationRecord(0, 0, BOX, (10.0, 20.0, 5.0), 2.0, 64)], {})
+        a = 64 / 255 * 2 * math.pi
+        self.assertEqual((p.mesh, p.kind, p.name, p.layer), ("objects/vegetation/grass_a.cgf", "vegetation", "grass_a", None))
+        self.assertMatrixAlmostEqual(p.matrix, (2 * math.cos(a), -2 * math.sin(a), 0, 10,
+                                                2 * math.sin(a), 2 * math.cos(a), 0, 20,
+                                                0, 0, 2, 5))
+
+    def test_layer_zero_and_unknown_ids_have_no_layer(self):
+        records = [BrushRecord(0, 0, BOX, BRUSH_MATRIX, -1), BrushRecord(0, 7, BOX, BRUSH_MATRIX, -1)]
+        self.assertEqual([p.layer for p in placements_from_terrain(TABLES, records, {0: "assault", 1: "main"})],
+                         [None, None])
+
+    def test_index_past_its_table_raises(self):
+        with self.assertRaisesRegex(ValueError, "brush 5"):
+            placements_from_terrain(TABLES, [BrushRecord(5, 1, BOX, BRUSH_MATRIX, -1)], {})
+        with self.assertRaisesRegex(ValueError, "material 3"):
+            placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, 3)], {})
 
 
 if __name__ == "__main__":

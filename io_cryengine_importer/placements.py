@@ -5,8 +5,12 @@ Blender objects or Geometry Nodes instances. Matrices are row-major 3x4 tuples
 (12 floats, translation in the 4th column), the layout terrain.dat brushes use.
 """
 
+import math
+import posixpath
 from dataclasses import dataclass
 from typing import Optional
+
+from .terrain_dat import BrushRecord
 
 
 @dataclass(frozen=True)
@@ -84,3 +88,40 @@ def _collect(objects, enclosing, groups, entries):
         entries.append((obj, enclosing, groups))
         if obj.children:
             _collect(obj.children, obj.id, groups + (obj.id,), entries)
+
+
+def placements_from_terrain(tables, records, layer_names):
+    """terrain.dat brush and vegetation records as placements.
+    layer_names maps a record's layer id to its name; id 0 (vegetation and
+    unlayered brushes) and unknown ids give no layer."""
+    placements = []
+    for record in records:
+        brush = isinstance(record, BrushRecord)
+        table = tables.brushes if brush else tables.vegetation
+        if record.index >= len(table):
+            raise ValueError(f"terrain.dat {'brush' if brush else 'vegetation'} {record.index} "
+                             f"is past its table ({len(table)} entries)")
+        mesh = table[record.index]
+        if brush:
+            matrix, material = record.matrix, _material(tables, record.material)
+        else:
+            angle = record.angle / 255 * 2 * math.pi  # Inferred, not checked against the game
+            half = angle / 2
+            matrix = trs_matrix(record.position, (math.cos(half), 0.0, 0.0, math.sin(half)), (record.scale,) * 3)
+            material = None
+        placements.append(Placement(mesh=mesh, matrix=matrix, kind="brush" if brush else "vegetation",
+                                    name=_stem(mesh), layer=layer_names.get(record.layer) if record.layer else None,
+                                    material=material))
+    return placements
+
+
+def _material(tables, index):
+    if index < 0:
+        return None
+    if index >= len(tables.materials):
+        raise ValueError(f"terrain.dat material {index} is past its table ({len(tables.materials)} entries)")
+    return tables.materials[index]
+
+
+def _stem(path):
+    return posixpath.splitext(posixpath.basename(path.replace("\\", "/")))[0]

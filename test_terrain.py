@@ -93,6 +93,17 @@ class TestHeightGrid(unittest.TestCase):
         self.assertFalse(holes[2:5, 0:3].any())  # The leaf: x 64-128 m, y 0-64 m
         self.assertTrue(holes[0:2].all() and holes[:, 3:].all())
 
+    def test_part_of_the_level(self):
+        leaves = [leaf([[0, 0], [0, 0]], x=0), leaf([[0, 20, 40], [100, 120, 140], [200, 220, 240]], x=64)]
+        grid, holes = height_grid(leaves, header(2), 32, area=(64, 0, 128, 64))
+        self.assertEqual(grid.shape, (3, 3))  # x 64-128 m, y 0-64 m
+        np.testing.assert_allclose(grid, [[0, 1, 2], [5, 6, 7], [10, 11, 12]], atol=1e-4)
+        self.assertFalse(holes.any())
+
+    def test_part_of_the_level_without_leaves_is_holes(self):
+        _, holes = height_grid([leaf([[0, 0], [0, 0]], x=0)], header(2), 32, area=(64, 64, 128, 128))
+        self.assertTrue(holes.all())
+
     def test_spacing_must_fit_the_sectors(self):
         for spacing in (1, 3, 128):  # Below the 2 m unit, not dividing 64 m, above a sector
             with self.assertRaises(ValueError):

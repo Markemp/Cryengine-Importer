@@ -1,9 +1,38 @@
 import os, os.path
+from collections import namedtuple
 import bpy
 from . import utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 default_texture_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets\\default_mat_warning.png")
+
+# MWO's default paint (PaintStats.xml DefaultColor 0x666633), in linear RGB as the .mtl stores it.
+DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
+SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
+
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow')
+
+
+def _color(text):
+    return tuple(float(v) for v in text.split(","))
+
+
+def read_material(material_xml):
+    """What a .mtl <Material> asks for: shader (lowercased; the files mix
+    MechCockpit/Mechcockpit/mechcockpit), StringGenMask flags, the first file
+    of each texture map, the three paint colors, the Diffuse/Specular colors
+    CryEngine multiplies onto their maps, and GlowAmount."""
+    attrib = material_xml.attrib
+    flags = frozenset(f for f in attrib.get("StringGenMask", "").split("%") if f)
+    textures = {}
+    for texture in material_xml.iter("Texture"):
+        textures.setdefault(texture.get("Map"), texture.get("File"))
+    params = material_xml.find("PublicParams")
+    params = params.attrib if params is not None else {}
+    skin_colors = tuple(_color(params[p]) if p in params else DEFAULT_SKIN_COLOR for p in SKIN_COLOR_PARAMS)
+    return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
+                        _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
+                        float(attrib.get("GlowAmount", 0)))
 
 def fix_submaterials(mats_raw):
     submats = mats_raw.findall("SubMaterials")
@@ -25,6 +54,7 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
         file_extension = ".tif"
     cry_xml = CryXmlSerializer()
     mats = cry_xml.read_file(matfile)
+    paint = None  # One paint group per .mtl, made at its first painted material
     # Find if it has submaterial element
     for material_xml in mats.iter("Material"):
         if "Shader" in material_xml.attrib:
@@ -38,16 +68,13 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
             material = bpy.data.materials.new(mat_name)
             materials[mat_name] = material
             material.use_nodes = True
-            shader = material_xml.attrib["Shader"]
-            if shader == "Nodraw":
+            info = read_material(material_xml)
+            if info.shader == "nodraw":
                 create_nodraw_shader_material(material_xml, material, file_extension)
-            elif shader == "MechCockpit":
-                create_mechcockpit_shader_material(material_xml, material, file_extension)
-            elif shader == "Mech":
-                create_mechcockpit_shader_material(material_xml, material, file_extension)
-            elif shader == "Illum":
-                create_illum_shader_material(material_xml, material, file_extension)
-
+            elif info.shader in PBR_SHADERS:
+                if "CUSTOMIZEDSKIN" in info.flags and paint is None:
+                    paint = paint_group(f"{mech_name(matfile)} Paint", info.skin_colors)
+                build_material(material, info, file_extension, paint)
             else:
                 tree_nodes = material.node_tree
                 links = tree_nodes.links
@@ -120,7 +147,6 @@ def create_nodraw_shader_material(material_xml, material, file_extension):
     print("Nodraw shader - creating transparent material")
     
     material.blend_method = 'BLEND'  # Use 'BLEND' for transparency
-    material.shadow_method = 'NONE'  # Don't cast shadows
     material.use_backface_culling = True  # Optional: cull backfaces
     
     tree_nodes = material.node_tree
@@ -147,214 +173,168 @@ def create_nodraw_shader_material(material_xml, material, file_extension):
     # Check if there's a texture (though this should rarely happen for nodraw)
     for texture in material_xml.iter("Texture"):
         if texture.attrib["Map"] == "Diffuse":
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
+            texture_node = create_image_texture_node(tree_nodes, texture.attrib["File"], file_extension)
             if texture_node:
                 texture_node.location = 0, 600
                 
     return shaderPrincipledBSDF  # Return the shader node for consistency
 
-def create_mechcockpit_shader_material(material_xml, material, file_extension):
-    print("MechCockpit shader")
-    tree_nodes = material.node_tree
-    links = tree_nodes.links
-    for n in tree_nodes.nodes:
-        tree_nodes.nodes.remove(n)
-    # Every material will have a PrincipledBSDF and Material output.  Add, place, and link.
-    shaderPrincipledBSDF = create_principle_bsdf_root_node(material_xml, tree_nodes)
-    output_node = create_output_node(tree_nodes)
-    links.new(shaderPrincipledBSDF.outputs[0], output_node.inputs[0])
-    uses_gloss_from_diffuse_alpha = False
-    if "StringGenMask" in material_xml.keys():
-        if "%GLOSS_DIFFUSEALPHA" in material_xml.attrib["StringGenMask"]:
-            uses_gloss_from_diffuse_alpha = True
-    for texture in material_xml.iter("Texture"):
-        map = texture.attrib["Map"]
-        if map == "Diffuse":
-            print("Adding Diffuse Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = 0, 600
-                links.new(texture_node.outputs[0], shaderPrincipledBSDF.inputs['Base Color'])
-                
-                # If using gloss from diffuse alpha, connect the alpha to roughness through an invert node
-                if uses_gloss_from_diffuse_alpha:
-                    # Create invert node (since gloss is inverse of roughness)
-                    invert_node = tree_nodes.nodes.new('ShaderNodeInvert')
-                    invert_node.location = 150, 400
-                    links.new(texture_node.outputs[1], invert_node.inputs[1])
-                    links.new(invert_node.outputs[0], shaderPrincipledBSDF.inputs['Roughness'])
-                    
-                    # Adjust shininess range based on material settings
-                    if "Shininess" in material_xml.keys():
-                        shininess = float(material_xml.attrib["Shininess"])
-                        # For GLOSS_DIFFUSEALPHA the shininess value often acts as a multiplier
-                        # Add a math multiply node
-                        multiply_node = tree_nodes.nodes.new('ShaderNodeMath')
-                        multiply_node.operation = 'MULTIPLY'
-                        multiply_node.location = 280, 400
-                        
-                        # Set the second value based on a 0-1 range for shininess
-                        # For shininess values close to 10 (as in your example), 
-                        # we use a lower factor to prevent over-roughening
-                        normalized_shininess = min(1.0, max(0.0, shininess / 100.0))
-                        multiply_node.inputs[1].default_value = normalized_shininess
-                        
-                        links.new(invert_node.outputs[0], multiply_node.inputs[0])
-                        links.new(multiply_node.outputs[0], shaderPrincipledBSDF.inputs['Roughness'])
-        
-        if map == "Specular":
-            print("Adding Specular Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = 0, 300
-                texture_node.image.colorspace_settings.name = "Non-Color"
-                links.new(texture_node.outputs[0], shaderPrincipledBSDF.inputs['Specular Tint'])
-                # If the material uses gloss in alpha channel, connect it to Roughness inverted
-                if "StringGenMask" in material_xml.keys() and "%SPECULARPOW_GLOSSALPHA%" in material_xml.attrib["StringGenMask"]:
-                    invert_node = tree_nodes.nodes.new('ShaderNodeInvert')
-                    invert_node.location = 150, 200
-                    links.new(texture_node.outputs[1], invert_node.inputs[1])
-                    links.new(invert_node.outputs[0], shaderPrincipledBSDF.inputs['Roughness'])
-        if map == "Bumpmap" or map == "TexSlot2":
-            print("Adding Bump Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = -500, 0  # Move further left to make room for nodes
-                texture_node.image.colorspace_settings.name = "Non-Color"
-                normal_map_node = tree_nodes.nodes.new('ShaderNodeNormalMap')
-                normal_map_node.location = 50, 0
-                process_normal_map_nodes(tree_nodes, texture_node, normal_map_node, links)
-                links.new(normal_map_node.outputs[0], shaderPrincipledBSDF.inputs['Normal'])
-    pass
+PBR_SHADERS = {"mech", "mechcockpit", "illum"}
+DETAIL_SCALE = 1 / 0.012  # The base diffuse sits near 0.012 linear; this brings it to about 1 so the paint keeps its color
 
-def create_illum_shader_material(material_xml, material, file_extension):
-    print("Illum shader")
-    material.blend_method = "CLIP"
-    tree_nodes = material.node_tree
-    links = tree_nodes.links
-    for n in tree_nodes.nodes:
-        tree_nodes.nodes.remove(n)
-    # Every material will have a PrincipledBSDF and Material output.  Add, place, and link.
-    shaderPrincipledBSDF = create_principle_bsdf_root_node(material_xml, tree_nodes)
-    output_node = create_output_node(tree_nodes)
-    links.new(shaderPrincipledBSDF.outputs[0], output_node.inputs[0])
 
-    uses_gloss_from_diffuse_alpha = False
-    if "StringGenMask" in material_xml.keys():
-        if "%GLOSS_DIFFUSEALPHA" in material_xml.attrib["StringGenMask"]:
-            uses_gloss_from_diffuse_alpha = True
-    for texture in material_xml.iter("Texture"):
-        map = texture.attrib["Map"]
-        if map == "Diffuse" or map == "TexSlot1":
-            print("Adding Diffuse Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = 0, 600
-                links.new(texture_node.outputs[0], shaderPrincipledBSDF.inputs['Base Color'])
-                
-                # If using gloss from diffuse alpha, connect the alpha to roughness through an invert node
-                if uses_gloss_from_diffuse_alpha:
-                    # Create invert node (since gloss is inverse of roughness)
-                    invert_node = tree_nodes.nodes.new('ShaderNodeInvert')
-                    invert_node.location = 150, 400
-                    links.new(texture_node.outputs[1], invert_node.inputs[1])
-                    links.new(invert_node.outputs[0], shaderPrincipledBSDF.inputs['Roughness'])
-                    
-                    # Adjust shininess range based on material settings
-                    if "Shininess" in material_xml.keys():
-                        shininess = float(material_xml.attrib["Shininess"])
-                        # For GLOSS_DIFFUSEALPHA the shininess value often acts as a multiplier
-                        # Add a math multiply node
-                        multiply_node = tree_nodes.nodes.new('ShaderNodeMath')
-                        multiply_node.operation = 'MULTIPLY'
-                        multiply_node.location = 280, 400
-                        
-                        # Set the second value based on a 0-1 range for shininess
-                        # For shininess values close to 10 (as in your example), 
-                        # we use a lower factor to prevent over-roughening
-                        normalized_shininess = min(1.0, max(0.0, shininess / 100.0))
-                        multiply_node.inputs[1].default_value = normalized_shininess
-                        
-                        links.new(invert_node.outputs[0], multiply_node.inputs[0])
-                        links.new(multiply_node.outputs[0], shaderPrincipledBSDF.inputs['Roughness'])
+def mech_name(matfile):
+    """raven_body.mtl -> raven."""
+    stem = os.path.splitext(os.path.basename(matfile))[0]
+    return stem[:-len("_body")] if stem.endswith("_body") else stem
 
-        if map == "Specular":
-            print("Adding Specular Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = 0, 300
-                texture_node.image.colorspace_settings.name = "Non-Color"
-                links.new(texture_node.outputs[0], shaderPrincipledBSDF.inputs['Specular Tint'])
-                # If the material uses gloss in alpha channel, connect it to Roughness inverted
-                if "StringGenMask" in material_xml.keys() and "%SPECULARPOW_GLOSSALPHA%" in material_xml.attrib["StringGenMask"]:
-                    invert_node = tree_nodes.nodes.new('ShaderNodeInvert')
-                    invert_node.location = 150, 200
-                    links.new(texture_node.outputs[1], invert_node.inputs[1])
-                    links.new(invert_node.outputs[0], shaderPrincipledBSDF.inputs['Roughness'])
-        if map == "Bumpmap" or map == "TexSlot2":
-            print("Adding Bump Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = -500, 0  # Move further left to make room for nodes
-                texture_node.image.colorspace_settings.name = "Non-Color"
-                
-                # Add a normal map node
-                normal_map_node = tree_nodes.nodes.new('ShaderNodeNormalMap')
-                normal_map_node.location = 50, 0
-                process_normal_map_nodes(tree_nodes, texture_node, normal_map_node, links)
-                links.new(normal_map_node.outputs[0], shaderPrincipledBSDF.inputs['Normal'])
-    pass
 
-def create_mech_shader_material(material_xml, material, file_extension):
-    print("Mech shader")
-    tree_nodes = material.node_tree
-    links = tree_nodes.links
-    for n in tree_nodes.nodes:
-        tree_nodes.nodes.remove(n)
-    # Every material will have a PrincipledBSDF and Material output.  Add, place, and link.
-    shaderPrincipledBSDF = create_principle_bsdf_root_node(material_xml, tree_nodes)
-    output_node = create_output_node(tree_nodes)
-    links.new(shaderPrincipledBSDF.outputs[0], output_node.inputs[0])
-    for texture in material_xml.iter("Texture"):
-        map = texture.attrib["Map"]
-        if map == "Diffuse" or map == "TexSlot1":
-            print("Adding Diffuse Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = 0, 600
-                links.new(texture_node.outputs[0], shaderPrincipledBSDF.inputs['Base Color'])
-        if map == "Specular" or map == "TexSlot4":
-            print("Adding Specular Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = 0, 300
-                texture_node.image.colorspace_settings.name = "Non-Color"
-                links.new(texture_node.outputs[0], shaderPrincipledBSDF.inputs['Specular Tint'])
-        if map == "Bumpmap" or map == "TexSlot2":
-            print("Adding Bump Map")
-            texture_node = create_image_texture_node(tree_nodes, texture, file_extension)
-            if texture_node:
-                texture_node.location = -500, 0  # Move further left to make room for nodes
-                texture_node.image.colorspace_settings.name = "Non-Color"
-                
-                # Add a normal map node
-                normal_map_node = tree_nodes.nodes.new('ShaderNodeNormalMap')
-                normal_map_node.location = 50, 0
-                process_normal_map_nodes(tree_nodes, texture_node, normal_map_node, links)
-                links.new(normal_map_node.outputs[0], shaderPrincipledBSDF.inputs['Normal'])
-    pass
+def _node(tree, kind, inputs=None, **props):
+    """Add a node, set its properties, then feed its inputs (by index or
+    name) with a socket to link or a value to set."""
+    node = tree.nodes.new(kind)
+    for key, value in props.items():
+        setattr(node, key, value)
+    for key, value in (inputs or {}).items():
+        if isinstance(value, (int, float, tuple)):
+            node.inputs[key].default_value = value
+        else:
+            tree.links.new(value, node.inputs[key])
+    return node
 
-def create_image_texture_node(tree_nodes, texture, file_extension):
-    texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
+
+def _math(tree, op, a, b=0.0, c=0.0, clamp=False):
+    return _node(tree, 'ShaderNodeMath', {0: a, 1: b, 2: c}, operation=op, use_clamp=clamp).outputs[0]
+
+
+def _group(name, inputs, outputs, build):
+    """A shader node group shared by every material that uses it; built once."""
+    group = bpy.data.node_groups.get(name)
+    if group is None:
+        group = bpy.data.node_groups.new(name, 'ShaderNodeTree')
+        for socket_name, kind in inputs:
+            group.interface.new_socket(socket_name, in_out='INPUT', socket_type=kind)
+        for socket_name, kind in outputs:
+            group.interface.new_socket(socket_name, in_out='OUTPUT', socket_type=kind)
+        build(group, group.nodes.new('NodeGroupInput').outputs, group.nodes.new('NodeGroupOutput').inputs)
+    return group
+
+
+def _build_normal(tree, given, result):
+    # MWO normal maps are BC5: red and green only. Rebuild blue so the
+    # normal is unit length, whatever the loader filled in.
+    rgb = _node(tree, 'ShaderNodeSeparateColor', {0: given[0]}).outputs
+    x = _math(tree, 'MULTIPLY_ADD', rgb[0], 2.0, -1.0)
+    y = _math(tree, 'MULTIPLY_ADD', rgb[1], 2.0, -1.0)
+    xy = _math(tree, 'ADD', _math(tree, 'MULTIPLY', x, x), _math(tree, 'MULTIPLY', y, y))
+    z = _math(tree, 'SQRT', _math(tree, 'SUBTRACT', 1.0, xy, clamp=True))
+    blue = _math(tree, 'MULTIPLY_ADD', z, 0.5, 0.5)
+    color = _node(tree, 'ShaderNodeCombineColor', {0: rgb[0], 1: rgb[1], 2: blue}).outputs[0]
+    tree.links.new(_node(tree, 'ShaderNodeNormalMap', {'Color': color}).outputs[0], result[0])
+
+
+def _build_specular(tree, given, result):
+    # CryEngine's spec map is F0 (reflectance head-on). Principled takes it
+    # as an IOR, (1 + sqrt F0) / (1 - sqrt F0), and a tint for its color.
+    f0 = _node(tree, 'ShaderNodeRGBToBW', {0: given[0]}).outputs[0]
+    root = _math(tree, 'MINIMUM', _math(tree, 'SQRT', f0), 0.98)
+    tree.links.new(_math(tree, 'DIVIDE', _math(tree, 'ADD', 1.0, root), _math(tree, 'SUBTRACT', 1.0, root)), result[0])
+    tint = _node(tree, 'ShaderNodeMix', {0: 1.0, 6: given[0], 7: f0},
+                 data_type='RGBA', blend_type='DIVIDE', clamp_result=True)
+    tree.links.new(tint.outputs[2], result[1])
+    tree.links.new(_math(tree, 'SUBTRACT', 1.0, given[1]), result[2])
+
+
+def specular_group():
+    return _group("CryEngine Specular", [("Specular", 'NodeSocketColor'), ("Gloss", 'NodeSocketFloat')],
+                  [("IOR", 'NodeSocketFloat'), ("Tint", 'NodeSocketColor'), ("Roughness", 'NodeSocketFloat')],
+                  _build_specular)
+
+
+def normal_group():
+    return _group("CryEngine Normal", [("Color", 'NodeSocketColor')], [("Normal", 'NodeSocketVector')],
+                  _build_normal)
+
+
+def paint_group(name, skin_colors):
+    """The mech's paint: the _rgb mask's red, green and blue zones take the
+    Primary, Secondary and Tertiary colors, keeping the diffuse's detail.
+    Change a color node inside the group to repaint every material."""
+    def build(tree, given, result):
+        mask = _node(tree, 'ShaderNodeSeparateColor', {0: given[1]}).outputs
+        paint = None
+        for label, color, zone in zip(("Primary", "Secondary", "Tertiary"), skin_colors, mask):
+            rgb = _node(tree, 'ShaderNodeRGB', label=label, name=label)
+            rgb.outputs[0].default_value = color + (1.0,)
+            zone_paint = _node(tree, 'ShaderNodeVectorMath', {0: rgb.outputs[0], 'Scale': zone}, operation='SCALE').outputs[0]
+            paint = zone_paint if paint is None else _node(tree, 'ShaderNodeVectorMath', {0: paint, 1: zone_paint}, operation='ADD').outputs[0]
+        detail = _node(tree, 'ShaderNodeValue', label="Detail", name="Detail")
+        detail.outputs[0].default_value = DETAIL_SCALE
+        brightness = _math(tree, 'MULTIPLY', _node(tree, 'ShaderNodeRGBToBW', {0: given[0]}).outputs[0], detail.outputs[0])
+        painted = _math(tree, 'ADD', _math(tree, 'ADD', mask[0], mask[1]), mask[2], clamp=True)
+        bare = _node(tree, 'ShaderNodeVectorMath', {0: given[0], 'Scale': _math(tree, 'SUBTRACT', 1.0, painted)}, operation='SCALE')
+        detailed = _node(tree, 'ShaderNodeVectorMath', {0: paint, 'Scale': brightness}, operation='SCALE')
+        total = _node(tree, 'ShaderNodeVectorMath', {0: bare.outputs[0], 1: detailed.outputs[0]}, operation='ADD')
+        tree.links.new(total.outputs[0], result[0])
+    return _group(name, [("Diffuse", 'NodeSocketColor'), ("Mask", 'NodeSocketColor')],
+                  [("Color", 'NodeSocketColor')], build)
+
+
+def _image(tree, file, file_extension, colorspace, location):
+    node = create_image_texture_node(tree, file, file_extension)
+    node.image.colorspace_settings.name = colorspace
+    node.location = location
+    return node
+
+
+def _multiply(tree, color_socket, color, location):
+    return _node(tree, 'ShaderNodeMix', {0: 1.0, 6: color_socket, 7: color + (1.0,)},
+                 data_type='RGBA', blend_type='MULTIPLY', location=location).outputs[2]
+
+
+def build_material(material, info, file_extension, paint=None):
+    """A Principled material from the .mtl: Metallic 0 (MWO is spec/gloss),
+    the spec map as IOR and tint, gloss in spec alpha as roughness, rebuilt
+    normals, ALPHAGLOW emission and, for painted materials, the mech's paint."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {'Metallic': 0.0, 'Roughness': 0.5}, location=(300, 300))
+    _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(600, 300))
+    textures, flags = info.textures, info.flags
+    base = info.diffuse + (1.0,)
+    if "Diffuse" in textures:
+        diffuse = _image(tree, textures["Diffuse"], file_extension, 'sRGB', (-900, 600))
+        base = _multiply(tree, diffuse.outputs['Color'], info.diffuse, (-550, 600))
+        if "ALPHAGLOW" in flags and info.glow:
+            tree.links.new(base, bsdf.inputs['Emission Color'])
+            tree.links.new(_math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.glow), bsdf.inputs['Emission Strength'])
+        if "CUSTOMIZEDSKIN" in flags and "SubSurface" in textures and paint is not None:
+            mask = _image(tree, textures["SubSurface"], file_extension, 'Non-Color', (-900, 900))
+            base = _node(tree, 'ShaderNodeGroup', {0: base, 1: mask.outputs['Color']},
+                         node_tree=paint, location=(-250, 700)).outputs[0]
+    if isinstance(base, tuple):
+        bsdf.inputs['Base Color'].default_value = base
+    else:
+        tree.links.new(base, bsdf.inputs['Base Color'])
+    if "Specular" in textures:
+        spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
+        gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
+        group = _node(tree, 'ShaderNodeGroup', {0: _multiply(tree, spec.outputs['Color'], info.specular, (-550, 250)), 1: gloss},
+                      node_tree=specular_group(), location=(-250, 250))
+        for output, target in (("IOR", "IOR"), ("Tint", "Specular Tint"), ("Roughness", "Roughness")):
+            tree.links.new(group.outputs[output], bsdf.inputs[target])
+    if "Bumpmap" in textures:
+        normal = _image(tree, textures["Bumpmap"], file_extension, 'Non-Color', (-900, -100))
+        group = _node(tree, 'ShaderNodeGroup', {0: normal.outputs['Color']}, node_tree=normal_group(), location=(-250, -100))
+        tree.links.new(group.outputs[0], bsdf.inputs['Normal'])
+
+
+def create_image_texture_node(tree_nodes, file, file_extension):
+    texturefile = utilities.get_filename(file, file_extension)
     texture_image = bpy.data.images.load(texturefile, check_existing=True) if os.path.isfile(texturefile) else bpy.data.images.load(default_texture_file)
     texture_node = tree_nodes.nodes.new('ShaderNodeTexImage')
     texture_node.image = texture_image
     return texture_node
-
-def create_output_node(tree_nodes):
-    shout = tree_nodes.nodes.new('ShaderNodeOutputMaterial')
-    shout.location = 600, 600
-    return shout
 
 def create_glass_material(mat, tree_nodes, shaderPrincipledBSDF, material_extension):
     print("Glass shader for " + mat.attrib["Name"])
@@ -397,134 +377,7 @@ def create_glass_material(mat, tree_nodes, shaderPrincipledBSDF, material_extens
                 links.new(shaderNormalImg.outputs[0], converterNormalMap.inputs[1])
                 links.new(converterNormalMap.outputs[0], shaderPrincipledBSDF.inputs['Coat Normal'])
 
-def create_principle_bsdf_root_node(material_xml, tree_nodes):
-    shaderPrincipledBSDF = tree_nodes.nodes.new('ShaderNodeBsdfPrincipled')
-    shaderPrincipledBSDF.inputs['Metallic'].default_value = 1.0
-    shaderPrincipledBSDF.location = 300, 600
-    
-    # Map CryEngine Diffuse to Blender Base Color
-    if "Diffuse" in material_xml.keys():
-        diffuseColor = utilities.convert_to_rgba(str(material_xml.attrib["Diffuse"]))
-        shaderPrincipledBSDF.inputs['Base Color'].default_value = (diffuseColor[0], diffuseColor[1], diffuseColor[2], diffuseColor[3])
-    
-    # Map CryEngine Specular to Blender Specular IOR Level
-    if "Specular" in material_xml.keys():
-        specColor = utilities.convert_to_rgba(str(material_xml.attrib["Specular"]))
-        specValue = (specColor[0] + specColor[1] + specColor[2]) / 3.0
-        # Set Specular IOR Level (still a float)
-        shaderPrincipledBSDF.inputs['Specular IOR Level'].default_value = specValue
-        
-        # In Blender 4.4, Specular Tint is now a color (RGB) not a float
-        # Set it to the original specular color to maintain tint
-        shaderPrincipledBSDF.inputs['Specular Tint'].default_value = (specColor[0], specColor[1], specColor[2], 1.0)
-    
-    # Map CryEngine IndirectColor to Blender Emission
-    if "IndirectColor" in material_xml.keys():
-        indirectColor = utilities.convert_to_rgba(str(material_xml.attrib["IndirectColor"]))
-        averageIndirect = (indirectColor[0] + indirectColor[1] + indirectColor[2]) / 3.0
-        # Use correct emission inputs
-        shaderPrincipledBSDF.inputs['Emission'].default_value = (indirectColor[0], indirectColor[1], indirectColor[2], indirectColor[3])
-        shaderPrincipledBSDF.inputs['Emission Strength'].default_value = averageIndirect * 0.5  # Reduce emission strength
-    
-    # Map CryEngine Opacity to Blender Alpha and Transmission Weight
-    if "Opacity" in material_xml.keys():
-        transmission = float(material_xml.attrib["Opacity"])  # Fix variable name to match usage
-        # For typical opacity/transparency handling (0=transparent, 1=opaque)
-        shaderPrincipledBSDF.inputs['Alpha'].default_value = transmission
-        
-        # For glass-like transmission (1=fully transmissive)
-        # In Blender 4.4, "Transmission" is renamed to "Transmission Weight"
-        shaderPrincipledBSDF.inputs['Transmission Weight'].default_value = 1.0 - transmission
-    
-    # Improved roughness handling from Shininess
-    # CryEngine uses 0-255 for shininess, where 255 is very glossy (0 roughness in PBR)
-    if "Shininess" in material_xml.keys():
-        shininess = float(material_xml.attrib["Shininess"])
-        # Convert shininess to roughness (inverse relationship)
-        # For CryEngine, higher values (255) mean less roughness
-        # Map 0-255 to 1-0 (inverted) with a curve adjustment for better results
-        normalized_shininess = shininess / 255.0
-        # Apply a curve for better visual results - this gives a more balanced conversion
-        roughness = 1.0 - (normalized_shininess ** 0.5)  # Square root for a better curve
-        shaderPrincipledBSDF.inputs['Roughness'].default_value = roughness
-    else:
-        # Default to a medium roughness if not specified
-        shaderPrincipledBSDF.inputs['Roughness'].default_value = 0.5
-    
-    # Check for shader flags in GenMask to make further adjustments
-    if "StringGenMask" in material_xml.keys():
-        genMask = material_xml.attrib["StringGenMask"]
-        
-        # Lower the metallic value for more realistic metals if not specifically set to be very metallic
-        if "%METAL%" not in genMask:
-            shaderPrincipledBSDF.inputs['Metallic'].default_value = 0.7  # Less extreme metallic value
-        
-        # Reduce specular for non-metal materials
-        if "%GLOSS_MAP%" in genMask and "%METAL%" not in genMask:
-            shaderPrincipledBSDF.inputs['Specular IOR Level'].default_value = 0.3
-    
-    return shaderPrincipledBSDF
-
 def remove_unlinked_materials():
     for material in bpy.data.materials:
         if material.users == 0:
             bpy.data.materials.remove(material)
-
-def process_normal_map_nodes(tree_nodes, texture_node, normal_map_node, links):
-    """
-    Creates a node setup to fix normal maps with missing blue channel.
-    This uses the node editor to split the color channels, check and fix the blue channel,
-    then recombine them before connecting to the normal map node.
-    
-    Args:
-        tree_nodes: The material's node tree
-        texture_node: The image texture node containing the normal map
-        normal_map_node: The normal map node to connect to
-        links: The links object for the node tree
-    """
-    # Create a Separate RGB node to split the color channels
-    separate_rgb = tree_nodes.nodes.new('ShaderNodeSeparateColor')
-    separate_rgb.location = texture_node.location[0] + 200, texture_node.location[1]
-    
-    # Link texture to separate RGB
-    links.new(texture_node.outputs[0], separate_rgb.inputs[0])
-    
-    # Create a Compare node to check if blue channel is near zero
-    # Using a Math node with "LESS_THAN" operation
-    compare_blue = tree_nodes.nodes.new('ShaderNodeMath')
-    compare_blue.operation = 'LESS_THAN'
-    compare_blue.inputs[1].default_value = 0.1  # Threshold for "near black"
-    compare_blue.location = separate_rgb.location[0] + 200, separate_rgb.location[1] - 100
-    
-    # Connect blue channel to compare node
-    links.new(separate_rgb.outputs[2], compare_blue.inputs[0])
-    
-    # Create a Math node to set value to 1.0 if blue is too dark
-    set_blue = tree_nodes.nodes.new('ShaderNodeMath')
-    set_blue.operation = 'MAXIMUM'
-    set_blue.inputs[1].default_value = 1.0  # Set to 1.0 if needed
-    set_blue.location = compare_blue.location[0] + 200, compare_blue.location[1]
-    
-    # Create a Mix node to blend between original blue and fixed value
-    mix_blue = tree_nodes.nodes.new('ShaderNodeMix')
-    mix_blue.data_type = 'RGBA'
-    mix_blue.blend_type = 'MIX'
-    mix_blue.location = set_blue.location[0] + 200, set_blue.location[1]
-    
-    # Connect nodes for blue channel correction
-    links.new(separate_rgb.outputs[2], set_blue.inputs[0])  # Original blue to max
-    links.new(compare_blue.outputs[0], mix_blue.inputs[0])  # Compare result to mix factor
-    links.new(separate_rgb.outputs[2], mix_blue.inputs[6])  # Original blue to A input
-    links.new(set_blue.outputs[0], mix_blue.inputs[7])      # Fixed blue to B input
-
-    # Create Combine RGB node to put channels back together
-    combine_rgb = tree_nodes.nodes.new('ShaderNodeCombineColor')
-    combine_rgb.location = mix_blue.location[0] + 200, texture_node.location[1]
-
-    # Connect RGB channels back, using modified blue
-    links.new(separate_rgb.outputs[0], combine_rgb.inputs[0])  # Red
-    links.new(separate_rgb.outputs[1], combine_rgb.inputs[1])  # Green
-    links.new(mix_blue.outputs[2], combine_rgb.inputs[2])      # Fixed Blue
-
-    # Connect combined result to normal map node
-    links.new(combine_rgb.outputs[0], normal_map_node.inputs[1])

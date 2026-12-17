@@ -22,6 +22,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from io_cryengine_importer.materials import (
     read_material, read_material_sources, MaterialSource, find_submaterial, blender_material_name,
     DEFAULT_SKIN_COLOR)
+from io_cryengine_importer.utilities import ui_element_name, ui_element_gfx, first_gfx_bitmap
 
 MECH_BODY = """
 <Material Name="raven_body" Shader="Mech"
@@ -192,6 +193,41 @@ class TestBlenderMaterialName(unittest.TestCase):
     def test_cockpit(self):
         self.assertEqual(blender_material_name("objects/mechs/raven/cockpit_standard/raven_a_cockpit_standard.mtl", "glass"),
                          "raven_a_cockpit_standard_mtl_glass")
+
+
+UI_ELEMENTS = ET.fromstring(r"""
+<UIElements name="HUDMonitors">
+  <UIElement name="BaseMonitor"><GFx file="HUD\Monitors\BaseMonitor.gfx" layer="99"/></UIElement>
+  <UIElement name="KillCountMonitor"><GFx file="HUD\Monitors\KillCount.gfx" layer="102"/></UIElement>
+</UIElements>
+""")
+
+
+class TestUiTextures(unittest.TestCase):
+    """Cockpit monitors use Scaleform UI elements (<element>@<instance>.ui) as
+    textures; their bitmaps sit next to the .gfx as <movie>_I<hex id>.dds."""
+    def test_element_name(self):
+        self.assertEqual(ui_element_name("KillCountMonitor@1002.ui"), "KillCountMonitor")
+
+    def test_ordinary_texture_is_not_a_ui_element(self):
+        self.assertIsNone(ui_element_name("objects/mechs/raven/body/raven_body_dif.tif"))
+
+    def test_element_gfx(self):
+        self.assertEqual(ui_element_gfx([UI_ELEMENTS], "KillCountMonitor"), r"HUD\Monitors\KillCount.gfx")
+
+    def test_unknown_element_has_no_gfx(self):
+        self.assertIsNone(ui_element_gfx([UI_ELEMENTS], "SquareMonitor01"))
+
+    def test_first_bitmap_is_the_lowest_hex_id(self):
+        files = ["KillCount.gfx", "KillCount_IF.dds", "KillCount_IB.dds", "KillCount_I11.dds", "KillCount_I3.dds",
+                 "Ammunition_I1.dds"]
+        self.assertEqual(first_gfx_bitmap("KillCount.gfx", files), "KillCount_I3.dds")
+
+    def test_bitmap_match_ignores_case(self):
+        self.assertEqual(first_gfx_bitmap("killcount.gfx", ["KillCount_I1.DDS"]), "KillCount_I1.DDS")
+
+    def test_movie_without_bitmaps(self):
+        self.assertIsNone(first_gfx_bitmap("Empty.gfx", ["KillCount_I1.dds"]))
 
 
 if __name__ == "__main__":

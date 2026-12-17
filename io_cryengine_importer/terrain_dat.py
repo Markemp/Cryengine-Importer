@@ -17,6 +17,10 @@ NAME_SIZE = 256
 VEGETATION_ENTRY_SIZE = 336  # Name + 80 bytes of group parameters (not decoded)
 TERRAIN_NODE_VERSION = 7
 _TERRAIN_NODE = struct.Struct("<2h6f2f2i")  # version, holes, AABB, offset, range, nSize, nSurfaceTypes
+OBJECT_NODE_VERSION = 4
+_OBJECT_NODE = struct.Struct("<2h6fi")  # version, child mask, AABB, object block size
+_RECORD_HEAD = struct.Struct("<i6fH2xI H2xi")  # type, world AABB, layer, render flags, object index
+BRUSH, VEGETATION, DECAL, WATER, ROAD, CLOUD = 1, 2, 7, 9, 11, 12
 _HEADER = struct.Struct("<4b5i2f")
 _HEADER_FLOAT_UNIT = struct.Struct("<4b2if2i2f")  # Version 29 stores the unit size as a float
 
@@ -88,6 +92,85 @@ def skip_terrain(data, offset, header):
     if offset > len(data):
         raise ValueError(f"terrain.dat quadtree runs to {offset}, past the end of the data ({len(data)})")
     return offset
+
+
+@dataclass(frozen=True)
+class BrushRecord:
+    index: int       # Into TerrainTables.brushes
+    layer: int       # Layer Id in leveldata.xml
+    bounds: tuple    # World AABB: min xyz, max xyz
+    matrix: tuple    # 3x4 world matrix, row-major, translation in the 4th column
+    material: int    # Into TerrainTables.materials; -1 = the mesh's own
+
+
+@dataclass(frozen=True)
+class VegetationRecord:
+    index: int       # Into TerrainTables.vegetation
+    layer: int
+    bounds: tuple
+    position: tuple
+    scale: float     # Uniform
+    angle: int       # Raw byte; rotation about Z, assumed angle / 255 * 360 degrees (not verified)
+
+
+def read_objects(data, offset):
+    """Brush and vegetation records from the object octree at offset, in file order.
+    Decals, water volumes, roads and distance clouds are skipped."""
+    records = []
+    _read_object_node(data, offset, records)
+    return records
+
+
+def _read_object_node(data, offset, records):
+    """Reads one octree node and its children; returns the offset after them."""
+    version, child_mask, *_, block_size = _unpack(_OBJECT_NODE.format, data, offset)
+    if version != OBJECT_NODE_VERSION:
+        raise ValueError(f"terrain.dat object node at {offset} has version {version}, expected {OBJECT_NODE_VERSION}")
+    position = offset + _OBJECT_NODE.size
+    end = position + block_size
+    if end > len(data):
+        raise ValueError(f"terrain.dat object node at {offset} runs past the end of the data")
+    while position < end:
+        size = _record_size(data, position)
+        if position + size > end:
+            raise ValueError(f"terrain.dat object record at {position} runs past its node's end ({end})")
+        record = _read_record(data, position)
+        if record is not None:
+            records.append(record)
+        position += size
+    for bit in range(8):
+        if child_mask & (1 << bit):
+            end = _read_object_node(data, end, records)
+    return end
+
+
+def _record_size(data, offset):
+    (kind,) = _unpack("<i", data, offset)
+    if kind == BRUSH:
+        return 104
+    if kind == VEGETATION:
+        return 64
+    if kind == DECAL:
+        return 120
+    if kind == CLOUD:
+        return 72
+    if kind == WATER:
+        return 124 + 12 * (_unpack("<i", data, offset + 108)[0] + _unpack("<i", data, offset + 120)[0])
+    if kind == ROAD:
+        return 72 + 12 * _unpack("<i", data, offset + 44)[0]
+    raise ValueError(f"terrain.dat object record at {offset} has unknown type {kind}")
+
+
+def _read_record(data, offset):
+    kind, *bounds, layer, _flags, index, _ = _RECORD_HEAD.unpack_from(data, offset)
+    if kind == BRUSH:
+        matrix = struct.unpack_from("<12f", data, offset + 44)
+        (material,) = struct.unpack_from("<i", data, offset + 96)
+        return BrushRecord(index, layer, tuple(bounds), matrix, material)
+    if kind == VEGETATION:
+        x, y, z, scale, _brightness, angle = struct.unpack_from("<4f2B", data, offset + 44)
+        return VegetationRecord(index, layer, tuple(bounds), (x, y, z), scale, angle)
+    return None
 
 
 def _pad4(n):

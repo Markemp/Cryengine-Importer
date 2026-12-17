@@ -19,7 +19,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.terrain_dat import TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain
+from io_cryengine_importer.terrain_dat import (TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain,
+                                               read_objects, BrushRecord, VegetationRecord)
 
 
 def header_bytes(version=24, chunk_size=12_200_000, ocean=16.0):
@@ -152,6 +153,84 @@ class TestSkipTerrain(unittest.TestCase):
         data = node_bytes() * 4  # One child short
         with self.assertRaises(ValueError):
             skip_terrain(data, 0, quadtree_header(2))
+
+
+BOX = (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+MATRIX = (1.0, 0.0, 0.0, 100.0, 0.0, 1.0, 0.0, 200.0, 0.0, 0.0, 1.0, 30.0)
+
+
+def record_head(kind, index, layer=3):
+    """The 44 bytes every object record starts with."""
+    return struct.pack("<i6fHBBIHBBi", kind, *BOX, layer, 0, 0, 0x40, index, 100, 50, 0)
+
+
+def brush_bytes(index, material=-1):
+    return record_head(1, index) + struct.pack("<12f4i", *MATRIX, 0, material, 0, 0)[:60]
+
+
+def vegetation_bytes(index):
+    return record_head(2, index) + struct.pack("<3ffBB2x", 10.0, 20.0, 5.0, 1.5, 200, 64)
+
+
+def road_bytes(vertices=2):
+    body = struct.pack("<i", vertices) + b"\0" * 24 + struct.pack(f"<{vertices * 3}f", *range(vertices * 3))
+    return record_head(11, 0) + body
+
+
+def water_bytes(n1=1, n2=2):
+    body = b"\0" * 64 + struct.pack("<i", n1) + b"\0" * 8 + struct.pack("<i", n2)
+    return record_head(9, 0) + body + b"\0" * 12 * (n1 + n2)
+
+
+def octree_node(records, children=0):
+    block = b"".join(records)
+    return struct.pack("<2h6fi", 4, children, *BOX, len(block)) + block
+
+
+class TestRecordSizes(unittest.TestCase):
+    """The builders above must match the plan's record sizes, or the tests below prove nothing."""
+    def test_sizes(self):
+        self.assertEqual([len(brush_bytes(0)), len(vegetation_bytes(0)), len(road_bytes(2)), len(water_bytes(1, 2))],
+                         [104, 64, 72 + 24, 124 + 36])
+
+
+class TestReadObjects(unittest.TestCase):
+    def test_brush_and_vegetation_around_a_road(self):
+        data = octree_node([brush_bytes(7, material=2), road_bytes(), vegetation_bytes(4)])
+        self.assertEqual(read_objects(data, 0), [
+            BrushRecord(index=7, layer=3, bounds=BOX, matrix=MATRIX, material=2),
+            VegetationRecord(index=4, layer=3, bounds=BOX, position=(10.0, 20.0, 5.0), scale=1.5, angle=64)])
+
+    def test_skipped_types(self):
+        decal = record_head(7, 0) + b"\0" * 76
+        cloud = record_head(12, 0) + b"\0" * 28
+        data = octree_node([decal, water_bytes(), cloud, brush_bytes(1)])
+        self.assertEqual([r.index for r in read_objects(data, 0)], [1])
+
+    def test_children_follow_their_parent_in_mask_order(self):
+        child_a = octree_node([brush_bytes(2)], children=0b10)
+        grandchild = octree_node([vegetation_bytes(3)])
+        child_b = octree_node([brush_bytes(4)])
+        data = octree_node([brush_bytes(1)], children=0b10000001) + child_a + grandchild + child_b
+        self.assertEqual([r.index for r in read_objects(data, 0)], [1, 2, 3, 4])
+
+    def test_starts_at_the_given_offset(self):
+        self.assertEqual(len(read_objects(b"QUAD" + octree_node([brush_bytes(1)]), 4)), 1)
+
+    def test_unknown_type_raises_with_the_type(self):
+        with self.assertRaisesRegex(ValueError, "type 5"):
+            read_objects(octree_node([record_head(5, 0) + b"\0" * 20]), 0)
+
+    def test_record_past_its_node_raises(self):
+        node = octree_node([brush_bytes(1)])
+        short = node[:28] + struct.pack("<i", 100) + node[32:132]  # Block claims 100 bytes; a brush is 104
+        with self.assertRaises(ValueError):
+            read_objects(short, 0)
+
+    def test_unexpected_node_version_raises(self):
+        node = octree_node([brush_bytes(1)])
+        with self.assertRaisesRegex(ValueError, "version 3"):
+            read_objects(struct.pack("<h", 3) + node[2:], 0)
 
 
 if __name__ == "__main__":

@@ -7,22 +7,57 @@ Blender objects or Geometry Nodes instances. Matrices are row-major 3x4 tuples
 
 import math
 import posixpath
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .terrain_dat import BrushRecord
+
+
+@dataclass
+class ParsedObject:
+    id: str
+    name: str
+    type: str                              # "Brush" / "Group" / "GeomEntity" / "Entity" / etc.
+    entity_class: Optional[str] = None     # for Entity objects
+    geometry_path: Optional[str] = None    # .cgf/.cga path from the XML
+    material: Optional[str] = None         # Material= override of the model's .mtl (no extension)
+    parent_id: Optional[str] = None        # GUID of parent (sibling reference)
+    pos: Optional[tuple] = None            # (x, y, z)
+    rotate: Optional[tuple] = None         # (w, x, y, z)
+    scale: Optional[tuple] = None          # (x, y, z)
+    properties: dict = field(default_factory=dict)   # nested <Properties> as dict tree
+    children: list = field(default_factory=list)     # populated for Groups
+    layer: Optional[str] = None            # Mission entity layer (game mode)
+    destroyed_path: Optional[str] = None   # Mission destructible's destroyed model (objModelDestroyed)
+    hidden_in_game: bool = False           # Mission HiddenInGame="1": an editor helper
+
+
+def _parse_vec(s):
+    if not s:
+        return None
+    return tuple(float(x) for x in s.split(","))
+
+
+def _parse_properties(elem):
+    """Flatten a <Properties> subtree into nested dicts. Children with their
+    own attributes/elements become sub-dicts; leaf attributes become strings."""
+    result = dict(elem.attrib)
+    for child in elem:
+        result[child.tag] = _parse_properties(child)
+    return result
 
 
 @dataclass(frozen=True)
 class Placement:
     mesh: str                       # .cgf/.cga path, as the source gives it
     matrix: tuple                   # World, row-major 3x4
-    kind: str                       # "brush" / "vegetation" / "entity"
+    kind: str                       # "brush" / "vegetation" / "entity" / "destroyed" (a destructible's other model)
     name: str
     layer: Optional[str] = None     # Level layer (game mode); None for prefabs
     material: Optional[str] = None  # Material override (.mtl path, no extension), or None
     groups: tuple = ()              # Ids of the enclosing prefab Groups, outermost first
     bounds: Optional[tuple] = None  # World AABB (min xyz, max xyz) when the source gives one (terrain.dat)
+    hidden: bool = False            # An editor helper the game never shows (mission HiddenInGame)
 
 
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
@@ -93,7 +128,12 @@ def flatten(objects):
         if obj.geometry_path:
             placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
                                         kind="brush" if obj.type == "Brush" else "entity",
-                                        name=obj.name, material=obj.material, groups=groups))
+                                        name=obj.name, layer=obj.layer, material=obj.material, groups=groups,
+                                        hidden=obj.hidden_in_game))
+            if obj.destroyed_path:
+                placements.append(Placement(mesh=obj.destroyed_path, matrix=matrix, kind="destroyed",
+                                            name=f"{obj.name} destroyed", layer=obj.layer, material=obj.material,
+                                            groups=groups, hidden=obj.hidden_in_game))
         else:
             others.append((obj, matrix, groups))
     return placements, others

@@ -1,6 +1,6 @@
 """Import Cryengine PrefabsLibrary XML files (.xml) into Blender.
 
-The parser layer (parse_prefabs_library + ParsedObject/ParsedPrefab dataclasses)
+The parser layer (parse_prefabs_library + ParsedPrefab; ParsedObject lives in placements.py)
 has no Blender dependencies and can be tested standalone. The Blender layer
 (import_prefab_library) consumes the parsed model and instantiates
 Blender objects.
@@ -14,13 +14,13 @@ reuse the Blender layer here. Objects are flattened into world placements
 
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import bpy
 
 from . import collections, constants, instancing
-from .placements import flatten
+from .placements import ParsedObject, _parse_properties, _parse_vec, flatten
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 
@@ -29,42 +29,11 @@ from .CryXmlB.CryXmlReader import CryXmlSerializer
 # ---------------------------------------------------------------------------
 
 @dataclass
-class ParsedObject:
-    id: str
-    name: str
-    type: str                              # "Brush" / "Group" / "GeomEntity" / "Entity" / etc.
-    entity_class: Optional[str] = None     # for Entity objects
-    geometry_path: Optional[str] = None    # .cgf/.cga path from the XML
-    material: Optional[str] = None         # Material= override of the model's .mtl (no extension)
-    parent_id: Optional[str] = None        # GUID of parent (sibling reference)
-    pos: Optional[tuple] = None            # (x, y, z)
-    rotate: Optional[tuple] = None         # (w, x, y, z)
-    scale: Optional[tuple] = None          # (x, y, z)
-    properties: dict = field(default_factory=dict)   # nested <Properties> as dict tree
-    children: list = field(default_factory=list)     # populated for Groups
-
-
-@dataclass
 class ParsedPrefab:
     id: str
     name: str
     library: str
     objects: list                           # top-level ParsedObjects (Groups carry their own children)
-
-
-def _parse_vec(s):
-    if not s:
-        return None
-    return tuple(float(x) for x in s.split(","))
-
-
-def _parse_properties(elem):
-    """Flatten a <Properties> subtree into nested dicts. Children with their
-    own attributes/elements become sub-dicts; leaf attributes become strings."""
-    result = dict(elem.attrib)
-    for child in elem:
-        result[child.tag] = _parse_properties(child)
-    return result
 
 
 def _parse_object(elem):

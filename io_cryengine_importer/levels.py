@@ -1,8 +1,19 @@
-"""Import a CryEngine level (level.pak + terrain.dat) into Blender.
+"""Import a CryEngine level (level.pak + terrain.dat + mission) into Blender.
 
 Reads the level straight from its pak (level_pak.py), turns terrain.dat's
-brushes and vegetation into placements (terrain_dat.py, placements.py) and
-places them through the shared instancing backend (instancing.py).
+brushes and vegetation and the mission's entities into placements
+(terrain_dat.py, mission.py, placements.py) and places them through the
+shared instancing backend (instancing.py).
+
+<level>
+  <level> Prototypes  (excluded)
+  Brushes
+  Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
+  Vegetation          (excluded)
+  Entities
+    <layer>           (all but "main" excluded; lights go in their layer too)
+  Destroyed           (excluded: destructibles' destroyed models)
+  <level> Missing     (boxes for models with no .usda)
 """
 
 import collections
@@ -10,20 +21,23 @@ import os
 
 import bpy
 
-from . import constants, instancing, level_pak, terrain_dat
+from . import instancing, level_pak, mission, terrain_dat
 from .collections import _find_layer_collection
-from .placements import placements_from_terrain, use_instances
-from .prefabs import override_mtl_path
+from .placements import flatten, placements_from_terrain, use_instances
+from .prefabs import _make_light, override_mtl_path
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
+NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
+MAIN_LAYER = "main"                  # The base map; other layers are game modes
+NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
-def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True):
-    """Import a level's terrain.dat brushes (and vegetation) under a collection named
-    after the level. mode: 'AUTO' / 'OBJECTS' / 'INSTANCES'. Returns the level name,
-    or None after report.fail()."""
+def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, entities=True):
+    """Import a level's terrain.dat brushes and vegetation and its mission entities
+    under a collection named after the level. mode: 'AUTO' / 'OBJECTS' / 'INSTANCES'.
+    Returns the level name, or None after report.fail()."""
     level_dir = os.path.dirname(level_pak_path)
     level = os.path.basename(level_dir)
     try:
@@ -36,6 +50,10 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True):
         tables = terrain_dat.read_tables(data)
         records = terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header))
         placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
+        others = []
+        if entities:
+            entity_placements, others = flatten(mission.parse_mission(files.mission))
+            placements += entity_placements
     except ValueError as e:
         report.fail(f"{level}: {e}")
         return None
@@ -59,18 +77,32 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True):
                                          override=override_mtl_path(placement.material), report=report)
 
     place = instancing.place_instances if use_instances(mode, len(placements)) else instancing.place_objects
-    missing = []
-    brushes, proxies = [], []
+    targets = {}  # collection -> placements, in creation order
+
+    def target(name, parent=root, exclude=False):
+        if name not in targets:
+            targets[name] = (_new_collection(name, parent, exclude=exclude), [])
+        return targets[name]
+
+    target("Brushes")
     for placement in placements:
-        if placement.kind == "brush":
-            (proxies if _is_collision_proxy(prototype_for(placement)) else brushes).append(placement)
-    groups = (("Brushes", brushes, False),
-              ("Collision Proxies", proxies, True),
-              ("Vegetation", [p for p in placements if p.kind == "vegetation"], True))
-    for name, kind_placements, exclude in groups:
+        if placement.kind == "vegetation":
+            target("Vegetation", exclude=True)[1].append(placement)
+        elif _hidden_in_game(placement, prototype_for):
+            target("Hidden In Game", exclude=True)[1].append(placement)
+        elif placement.kind == "brush":
+            target("Brushes")[1].append(placement)
+        elif placement.kind == "destroyed":
+            target("Destroyed", exclude=True)[1].append(placement)
+        else:
+            _layer_collection(target, placement.layer)[1].append(placement)
+    if others:
+        _add_lights_and_report_others(others, target, report)
+
+    missing = []
+    for collection, kind_placements in targets.values():
         if not kind_placements:
             continue
-        collection = _new_collection(name, root, exclude=exclude)
         _, kind_missing = place(kind_placements, collection, prototype_for)
         missing += kind_missing
         skipped = set(map(id, kind_missing))
@@ -79,6 +111,47 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True):
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
     return level
+
+
+def _layer_collection(target, layer):
+    entities = target("Entities")[0]
+    name = layer or NO_LAYER
+    return target(name, entities, exclude=name.lower() != MAIN_LAYER)
+
+
+def _hidden_in_game(placement, prototype_for):
+    """Editor helpers and invisible volumes: HiddenInGame entities, models drawn with
+    the editor's nodraw material, and collision proxies."""
+    if placement.hidden:
+        return True
+    material = (placement.material or "").replace("\\", "/")
+    if material.rsplit("/", 1)[-1].lower() == NODRAW:
+        return True
+    return placement.kind != "vegetation" and _is_collision_proxy(prototype_for(placement))
+
+
+def _add_lights_and_report_others(others, target, report):
+    """Lights (not ambient ones) into their layer's collection; one report line per
+    class of entity without a model."""
+    skipped = collections.Counter()
+    ambient = 0
+    for obj, world, _ in others:
+        if obj.type != "Entity":
+            continue
+        if obj.entity_class != "Light" or obj.hidden_in_game:
+            skipped[obj.entity_class] += 1
+            continue
+        options = obj.properties.get("Options")
+        if isinstance(options, dict) and options.get("bAmbientLight") == "1":
+            ambient += 1
+            continue
+        light = _make_light(obj, _layer_collection(target, obj.layer)[0], report)
+        light.matrix_world = instancing.to_matrix(world)
+    if ambient:
+        report.add_skipped("Light", f"{ambient} ambient light{'s' if ambient != 1 else ''} (bAmbientLight) "
+                                    f"not imported: CryEngine's stand-in for bounce lighting")
+    for entity_class, count in sorted(skipped.items(), key=lambda item: str(item[0])):
+        report.add_skipped(entity_class, f"{count} entit{'ies' if count != 1 else 'y'} without a model")
 
 
 def _is_collision_proxy(prototype):

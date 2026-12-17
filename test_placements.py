@@ -19,9 +19,10 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, flatten, placements_from_terrain,
-                                              trs_matrix, use_instances)
-from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord
+from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, flatten, in_region, placements_from_terrain,
+                                              region_square, trs_matrix, use_instances)
+from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord, read_header
+from terrain_fixtures import header_bytes
 from io_cryengine_importer.placements import ParsedObject
 
 IDENTITY = (1.0, 0.0, 0.0, 0.0,
@@ -246,6 +247,35 @@ class TestUseInstances(unittest.TestCase):
     def test_unknown_mode_raises(self):
         with self.assertRaises(ValueError):
             use_instances('FAST', 10)
+
+
+LEVEL = read_header(header_bytes(sectors_per_side=128))  # 8,192 m, 64 m sectors
+
+
+class TestRegion(unittest.TestCase):
+    def test_snaps_out_to_whole_sectors(self):
+        # 1000 +- 100 = 900..1100 -> sectors 896..1152
+        self.assertEqual(region_square((1000, 2000), 100, LEVEL), (896, 1856, 1152, 2112))
+
+    def test_already_on_sector_lines(self):
+        self.assertEqual(region_square((128, 128), 64, LEVEL), (64, 64, 192, 192))
+
+    def test_clamped_to_the_level(self):
+        self.assertEqual(region_square((10, 8150), 300, LEVEL), (0, 7808, 320, 8192))
+
+    def test_no_radius_is_no_region(self):
+        self.assertIsNone(region_square((10, 10), 0, LEVEL))
+
+    def test_region_outside_the_level_raises(self):
+        with self.assertRaises(ValueError):
+            region_square((-500, 100), 50, LEVEL)
+
+    def test_inside_by_position(self):
+        square = (896, 1856, 1152, 2112)
+        self.assertTrue(in_region(trs_matrix((900, 2000, 50), None, None), square))
+        self.assertTrue(in_region(trs_matrix((1152, 1856, 0), None, None), square))  # Edges count
+        self.assertFalse(in_region(trs_matrix((1153, 2000, 0), None, None), square))
+        self.assertTrue(in_region(trs_matrix((0, 0, 0), None, None), None))  # No region: everything
 
 
 if __name__ == "__main__":

@@ -24,6 +24,21 @@ class Placement:
     groups: tuple = ()              # Ids of the enclosing prefab Groups, outermost first
 
 
+INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
+
+
+def use_instances(mode, count):
+    """Whether count placements go in as Geometry Nodes instances ('INSTANCES') or
+    real objects ('OBJECTS'); 'AUTO' picks objects up to INSTANCES_THRESHOLD."""
+    if mode == 'OBJECTS':
+        return False
+    if mode == 'INSTANCES':
+        return True
+    if mode == 'AUTO':
+        return count > INSTANCES_THRESHOLD
+    raise ValueError(f"Unknown placement mode {mode!r}")
+
+
 def trs_matrix(pos, rotate, scale):
     """Position, rotation quaternion (w, x, y, z) and scale as a 3x4 matrix: T @ R @ S.
     Missing parts are identity; a near-zero scale axis counts as 1."""

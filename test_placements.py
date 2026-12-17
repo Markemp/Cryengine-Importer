@@ -19,7 +19,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.placements import Placement, flatten, placements_from_terrain, trs_matrix
+from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, flatten, placements_from_terrain,
+                                              trs_matrix, use_instances)
 from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord
 from io_cryengine_importer.prefabs import ParsedObject
 
@@ -206,6 +207,23 @@ class TestPlacementsFromTerrain(MatrixAssertions):
             placements_from_terrain(TABLES, [BrushRecord(5, 1, BOX, BRUSH_MATRIX, -1)], {})
         with self.assertRaisesRegex(ValueError, "material 3"):
             placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, 3)], {})
+
+
+class TestUseInstances(unittest.TestCase):
+    def test_objects_and_instances_are_forced(self):
+        self.assertFalse(use_instances('OBJECTS', 1_000_000))
+        self.assertTrue(use_instances('INSTANCES', 1))
+
+    def test_auto_switches_above_the_threshold(self):
+        self.assertEqual(INSTANCES_THRESHOLD, 5000)
+        self.assertFalse(use_instances('AUTO', 874))      # mechlab
+        self.assertFalse(use_instances('AUTO', 5000))
+        self.assertTrue(use_instances('AUTO', 5001))
+        self.assertTrue(use_instances('AUTO', 17_919))    # forestcolony
+
+    def test_unknown_mode_raises(self):
+        with self.assertRaises(ValueError):
+            use_instances('FAST', 10)
 
 
 if __name__ == "__main__":

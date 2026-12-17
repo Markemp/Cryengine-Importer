@@ -27,6 +27,9 @@ class ParsedObject:
     scale: Optional[tuple] = None          # (x, y, z)
     properties: dict = field(default_factory=dict)   # nested <Properties> as dict tree
     children: list = field(default_factory=list)     # populated for Groups
+    layer: Optional[str] = None            # Mission entity layer (game mode)
+    destroyed_path: Optional[str] = None   # Mission destructible's destroyed model (objModelDestroyed)
+    hidden_in_game: bool = False           # Mission HiddenInGame="1": an editor helper
 
 
 def _parse_vec(s):

@@ -387,11 +387,11 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
                 nverts = len(obj.data.vertices)
                 for i in range(nverts):
                     vg.add([i], 1.0, 'REPLACE')
-                if len(bpy.context.object.material_slots) == 0:
-                    bpy.context.object.data.materials.append(bpy.data.materials[materialname])  # If there is no material, add a dummy mat.
                 if "_prop" in obj.name:
                     materialname = mechname + "_body"
-                bpy.context.object.data.materials[0] = bpy.data.materials[materialname]
+                # Each slot is the .mtl submaterial it names; the part-name rule only
+                # covers a first slot that doesn't say.
+                utilities.assign_submaterials(obj, constants.materials, bpy.data.materials[materialname])
                 obj.select_set(False)
 
 def process_bonename(geo, aname):

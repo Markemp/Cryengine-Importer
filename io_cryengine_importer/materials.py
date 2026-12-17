@@ -10,7 +10,7 @@ default_texture_file = os.path.join(os.path.dirname(os.path.realpath(__file__)),
 DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
 SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
 
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow')
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint')
 
 
 def _color(text):
@@ -21,7 +21,7 @@ def read_material(material_xml):
     """What a .mtl <Material> asks for: shader (lowercased; the files mix
     MechCockpit/Mechcockpit/mechcockpit), StringGenMask flags, the first file
     of each texture map, the three paint colors, the Diffuse/Specular colors
-    CryEngine multiplies onto their maps, and GlowAmount."""
+    CryEngine multiplies onto their maps, GlowAmount, and the glass TintColor."""
     attrib = material_xml.attrib
     flags = frozenset(f for f in attrib.get("StringGenMask", "").split("%") if f)
     textures = {}
@@ -32,7 +32,7 @@ def read_material(material_xml):
     skin_colors = tuple(_color(params[p]) if p in params else DEFAULT_SKIN_COLOR for p in SKIN_COLOR_PARAMS)
     return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
                         _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
-                        float(attrib.get("GlowAmount", 0)))
+                        float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")))
 
 def fix_submaterials(mats_raw):
     submats = mats_raw.findall("SubMaterials")
@@ -71,6 +71,8 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
             info = read_material(material_xml)
             if info.shader == "nodraw":
                 create_nodraw_shader_material(material_xml, material, file_extension)
+            elif info.shader == "glass":
+                build_glass(material, info, file_extension)
             elif info.shader in PBR_SHADERS:
                 if "CUSTOMIZEDSKIN" in info.flags and paint is None:
                     paint = paint_group(f"{mech_name(matfile)} Paint", info.skin_colors)
@@ -99,54 +101,51 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
                 if "Shininess" in material_xml.keys():
                     clearcoat = material_xml.attrib["Shininess"]
                     shaderPrincipledBSDF.inputs['Specular IOR Level'].default_value = float(clearcoat) / 255
-                if material_xml.attrib["Shader"] == "Glass":
-                    # Glass material.  Make a Glass node layout.
-                    create_glass_material(material_xml, tree_nodes, shaderPrincipledBSDF, file_extension)
-                else:
-                    shaderPrincipledBSDF.inputs['Transmission Weight'].default_value = 0.0         # If it's not glass, the transmission should be 0.
-                    shout=tree_nodes.nodes.new('ShaderNodeOutputMaterial')
-                    shout.location = 500,500
-                    links.new(shaderPrincipledBSDF.outputs[0], shout.inputs[0])
-                    # For each Texture element, add the file and plug in to the appropriate slot on the PrincipledBSDF shader
-                    for texture in material_xml.iter("Texture"):
-                        if texture.attrib["Map"] == "Diffuse":
+                shaderPrincipledBSDF.inputs['Transmission Weight'].default_value = 0.0
+                shout=tree_nodes.nodes.new('ShaderNodeOutputMaterial')
+                shout.location = 500,500
+                links.new(shaderPrincipledBSDF.outputs[0], shout.inputs[0])
+                # For each Texture element, add the file and plug in to the appropriate slot on the PrincipledBSDF shader
+                for texture in material_xml.iter("Texture"):
+                    if texture.attrib["Map"] == "Diffuse":
+                        texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
+                        print("Texturefile: " + str(texturefile))
+                        if os.path.isfile(texturefile):
+                            matDiffuse = bpy.data.images.load(filepath=texturefile, check_existing=True)
+                            shaderDiffImg = tree_nodes.nodes.new('ShaderNodeTexImage')
+                            shaderDiffImg.image=matDiffuse
+                            shaderDiffImg.location = 0,600
+                            links.new(shaderDiffImg.outputs[0], shaderPrincipledBSDF.inputs['Base Color'])
+                    if texture.attrib["Map"] == "Specular":
+                        texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
+                        if os.path.isfile(texturefile):
+                            matSpec=bpy.data.images.load(filepath=texturefile, check_existing=True)
+                            matSpec.colorspace_settings.name = 'Non-Color'
+                            shaderSpecImg=tree_nodes.nodes.new('ShaderNodeTexImage')
+                            #shaderSpecImg.colorspace_settings.name = 'Non-Color'
+                            shaderSpecImg.image=matSpec
+                            shaderSpecImg.location = 0,325
+                            links.new(shaderSpecImg.outputs[0], shaderPrincipledBSDF.inputs['Specular Tint'])
+                    if texture.attrib["Map"] == "Bumpmap":
+                        if os.path.isfile(texturefile):
                             texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
-                            print("Texturefile: " + str(texturefile))
-                            if os.path.isfile(texturefile):
-                                matDiffuse = bpy.data.images.load(filepath=texturefile, check_existing=True)
-                                shaderDiffImg = tree_nodes.nodes.new('ShaderNodeTexImage')
-                                shaderDiffImg.image=matDiffuse
-                                shaderDiffImg.location = 0,600
-                                links.new(shaderDiffImg.outputs[0], shaderPrincipledBSDF.inputs['Base Color'])
-                        if texture.attrib["Map"] == "Specular":
-                            texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
-                            if os.path.isfile(texturefile):
-                                matSpec=bpy.data.images.load(filepath=texturefile, check_existing=True)
-                                matSpec.colorspace_settings.name = 'Non-Color'
-                                shaderSpecImg=tree_nodes.nodes.new('ShaderNodeTexImage')
-                                #shaderSpecImg.colorspace_settings.name = 'Non-Color'
-                                shaderSpecImg.image=matSpec
-                                shaderSpecImg.location = 0,325
-                                links.new(shaderSpecImg.outputs[0], shaderPrincipledBSDF.inputs['Specular Tint'])
-                        if texture.attrib["Map"] == "Bumpmap":
-                            if os.path.isfile(texturefile):
-                                texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
-                                matNormal=bpy.data.images.load(filepath=texturefile, check_existing=True)
-                                matNormal.colorspace_settings.name = 'Non-Color'
-                                shaderNormalImg=tree_nodes.nodes.new('ShaderNodeTexImage')
-                                #shaderNormalImg.colorspace_settings.name = 'Non-Color'
-                                shaderNormalImg.image=matNormal
-                                shaderNormalImg.location = -100,0
-                                converterNormalMap=tree_nodes.nodes.new('ShaderNodeNormalMap')
-                                converterNormalMap.location = 100,0
-                                links.new(shaderNormalImg.outputs[0], converterNormalMap.inputs[1])
-                                links.new(converterNormalMap.outputs[0], shaderPrincipledBSDF.inputs['Coat Normal'])
+                            matNormal=bpy.data.images.load(filepath=texturefile, check_existing=True)
+                            matNormal.colorspace_settings.name = 'Non-Color'
+                            shaderNormalImg=tree_nodes.nodes.new('ShaderNodeTexImage')
+                            #shaderNormalImg.colorspace_settings.name = 'Non-Color'
+                            shaderNormalImg.image=matNormal
+                            shaderNormalImg.location = -100,0
+                            converterNormalMap=tree_nodes.nodes.new('ShaderNodeNormalMap')
+                            converterNormalMap.location = 100,0
+                            links.new(shaderNormalImg.outputs[0], converterNormalMap.inputs[1])
+                            links.new(converterNormalMap.outputs[0], shaderPrincipledBSDF.inputs['Coat Normal'])
     return materials
 
 def create_nodraw_shader_material(material_xml, material, file_extension):
     print("Nodraw shader - creating transparent material")
     
-    material.blend_method = 'BLEND'  # Use 'BLEND' for transparency
+    material.surface_render_method = 'BLENDED'
+    material.use_transparent_shadow = True
     material.use_backface_culling = True  # Optional: cull backfaces
     
     tree_nodes = material.node_tree
@@ -163,7 +162,6 @@ def create_nodraw_shader_material(material_xml, material, file_extension):
     # Set to fully transparent
     shaderPrincipledBSDF.inputs['Base Color'].default_value = (1.0, 1.0, 1.0, 1.0)
     shaderPrincipledBSDF.inputs['Alpha'].default_value = 0.0  # Fully transparent
-    shaderPrincipledBSDF.inputs['Transmission Weight'].default_value = 1.0  # Fully transmissive
     
     output_node = tree_nodes.nodes.new('ShaderNodeOutputMaterial')
     output_node.location = 500, 600
@@ -329,53 +327,36 @@ def build_material(material, info, file_extension, paint=None):
         tree.links.new(group.outputs[0], bsdf.inputs['Normal'])
 
 
+def build_glass(material, info, file_extension):
+    """Thin cockpit glass: see-through, tinted by TintColor where the spec map's
+    red (TINT_MAP) says, with sharp reflections on top and dirt from the diffuse
+    alpha (DIRT_MAP). Alpha-blended, so it reads the same in Eevee and Cycles."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    textures, flags = info.textures, info.flags
+    tint = info.tint + (1.0,)
+    if "TINT_MAP" in flags and "Specular" in textures:
+        mask = _image(tree, textures["Specular"], file_extension, 'Non-Color', (-900, 300))
+        red = _node(tree, 'ShaderNodeSeparateColor', {0: mask.outputs['Color']}).outputs[0]
+        tint = _node(tree, 'ShaderNodeMix', {0: red, 6: (1.0, 1.0, 1.0, 1.0), 7: tint}, data_type='RGBA').outputs[2]
+    clear = _node(tree, 'ShaderNodeBsdfTransparent', {0: tint})
+    reflection = _node(tree, 'ShaderNodeBsdfPrincipled', {'Base Color': (0.0, 0.0, 0.0, 1.0), 'Roughness': 0.05, 'IOR': 1.5})
+    shader = _node(tree, 'ShaderNodeAddShader', {0: clear.outputs[0], 1: reflection.outputs[0]}).outputs[0]
+    if "DIRT_MAP" in flags and "Diffuse" in textures:
+        dirt_map = _image(tree, textures["Diffuse"], file_extension, 'sRGB', (-900, 0))
+        dirt = _node(tree, 'ShaderNodeBsdfPrincipled', {'Base Color': dirt_map.outputs['Color'], 'Roughness': 0.6})
+        shader = _node(tree, 'ShaderNodeMixShader', {0: dirt_map.outputs['Alpha'], 1: shader, 2: dirt.outputs[0]}).outputs[0]
+    _node(tree, 'ShaderNodeOutputMaterial', {0: shader}, location=(600, 300))
+    material.surface_render_method = 'BLENDED'
+    material.use_transparent_shadow = True
+
+
 def create_image_texture_node(tree_nodes, file, file_extension):
     texturefile = utilities.get_filename(file, file_extension)
     texture_image = bpy.data.images.load(texturefile, check_existing=True) if os.path.isfile(texturefile) else bpy.data.images.load(default_texture_file)
     texture_node = tree_nodes.nodes.new('ShaderNodeTexImage')
     texture_node.image = texture_image
     return texture_node
-
-def create_glass_material(mat, tree_nodes, shaderPrincipledBSDF, material_extension):
-    print("Glass shader for " + mat.attrib["Name"])
-    links = tree_nodes.links
-    shaderPrincipledBSDF.inputs['Anisotropic'].default_value = 1.001
-    shout=tree_nodes.nodes.new('ShaderNodeOutputMaterial')
-    shout.location = 500,500
-    links.new(shaderPrincipledBSDF.outputs[0], shout.inputs[0])
-    for texture in mat.iter('Texture'):
-        if texture.attrib['Map'] == 'Diffuse':
-            texturefile = utilities.get_filename(texture.attrib["File"], material_extension)
-            if os.path.isfile(texturefile):
-                matDiffuse = bpy.data.images.load(filepath=texturefile, check_existing=True)
-                shaderDiffImg = tree_nodes.nodes.new('ShaderNodeTexImage')
-                shaderDiffImg.image=matDiffuse
-                shaderDiffImg.location = 0,600
-                links.new(shaderDiffImg.outputs[0], shaderPrincipledBSDF.inputs['Base Color'])
-                links.new(shaderDiffImg.outputs[1], shaderPrincipledBSDF.inputs['Coat Weight'])
-        if texture.attrib['Map'] == 'Specular':
-            texturefile = utilities.get_filename(texture.attrib["File"], material_extension)
-            if os.path.isfile(texturefile):
-                matSpec=bpy.data.images.load(filepath=texturefile, check_existing=True)
-                matSpec.colorspace_settings.name = 'Non-Color'
-                shaderSpecImg=tree_nodes.nodes.new('ShaderNodeTexImage')
-                #shaderSpecImg.colorspace_settings.name = 'Non-Color'
-                shaderSpecImg.image=matSpec
-                shaderSpecImg.location = 0,325
-                links.new(shaderSpecImg.outputs[0], shaderPrincipledBSDF.inputs['Specular Tint'])
-        if texture.attrib['Map'] == 'Bumpmap':
-            if os.path.isfile(texturefile):
-                texturefile = utilities.get_filename(texture.attrib["File"], material_extension)
-                matNormal=bpy.data.images.load(filepath=texturefile, check_existing=True)
-                matNormal.colorspace_settings.name = 'Non-Color'
-                shaderNormalImg=tree_nodes.nodes.new('ShaderNodeTexImage')
-                # shaderNormalImg.colorspace_settings.name = 'Non-Color'
-                shaderNormalImg.image=matNormal
-                shaderNormalImg.location = -100,0
-                converterNormalMap=tree_nodes.nodes.new('ShaderNodeNormalMap')
-                converterNormalMap.location = 100,0
-                links.new(shaderNormalImg.outputs[0], converterNormalMap.inputs[1])
-                links.new(converterNormalMap.outputs[0], shaderPrincipledBSDF.inputs['Coat Normal'])
 
 def remove_unlinked_materials():
     for material in bpy.data.materials:

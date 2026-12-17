@@ -82,6 +82,13 @@ class TestReadMaterial(unittest.TestCase):
     def test_missing_skin_colors_default_to_olive(self):
         self.assertEqual(self.read('<Material Shader="Mech"/>').skin_colors, (DEFAULT_SKIN_COLOR,) * 3)
 
+    def test_glass_tint_color(self):
+        glass = self.read('<Material Shader="Glass"><PublicParams TintColor="0.29321617,0.52344316,0.2801244"/></Material>')
+        self.assertEqual(glass.tint, (0.29321617, 0.52344316, 0.2801244))
+
+    def test_tint_defaults_to_clear(self):
+        self.assertEqual(self.read('<Material Shader="Glass"/>').tint, (1.0, 1.0, 1.0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import math
 
-from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, select_root_mesh, tail_at_length, upright_tail
+from io_cryengine_importer.utilities import aim_tail, import_usd, minimize_angle, normalize_part_name, pole_position, resolve_submaterial, select_root_mesh, tail_at_length, upright_tail
 
 
 class TestNormalizePartName(unittest.TestCase):
@@ -44,6 +44,38 @@ class TestNormalizePartName(unittest.TestCase):
         # "mount005" is a real node name, not a Blender duplicate suffix.
         self.assertEqual(normalize_part_name("kgc_right_torso_ac5_bh2_mount005"),
                          "kgc_right_torso_ac5_bh2_mount005")
+
+
+class TestResolveSubmaterial(unittest.TestCase):
+    # The converter names a part's material slots after the .mtl submaterial: either
+    # <library>_mtl_material<N> (N = position in the .mtl) or <library>_mtl_<name>.
+    RAVEN_BODY = ["raven_body", "decals", "raven_variant", "raven_window", "generic"]
+    COCKPIT = ["raven_a_cockpit_standard", "raven_a_cockpit_standard_main", "glass", "steel"]
+
+    def test_by_index(self):
+        self.assertEqual(resolve_submaterial("mechDefault_mtl_material3", self.RAVEN_BODY), "raven_window")
+
+    def test_by_index_ignores_blender_duplicate_suffix(self):
+        self.assertEqual(resolve_submaterial("mechDefault_mtl_material4.001", self.RAVEN_BODY), "generic")
+
+    def test_index_out_of_range_is_none(self):
+        self.assertIsNone(resolve_submaterial("mechDefault_mtl_material12", self.RAVEN_BODY))
+
+    def test_by_name(self):
+        self.assertEqual(resolve_submaterial("raven_a_cockpit_standard_mtl_glass", self.COCKPIT), "glass")
+
+    def test_by_name_prefers_the_longest_match(self):
+        self.assertEqual(resolve_submaterial("raven_a_cockpit_standard_mtl_raven_a_cockpit_standard_main", self.COCKPIT),
+                         "raven_a_cockpit_standard_main")
+
+    def test_by_name_ignores_blender_duplicate_suffix(self):
+        self.assertEqual(resolve_submaterial("raven_a_cockpit_standard_mtl_steel.002", self.COCKPIT), "steel")
+
+    def test_name_from_another_library_is_none(self):
+        self.assertIsNone(resolve_submaterial("raven_body_mtl_raven_body", self.COCKPIT))
+
+    def test_name_without_mtl_marker_is_none(self):
+        self.assertIsNone(resolve_submaterial("glass", self.COCKPIT))
 
 
 class TestSelectRootMesh(unittest.TestCase):

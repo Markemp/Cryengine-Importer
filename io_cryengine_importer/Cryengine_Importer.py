@@ -292,9 +292,12 @@ def import_geometry(usd_file, basedir):
     try:
         objects_before = set(bpy.data.objects)
         utilities.import_usd(usd_file, import_skeletons=True, import_meshes=True,
-                             import_materials=True, import_usd_preview=True)
+                             import_materials=True, import_usd_preview=True,
+                             mtl_name_collision_mode='REFERENCE_EXISTING')
         objects_after = set(bpy.data.objects)
         new_objects = list(objects_after - objects_before)
+        if basedir:
+            materials.rebuild_usd_materials(usd_file, new_objects, constants.texture_extension)
         return utilities.cleanup_usd_import(new_objects)
     except:
         print(f"Error importing USD file: {usd_file}, basedir: {basedir}")
@@ -613,7 +616,9 @@ def import_asset_geometry(filepath):
     """Import geometry only (no animations)."""
     print("Import Asset.  File: " + filepath)
     set_viewport_shading()
-    import_geometry(filepath, get_base_dir(filepath))
+    constants.basedir = get_base_dir(filepath)
+    constants.texture_extension = ".dds"
+    import_geometry(filepath, constants.basedir)
 
 
 def discover_asset_animations(filepath):
@@ -743,8 +748,8 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
 def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
                   auto_generate_preview=False, path):
-    """Import a Cryengine PrefabsLibrary XML. Texture flags are kept for
-    operator-preset compatibility but unused — USD materials drive textures."""
+    """Import a Cryengine PrefabsLibrary XML. Materials the converter tagged
+    with their .mtl are rebuilt from it, using .tif or .dds textures."""
     report = ImportReport()
     basedir = get_base_dir(path)
     if basedir is None:
@@ -753,6 +758,8 @@ def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         return report
     set_viewport_shading()
     print("Basedir: " + basedir)
+    constants.basedir = basedir
+    constants.texture_extension = ".tif" if use_tif else ".dds"
 
     library_name = prefabs.import_prefab_library(path, basedir, report)
 

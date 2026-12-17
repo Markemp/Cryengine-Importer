@@ -19,7 +19,7 @@ from typing import Optional
 import bpy
 import mathutils
 
-from . import collections, utilities
+from . import collections, constants, materials, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 
@@ -152,9 +152,11 @@ def _import_usda(usd_path):
     try:
         objects_before = set(bpy.data.objects)
         utilities.import_usd(usd_path, import_meshes=True,
-                             import_materials=True, import_usd_preview=True)
+                             import_materials=True, import_usd_preview=True,
+                             mtl_name_collision_mode='REFERENCE_EXISTING')
         objects_after = set(bpy.data.objects)
         new_objects = list(objects_after - objects_before)
+        materials.rebuild_usd_materials(usd_path, new_objects, constants.texture_extension)
         return utilities.cleanup_usd_import(new_objects)
     except Exception as e:
         print(f"  USD import failed: {usd_path} ({e})")

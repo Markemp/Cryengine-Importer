@@ -12,6 +12,7 @@ MECH_COLLECTION = "Mech"
 COCKPIT_COLLECTION = "Cockpit"
 
 basedir = ""
+texture_extension = ".dds"  # What the .mtl texture paths resolve to: ".dds" or ".tif"
 
 # store keymaps here to access after registration
 addon_keymaps = []

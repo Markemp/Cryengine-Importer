@@ -20,7 +20,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.materials import (
-    read_material, read_material_sources, MaterialSource, DEFAULT_SKIN_COLOR)
+    read_material, read_material_sources, MaterialSource, find_submaterial, DEFAULT_SKIN_COLOR)
 
 MECH_BODY = """
 <Material Name="raven_body" Shader="Mech"
@@ -143,6 +143,42 @@ class TestReadMaterialSources(unittest.TestCase):
         source = read_material_sources(usda)["odd_mtl_odd"]
         self.assertEqual(source.mtl, "C:\\games\\odd.mtl")
         self.assertEqual(source.name, 'say "hi"')
+
+
+COCKPIT_MTL = ET.fromstring("""
+<Material MtlFlags="524544">
+  <SubMaterials>
+    <Material Name="raven_a_cockpit_standard" Shader="Illum"/>
+    <Material Name="monitor_1" Shader="Illum"/>
+    <Material Name="glass" Shader="Glass"/>
+  </SubMaterials>
+</Material>
+""")
+
+
+class TestFindSubmaterial(unittest.TestCase):
+    def name_of(self, index, name):
+        found = find_submaterial(COCKPIT_MTL, index, name)
+        return found.get("Name") if found is not None else None
+
+    def test_by_index(self):
+        self.assertEqual(self.name_of(2, "glass"), "glass")
+
+    def test_name_wins_when_index_disagrees(self):
+        self.assertEqual(self.name_of(0, "glass"), "glass")
+
+    def test_index_out_of_range_falls_back_to_name(self):
+        self.assertEqual(self.name_of(9, "monitor_1"), "monitor_1")
+
+    def test_index_alone(self):
+        self.assertEqual(self.name_of(1, None), "monitor_1")
+
+    def test_no_match_gives_none(self):
+        self.assertIsNone(self.name_of(9, "steel"))
+
+    def test_mtl_without_submaterials_is_its_own_material(self):
+        single = ET.fromstring('<Material Name="crate" Shader="Illum"/>')
+        self.assertIs(find_submaterial(single, 0, "crate"), single)
 
 
 if __name__ == "__main__":

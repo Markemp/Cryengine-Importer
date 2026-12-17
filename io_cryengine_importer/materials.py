@@ -65,6 +65,19 @@ def read_material_sources(usda_text):
     return sources
 
 
+def find_submaterial(mtl_root, index, name):
+    """The .mtl <Material> a USD material came from: the submaterial at index,
+    unless its name disagrees, then the one with that name. A .mtl without
+    submaterials is itself the material."""
+    submaterials = mtl_root.find("SubMaterials")
+    if submaterials is None:
+        return mtl_root
+    submaterials = submaterials.findall("Material")
+    if index is not None and index < len(submaterials) and name in (None, submaterials[index].get("Name")):
+        return submaterials[index]
+    return next((m for m in submaterials if name is not None and m.get("Name") == name), None)
+
+
 def fix_submaterials(mats_raw):
     submats = mats_raw.findall("SubMaterials")
     if submats:
@@ -380,6 +393,51 @@ def build_glass(material, info, file_extension):
     _node(tree, 'ShaderNodeOutputMaterial', {0: shader}, location=(600, 300))
     material.surface_render_method = 'BLENDED'
     material.use_transparent_shadow = True
+
+
+REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw"}
+
+
+def _read_mtl(path):
+    """A .mtl's root <Material>, or None if it can't be read."""
+    try:
+        mtl = CryXmlSerializer().read_file(path)
+    except Exception as e:
+        print(f"Can't read {path}: {e}")
+        return None
+    return mtl.getroot() if hasattr(mtl, "getroot") else mtl
+
+
+def rebuild_usd_materials(usd_file, objects, file_extension):
+    """Rebuild, in place and keeping their names, the objects' materials the
+    converter (2.1.1+) tagged with their .mtl, for the shaders we handle. The
+    rest keep the USD preview material. Each material is built once and marked
+    with its .mtl, so repeated imports reuse it."""
+    with open(usd_file, encoding="utf-8", errors="replace") as f:
+        sources = read_material_sources(f.read())
+    mtls = {}
+    for material in {slot.material for obj in objects for slot in obj.material_slots if slot.material}:
+        source = sources.get(material.name)
+        if source is None or material.get("cryengine_mtl"):
+            continue
+        if source.mtl not in mtls:
+            mtls[source.mtl] = _read_mtl(source.mtl) if os.path.isfile(source.mtl) else None
+        material_xml = mtls[source.mtl] and find_submaterial(mtls[source.mtl], source.index, source.name)
+        if material_xml is None:
+            continue
+        info = read_material(material_xml)
+        if info.shader not in REBUILT_SHADERS:
+            continue
+        material.use_nodes = True
+        if info.shader == "nodraw":
+            create_nodraw_shader_material(material_xml, material, file_extension)
+        elif info.shader == "glass":
+            build_glass(material, info, file_extension)
+        else:
+            paint = (paint_group(f"{mech_name(source.mtl)} Paint", info.skin_colors)
+                     if "CUSTOMIZEDSKIN" in info.flags else None)
+            build_material(material, info, file_extension, paint)
+        material["cryengine_mtl"] = source.mtl
 
 
 def create_image_texture_node(tree_nodes, file, file_extension):

@@ -5,6 +5,7 @@ collection; placements become copies sharing its mesh data.
 """
 
 import os
+import re
 
 import bpy
 import mathutils
@@ -13,6 +14,7 @@ from . import constants, materials, utilities
 
 HELPER_PREFIXES = ("_occlusion",)  # Meshes the converter exports that the game never draws
 PROTOTYPE_SUFFIX = " (prototype)"   # Keeps the plain names free for the placed objects
+_BLENDER_SUFFIX = re.compile(r"\.\d{3}$")  # Blender's name-collision suffix
 
 
 def load_prototype(usd_path, collection, cache, override=None, report=None):
@@ -207,6 +209,10 @@ def to_matrix(matrix):
 
 
 def _rename_prototype(obj, name):
+    """Name a prototype "<name> (prototype)", keeping <name> as cryengine_name. Blender's
+    ".001" suffix is dropped: the converter names a model's root Xform like its mesh,
+    and the root empty (removed on cleanup) takes the plain name first."""
+    name = _BLENDER_SUFFIX.sub("", name)
     obj["cryengine_name"] = name
     obj.name = name + PROTOTYPE_SUFFIX
 

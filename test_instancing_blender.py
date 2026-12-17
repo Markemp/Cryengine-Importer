@@ -90,6 +90,14 @@ class TestPrototypeCleanup(BlenderTestCase):
         self.assertEqual(prototype.type, 'MESH')
         self.assertEqual(tuple(prototype.matrix_world.translation), (0, 0, 0))
 
+    def test_mesh_named_like_its_root_keeps_the_plain_name(self):
+        # The converter names the root Xform, the node and the mesh alike; Blender gives the
+        # root empty the plain name, so the mesh arrives as "skydome.001"
+        path = self.write("skydome.usda", usda(("skydome", (0, 0, 0))).replace('def Xform "root"', 'def Xform "skydome"')
+                          .replace('defaultPrim = "root"', 'defaultPrim = "skydome"'))
+        prototype = load_prototype(path, self.collection, {})
+        self.assertEqual((prototype.name, prototype["cryengine_name"]), ("skydome (prototype)", "skydome"))
+
     def test_multi_mesh_keeps_model_local_positions_under_a_container(self):
         path = self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0))))
         prototype = load_prototype(path, self.collection, {})

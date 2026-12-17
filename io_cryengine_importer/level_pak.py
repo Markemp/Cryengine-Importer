@@ -1,0 +1,80 @@
+"""Read a level's files straight from its level.pak (no extraction).
+
+No bpy. MWO keeps terrain.dat, mission_mission0.xml and leveldata.xml in
+level.pak; KCD2 moves terrain.dat into a terrain.pak next to it.
+"""
+
+import os
+import struct
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from dataclasses import dataclass
+from typing import Optional
+
+TERRAIN = "terrain/terrain.dat"
+MISSION = "mission_mission0.xml"
+LEVELDATA = "leveldata.xml"
+
+
+@dataclass(frozen=True)
+class LevelFiles:
+    terrain: Optional[bytes]
+    mission: Optional[bytes]
+    leveldata: Optional[bytes]
+
+
+def open_level(level_pak):
+    """The level's terrain.dat, mission and leveldata bytes (None for any it lacks)."""
+    found = _read_entries(level_pak, (TERRAIN, MISSION, LEVELDATA))
+    if found[TERRAIN] is None:
+        terrain_pak = os.path.join(os.path.dirname(level_pak), "terrain.pak")
+        if os.path.isfile(terrain_pak):
+            found[TERRAIN] = _read_entries(terrain_pak, (TERRAIN,))[TERRAIN]
+    return LevelFiles(terrain=found[TERRAIN], mission=found[MISSION], leveldata=found[LEVELDATA])
+
+
+def layer_names(leveldata):
+    """Layer id -> name from leveldata.xml. Id 0 (shared by every game-mode layer)
+    and any id more than one layer uses are left out."""
+    if not leveldata:
+        return {}
+    names = {}
+    for layer in ET.fromstring(leveldata).iter("Layer"):
+        names.setdefault(int(layer.get("Id", "0")), []).append(layer.get("Name", ""))
+    return {i: n[0] for i, n in names.items() if i != 0 and len(n) == 1}
+
+
+def _read_entries(pak, wanted):
+    """{wanted name: bytes or None}, names matched case-insensitively and with
+    either slash."""
+    try:
+        archive = zipfile.ZipFile(pak)
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"{pak} is not a pak (zip) file") from e
+    with archive:
+        by_name = {info.filename.replace("\\", "/").lower(): info for info in archive.infolist()}
+        return {name: _read(archive, by_name[name]) if name in by_name else None for name in wanted}
+
+
+def _read(archive, info):
+    try:
+        return archive.read(info)
+    except zipfile.BadZipFile:
+        return _read_raw(archive, info)
+
+
+def _read_raw(archive, info):
+    """Read an entry whose local header zipfile refuses (KCD2 spells its names with
+    backslashes there): skip the header and inflate the data ourselves."""
+    with open(archive.filename, "rb") as f:
+        f.seek(info.header_offset)
+        header = f.read(30)
+        name_length, extra_length = struct.unpack_from("<HH", header, 26)
+        f.seek(info.header_offset + 30 + name_length + extra_length)
+        data = f.read(info.compress_size)
+    if info.compress_type == zipfile.ZIP_STORED:
+        return data
+    if info.compress_type == zipfile.ZIP_DEFLATED:
+        return zlib.decompress(data, -15)
+    raise ValueError(f"{info.filename}: unsupported compression {info.compress_type}")

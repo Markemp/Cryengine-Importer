@@ -34,6 +34,29 @@ def open_level(level_pak):
     return LevelFiles(terrain=found[TERRAIN], mission=found[MISSION], leveldata=found[LEVELDATA])
 
 
+def extract_entries(pak, names, folder):
+    """Write the pak's entries named in names (relative paths, matched in any case and
+    with either slash) under folder, spelled as given. Returns the paths written;
+    names the pak lacks are skipped. Raises ValueError for a name outside folder."""
+    root = os.path.realpath(folder)
+    targets = []
+    for name in names:
+        target = os.path.realpath(os.path.join(root, name))
+        if os.path.isabs(name) or not target.startswith(root + os.sep):
+            raise ValueError(f"{name} is outside {folder}")
+        targets.append((name.replace("\\", "/").lower(), target))
+    found = _read_entries(pak, [key for key, _ in targets])
+    written = []
+    for key, target in targets:
+        if found[key] is None:
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as f:
+            f.write(found[key])
+        written.append(target)
+    return written
+
+
 def level_game_dir(level_pak):
     """The game's root folder: the parent of the Levels folder the pak sits under
     (Levels/<level>/level.pak, or deeper as in Levels/multiplayer/<level>/).

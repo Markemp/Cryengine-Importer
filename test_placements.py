@@ -100,5 +100,70 @@ class TestFlattenFlatList(MatrixAssertions):
             p.name = "other"
 
 
+def group(name, children, pos=None, rotate=None, **kw):
+    return ParsedObject(id="{" + name + "}", name=name, type="Group", pos=pos, rotate=rotate,
+                        children=children, **kw)
+
+
+class TestFlattenGroupsAndParents(MatrixAssertions):
+    def test_group_moves_its_members_and_is_recorded(self):
+        placements, others = flatten([group("g", [brush("rock", pos=(1, 0, 0))], pos=(10, 0, 0), rotate=QUARTER_TURN_Z)])
+        self.assertEqual(placements[0].groups, ("{g}",))
+        self.assertMatrixAlmostEqual(placements[0].matrix, (0, -1, 0, 10, 1, 0, 0, 1, 0, 0, 1, 0))
+        # The Group itself comes back with its world matrix, so Objects mode can rebuild its Empty
+        self.assertEqual([(o.name, g) for o, _, g in others], [("g", ())])
+        self.assertMatrixAlmostEqual(others[0][1], trs_matrix((10, 0, 0), QUARTER_TURN_Z, None))
+
+    def test_nested_groups_compose_outermost_first(self):
+        inner = group("inner", [brush("rock", pos=(0, 1, 0))], pos=(0, 0, 5))
+        placements, others = flatten([group("outer", [inner], pos=(10, 0, 0), rotate=QUARTER_TURN_Z)])
+        self.assertEqual(placements[0].groups, ("{outer}", "{inner}"))
+        self.assertMatrixAlmostEqual(placements[0].matrix, (0, -1, 0, 9, 1, 0, 0, 0, 0, 0, 1, 5))
+        self.assertEqual([(o.name, g) for o, _, g in others], [("outer", ()), ("inner", ("{outer}",))])
+
+    def test_parent_link_to_a_sibling_is_relative_to_it(self):
+        # Tutorial.xml: railings parented to a brush scaled 0.6314, each scaled 1 / 0.6314
+        armlift = brush("armlift", pos=(10, 0, 0), rotate=QUARTER_TURN_Z, scale=(0.6314, 0.6314, 0.6314))
+        railing = brush("railing", pos=(1, 0, 0), scale=(1 / 0.6314,) * 3, parent_id="{armlift}")
+        placements, _ = flatten([armlift, railing])
+        self.assertMatrixAlmostEqual(placements[1].matrix, (0, -1, 0, 10, 1, 0, 0, 0.6314, 0, 0, 1, 0))
+
+    def test_parent_listed_after_its_child(self):
+        armlift = brush("armlift", pos=(10, 0, 0))
+        railing = brush("railing", pos=(1, 0, 0), parent_id="{armlift}")
+        placements, _ = flatten([railing, armlift])
+        self.assertEqual(placements[0].name, "railing")
+        self.assertMatrixAlmostEqual(placements[0].matrix, (1, 0, 0, 11, 0, 1, 0, 0, 0, 0, 1, 0))
+
+    def test_parent_link_to_the_enclosing_group_applies_once(self):
+        # mechlab.xml: all 27 Parent= links name the Group the object is nested in
+        member = brush("grip", pos=(1, 0, 0), parent_id="{g}")
+        placements, _ = flatten([group("g", [member], pos=(10, 0, 0))])
+        self.assertMatrixAlmostEqual(placements[0].matrix, (1, 0, 0, 11, 0, 1, 0, 0, 0, 0, 1, 0))
+
+    def test_parent_link_chain(self):
+        a = brush("a", pos=(100, 0, 0))
+        b = brush("b", pos=(10, 0, 0), parent_id="{a}")
+        c = brush("c", pos=(1, 0, 0), parent_id="{b}")
+        placements, _ = flatten([c, b, a])
+        self.assertMatrixAlmostEqual(placements[0].matrix, (1, 0, 0, 111, 0, 1, 0, 0, 0, 0, 1, 0))
+
+    def test_unknown_parent_is_ignored(self):
+        placements, _ = flatten([brush("rock", pos=(1, 0, 0), parent_id="{missing}")])
+        self.assertMatrixAlmostEqual(placements[0].matrix, (1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0))
+
+    def test_parent_loop_raises(self):
+        a = brush("a", parent_id="{b}")
+        b = brush("b", parent_id="{a}")
+        with self.assertRaisesRegex(ValueError, "loop"):
+            flatten([a, b])
+
+    def test_light_inside_a_group_keeps_its_group(self):
+        lamp = ParsedObject(id="{l}", name="lamp", type="Entity", entity_class="Light", pos=(0, 0, 1))
+        _, others = flatten([group("g", [lamp], pos=(5, 0, 0))])
+        self.assertEqual([(o.name, g) for o, _, g in others], [("g", ()), ("lamp", ("{g}",))])
+        self.assertMatrixAlmostEqual(others[1][1], (1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

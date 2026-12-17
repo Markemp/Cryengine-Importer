@@ -17,7 +17,7 @@ class Placement:
     name: str
     layer: Optional[str] = None     # Level layer (game mode); None for prefabs
     material: Optional[str] = None  # Material override (.mtl path, no extension), or None
-    groups: tuple = ()              # Names of the enclosing prefab Groups, outermost first
+    groups: tuple = ()              # Ids of the enclosing prefab Groups, outermost first
 
 
 def trs_matrix(pos, rotate, scale):
@@ -33,16 +33,54 @@ def trs_matrix(pos, rotate, scale):
     )
 
 
+IDENTITY = trs_matrix(None, None, None)
+
+
+def multiply(a, b):
+    """a @ b for row-major 3x4 matrices (an implied 0 0 0 1 bottom row)."""
+    return tuple(
+        sum(a[r * 4 + k] * b[k * 4 + c] for k in range(3)) + (a[r * 4 + 3] if c == 3 else 0.0)
+        for r in range(3) for c in range(4))
+
+
 def flatten(objects):
-    """Parsed prefab/mission objects as world placements.
-    Returns (placements for everything with a model, [(object, world matrix)] for the rest)."""
+    """Parsed prefab/mission objects as world placements, walking Groups in order.
+    Returns (placements for everything with a model,
+             [(object, world matrix, groups)] for the rest, Groups included).
+
+    A Group's members are relative to it. A Parent= link makes an object relative
+    to that object, unless it names the Group the object is already in."""
+    entries = []  # (object, enclosing group id, groups)
+    _collect(objects, None, (), entries)
+    by_id = {obj.id: (obj, enclosing) for obj, enclosing, _ in entries}
+    worlds = {}
+
+    def world(obj, enclosing, visiting=()):
+        if obj.id in worlds:
+            return worlds[obj.id]
+        if obj.id in visiting:
+            raise ValueError(f"Parent loop through {obj.name} ({obj.id})")
+        parent = by_id.get(obj.parent_id) if obj.parent_id != enclosing else None
+        if parent is None:
+            parent = by_id.get(enclosing)
+        base = world(*parent, visiting + (obj.id,)) if parent else IDENTITY
+        worlds[obj.id] = multiply(base, trs_matrix(obj.pos, obj.rotate, obj.scale))
+        return worlds[obj.id]
+
     placements, others = [], []
-    for obj in objects:
-        matrix = trs_matrix(obj.pos, obj.rotate, obj.scale)
+    for obj, enclosing, groups in entries:
+        matrix = world(obj, enclosing)
         if obj.geometry_path:
             placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
                                         kind="brush" if obj.type == "Brush" else "entity",
-                                        name=obj.name, material=obj.material))
+                                        name=obj.name, material=obj.material, groups=groups))
         else:
-            others.append((obj, matrix))
+            others.append((obj, matrix, groups))
     return placements, others
+
+
+def _collect(objects, enclosing, groups, entries):
+    for obj in objects:
+        entries.append((obj, enclosing, groups))
+        if obj.children:
+            _collect(obj.children, obj.id, groups + (obj.id,), entries)

@@ -73,8 +73,8 @@ class TestFlattenFlatList(MatrixAssertions):
         self.assertEqual(others, [])
         self.assertEqual(len(placements), 1)
         p = placements[0]
-        self.assertEqual((p.mesh, p.kind, p.name, p.material, p.layer, p.groups),
-                         ("objects/rock.cgf", "brush", "rock", "objects/rock_wet", None, ()))
+        self.assertEqual((p.mesh, p.kind, p.name, p.material, p.layer, p.groups, p.bounds),
+                         ("objects/rock.cgf", "brush", "rock", "objects/rock_wet", None, (), None))
         self.assertMatrixAlmostEqual(p.matrix, (1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3))
 
     def test_entities_with_a_model_are_entity_placements(self):
@@ -171,6 +171,7 @@ TABLES = TerrainTables(vegetation=["objects/vegetation/grass_a.cgf"],
                        brushes=["objects/rocks/rock_a.cgf", "%level%/Brush/12.cgf"],
                        materials=["materials/rock_wet"], end=0)
 BOX = (0.0,) * 6
+BOUNDS = (90.0, 190.0, 20.0, 110.0, 210.0, 40.0)
 BRUSH_MATRIX = (0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 200.0, 0.0, 0.0, 1.0, 30.0)
 
 
@@ -178,7 +179,11 @@ class TestPlacementsFromTerrain(MatrixAssertions):
     def test_brush_matrix_passes_through(self):
         [p] = placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, -1)], {1: "main"})
         self.assertEqual(p, Placement(mesh="objects/rocks/rock_a.cgf", matrix=BRUSH_MATRIX, kind="brush",
-                                      name="rock_a", layer="main", material=None))
+                                      name="rock_a", layer="main", material=None, bounds=BOX))
+
+    def test_record_bounds_are_kept_for_placeholders(self):
+        records = [BrushRecord(0, 1, BOUNDS, BRUSH_MATRIX, -1), VegetationRecord(0, 0, BOUNDS, (1.0, 2.0, 3.0), 1.0, 0)]
+        self.assertEqual([p.bounds for p in placements_from_terrain(TABLES, records, {})], [BOUNDS, BOUNDS])
 
     def test_brush_material_override(self):
         [p] = placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, 0)], {})

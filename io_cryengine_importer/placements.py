@@ -22,6 +22,7 @@ class Placement:
     layer: Optional[str] = None     # Level layer (game mode); None for prefabs
     material: Optional[str] = None  # Material override (.mtl path, no extension), or None
     groups: tuple = ()              # Ids of the enclosing prefab Groups, outermost first
+    bounds: Optional[tuple] = None  # World AABB (min xyz, max xyz) when the source gives one (terrain.dat)
 
 
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
@@ -126,7 +127,7 @@ def placements_from_terrain(tables, records, layer_names):
             material = None
         placements.append(Placement(mesh=mesh, matrix=matrix, kind="brush" if brush else "vegetation",
                                     name=_stem(mesh), layer=layer_names.get(record.layer) if record.layer else None,
-                                    material=material))
+                                    material=material, bounds=record.bounds))
     return placements
 
 

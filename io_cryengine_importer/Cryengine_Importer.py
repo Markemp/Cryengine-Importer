@@ -28,7 +28,7 @@ import bpy.types
 import bpy.utils
 import mathutils
 
-from . import animations, cockpit, collections, constants, bones, widgets, loadouts, materials, prefabs, utilities
+from . import animations, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
@@ -745,6 +745,29 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     if auto_save_file == True:
         save_file(path)
     return report
+
+def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
+                 mode='AUTO', vegetation=True, path):
+    """Import a CryEngine level from its level.pak: terrain.dat brushes and
+    vegetation, as objects or Geometry Nodes instances (mode)."""
+    report = ImportReport()
+    basedir = level_pak.level_game_dir(path)
+    if basedir is None:
+        report.fail(f"{path} is not under a Levels directory. Import the level from the "
+                    f"game files (…/Levels/<level>/level.pak).")
+        return report
+    set_viewport_shading()
+    constants.basedir = basedir
+    constants.texture_extension = ".tif" if use_tif else ".dds"
+
+    level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation)
+
+    if auto_save_file and level is not None and not bpy.path.abspath("//"):
+        blend_path = os.path.join(os.path.dirname(path), level + ".blend")
+        print("Saving " + blend_path)
+        bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=True)
+    return report
+
 
 def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
                   auto_generate_preview=False, path):

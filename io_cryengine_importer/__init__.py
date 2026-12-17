@@ -312,6 +312,52 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         row = layout.row(align=True)
         row.prop(self, "auto_save_file")
 
+class LevelImporter(bpy.types.Operator, ImportHelper):
+    """Import a CryEngine level's brushes and vegetation from its level.pak"""
+    bl_idname = "import_scene.cryengine_level"
+    bl_label = "Import Cryengine Level"
+    bl_options = {'PRESET', 'UNDO'}
+    filename_ext = ".pak"
+    filter_glob: StringProperty(default="level.pak", options={'HIDDEN'})
+    texture_type: EnumProperty(
+        name="Texture Type",
+        description="Identify the type of texture file imported into the Texture nodes.",
+        items=(('ON', "DDS", "Reference DDS files for textures."),
+               ('OFF', "TIF", "Reference TIF files for textures.")))
+    mode: EnumProperty(
+        name="Placement",
+        description="How placed models are created",
+        items=(('AUTO', "Auto", "Objects for up to 5,000 placements, instances above"),
+               ('OBJECTS', "Objects", "One selectable object per placement (slow for big levels)"),
+               ('INSTANCES', "Instances", "Geometry Nodes instances: fast, but not individually selectable")))
+    vegetation: BoolProperty(
+        name="Vegetation",
+        description="Import vegetation (hidden in the view layer by default)",
+        default=True)
+    auto_save_file: BoolProperty(
+        name="Save File",
+        description="Save the .blend next to level.pak",
+        default=True)
+
+    def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
+        use_tif = self.texture_type == 'OFF'
+        report = Cryengine_Importer.import_level(
+            context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
+            mode=self.mode, vegetation=self.vegetation, path=self.properties.filepath)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+    def draw(self, context):
+        layout = self.layout
+        box = layout.box()
+        box.label(text="Select texture type")
+        box.row().prop(self, "texture_type", expand=True)
+        layout.prop(self, "mode")
+        layout.prop(self, "vegetation")
+        layout.prop(self, "auto_save_file")
+
 class AnimationImportModal(bpy.types.Operator):
     """Import animations one at a time with progress feedback."""
     bl_idname = "import_scene.cryassets_anims"
@@ -467,10 +513,14 @@ def menu_func_asset_import(self, context):
 def menu_func_prefab_import(self, context):
     self.layout.operator(PrefabImporter.bl_idname, text="Import Cryengine Prefab")
 
+def menu_func_level_import(self, context):
+    self.layout.operator(LevelImporter.bl_idname, text="Import Cryengine Level")
+
 classes = (
      AssetImporter,
      MechImporter,
      PrefabImporter,
+     LevelImporter,
      AnimationImportModal,
      SnapIkToFk,
      BakePathSpeed,
@@ -484,11 +534,13 @@ def register():
     bpy.types.TOPBAR_MT_file_import.append(menu_func_asset_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_mech_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_prefab_import)
+    bpy.types.TOPBAR_MT_file_import.append(menu_func_level_import)
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_asset_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_mech_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_prefab_import)
+    bpy.types.TOPBAR_MT_file_import.remove(menu_func_level_import)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

@@ -34,6 +34,20 @@ def open_level(level_pak):
     return LevelFiles(terrain=found[TERRAIN], mission=found[MISSION], leveldata=found[LEVELDATA])
 
 
+def level_game_dir(level_pak):
+    """The game's root folder: the parent of the Levels folder the pak sits under
+    (Levels/<level>/level.pak, or deeper as in Levels/multiplayer/<level>/).
+    None if the pak isn't under a Levels folder."""
+    folder = os.path.dirname(os.path.abspath(level_pak))
+    while True:
+        parent = os.path.dirname(folder)
+        if os.path.basename(folder).lower() == "levels":
+            return parent
+        if parent == folder:
+            return None
+        folder = parent
+
+
 def layer_names(leveldata):
     """Layer id -> name from leveldata.xml. Id 0 (shared by every game-mode layer)
     and any id more than one layer uses are left out."""

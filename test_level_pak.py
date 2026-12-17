@@ -22,7 +22,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.level_pak import LevelFiles, layer_names, open_level
+from io_cryengine_importer.level_pak import LevelFiles, level_game_dir, layer_names, open_level
 
 TERRAIN = b"\x18terrain bytes"
 MISSION = b"<Mission/>"
@@ -106,6 +106,19 @@ class TestLayerNames(unittest.TestCase):
 
     def test_none_is_empty(self):
         self.assertEqual(layer_names(None), {})
+
+
+class TestLevelGameDir(unittest.TestCase):
+    def test_folder_above_levels(self):
+        self.assertEqual(level_game_dir(os.path.join("D:", os.sep, "depot", "MWO", "Levels", "forestcolony", "level.pak")),
+                         os.path.join("D:", os.sep, "depot", "MWO"))
+
+    def test_nested_level_folders_and_any_case(self):
+        self.assertEqual(level_game_dir(os.path.join("D:", os.sep, "PE", "levels", "multiplayer", "WhereThe", "level.pak")),
+                         os.path.join("D:", os.sep, "PE"))
+
+    def test_outside_levels_is_none(self):
+        self.assertIsNone(level_game_dir(os.path.join("D:", os.sep, "downloads", "level.pak")))
 
 
 if __name__ == "__main__":

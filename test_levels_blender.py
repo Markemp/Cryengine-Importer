@@ -14,6 +14,8 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
 from terrain_fixtures import brush_bytes, header_bytes, terrain_dat_bytes, vegetation_bytes
+import io_cryengine_importer as addon
+from io_cryengine_importer import constants
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.levels import import_level
 from io_cryengine_importer.placements import trs_matrix
@@ -127,6 +129,24 @@ class TestImportLevelFailures(LevelTestCase):
             z.writestr("leveldata.xml", LEVELDATA)
         self.assertIsNone(self.run_import())
         self.assertIn("terrain.dat", self.report.error)
+
+
+class TestLevelOperator(LevelTestCase):
+    @classmethod
+    def setUpClass(cls):
+        addon.register()
+
+    @classmethod
+    def tearDownClass(cls):
+        addon.unregister()
+
+    def test_file_import_entry(self):
+        result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', vegetation=False,
+                                                      auto_save_file=False)
+        self.assertEqual(result, {'FINISHED'})
+        self.assertEqual(os.path.normpath(constants.basedir), os.path.normpath(self.game))
+        self.assertEqual(len(bpy.data.collections["Brushes"].objects), 3)
+        self.assertNotIn("Vegetation", bpy.data.collections)
 
 
 if __name__ == "__main__":

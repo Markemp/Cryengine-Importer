@@ -32,11 +32,12 @@ def tables_bytes(vegetation=(), brushes=(), materials=()):
     return data
 
 
-def node_bytes(size=0, surface_types=b"", version=7):
-    """One quadtree node: 44-byte header, size x size uint16 samples padded to 4 bytes,
-    5 LOD error floats, surface type ids padded to 4 bytes."""
-    head = struct.pack("<2h6f2f2i", version, 0, 0, 0, 0, 64, 64, 10, 1.0, 5.0, size, len(surface_types))
-    samples = struct.pack(f"<{size * size}H", *range(size * size))
+def node_bytes(size=0, surface_types=b"", version=7, bounds=(0, 0, 0, 64, 64, 10), offset=1.0, height_range=5.0,
+               samples=None):
+    """One quadtree node: 44-byte header, size x size uint16 samples ([x][y], x slow)
+    padded to 4 bytes, 5 LOD error floats, surface type ids padded to 4 bytes."""
+    head = struct.pack("<2h6f2f2i", version, 0, *bounds, offset, height_range, size, len(surface_types))
+    samples = struct.pack(f"<{size * size}H", *(range(size * size) if samples is None else samples))
     samples += b"\0" * (-len(samples) % 4)
     errors = struct.pack("<5f", 0.1, 0.2, 0.3, 0.4, 0.5)
     surfaces = surface_types + b"\0" * (-len(surface_types) % 4)

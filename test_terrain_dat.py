@@ -22,7 +22,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, name_field, node_bytes,
                               octree_node, record_head, road_bytes, tables_bytes, vegetation_bytes, water_bytes)
 from io_cryengine_importer.terrain_dat import (TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain,
-                                               read_objects, BrushRecord, VegetationRecord)
+                                               read_objects, read_leaves, BrushRecord, TerrainLeaf, VegetationRecord)
 
 
 VEGETATION = ("objects/vegetation/grass_a.cgf", "objects/vegetation/tree_b.cgf")
@@ -120,6 +120,24 @@ class TestSkipTerrain(unittest.TestCase):
         data = node_bytes() * 4  # One child short
         with self.assertRaises(ValueError):
             skip_terrain(data, 0, quadtree_header(2))
+
+
+class TestReadLeaves(unittest.TestCase):
+    def test_leaf_fields(self):
+        node = node_bytes(size=3, surface_types=b"\x04\x07", bounds=(64, 128, 5, 128, 192, 40), offset=2.5,
+                          height_range=0.01, samples=[10, 11, 12, 20, 21, 22, 30, 31, 32])
+        [leaf] = read_leaves(b"PRE!" + node, 4, quadtree_header(1))
+        self.assertEqual(leaf, TerrainLeaf(bounds=(64.0, 128.0, 5.0, 128.0, 192.0, 40.0), offset=2.5,
+                                           range=leaf.range, size=3,
+                                           samples=struct.pack("<9H", 10, 11, 12, 20, 21, 22, 30, 31, 32),
+                                           surface_types=(4, 7)))
+        self.assertAlmostEqual(leaf.range, 0.01, places=6)
+
+    def test_only_nodes_with_samples_in_pre_order(self):
+        nodes = [node_bytes(), node_bytes(2, b"\x00", offset=1.0), node_bytes(), node_bytes(5, offset=3.0),
+                 node_bytes(9, b"\x03", offset=4.0)]
+        leaves = read_leaves(b"".join(nodes), 0, quadtree_header(2))
+        self.assertEqual([(l.size, l.offset) for l in leaves], [(2, 1.0), (5, 3.0), (9, 4.0)])
 
 
 class TestRecordSizes(unittest.TestCase):

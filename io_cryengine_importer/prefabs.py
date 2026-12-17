@@ -34,6 +34,7 @@ class ParsedObject:
     type: str                              # "Brush" / "Group" / "GeomEntity" / "Entity" / etc.
     entity_class: Optional[str] = None     # for Entity objects
     geometry_path: Optional[str] = None    # .cgf/.cga path from the XML
+    material: Optional[str] = None         # Material= override of the model's .mtl (no extension)
     parent_id: Optional[str] = None        # GUID of parent (sibling reference)
     pos: Optional[tuple] = None            # (x, y, z)
     rotate: Optional[tuple] = None         # (w, x, y, z)
@@ -94,6 +95,7 @@ def _parse_object(elem):
         type=obj_type,
         entity_class=elem.attrib.get("EntityClass"),
         geometry_path=geometry,
+        material=elem.attrib.get("Material"),
         parent_id=elem.attrib.get("Parent"),
         pos=_parse_vec(elem.attrib.get("Pos")),
         rotate=_parse_vec(elem.attrib.get("Rotate")),
@@ -101,6 +103,13 @@ def _parse_object(elem):
         properties=properties,
         children=children,
     )
+
+
+def override_mtl_path(material):
+    """A brush's Material= (game-relative, no extension) as a .mtl path."""
+    if not material:
+        return None
+    return material if material.lower().endswith(".mtl") else material + ".mtl"
 
 
 def parse_prefabs_library(xml_path):
@@ -209,6 +218,10 @@ def _handle_geometry(parsed, parent_obj, basedir, geom_collection, id_map, repor
     if not meshes:
         report.add_skipped(parsed.name, "USD import had no mesh")
         return None
+
+    override = override_mtl_path(parsed.material)
+    if override and not materials.apply_mtl_override(usd_path, meshes, override, constants.texture_extension):
+        report.add_warning(f"{parsed.name}: Material {override} not found; kept the model's own")
 
     if len(meshes) == 1:
         # Single-mesh model: rename the mesh and apply the brush transform.

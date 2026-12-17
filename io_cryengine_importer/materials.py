@@ -78,6 +78,12 @@ def find_submaterial(mtl_root, index, name):
     return next((m for m in submaterials if name is not None and m.get("Name") == name), None)
 
 
+def blender_material_name(matfile, name):
+    """<mtl stem>_mtl_<submaterial>, the converter's USD material name."""
+    stem = os.path.splitext(os.path.basename(matfile.replace("\\", "/")))[0]
+    return f"{stem}_mtl_{name}"
+
+
 def fix_submaterials(mats_raw):
     submats = mats_raw.findall("SubMaterials")
     if submats:
@@ -105,11 +111,11 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
             if "Name" in material_xml.attrib:
                 mat_name = material_xml.attrib["Name"]
             else:
-                mat_name = os.path.splitext(matfile)[0]
+                mat_name = os.path.splitext(os.path.basename(matfile))[0]
             print("Processing material " + mat_name)
             # An actual material.  Create the material, set to nodes, clear and rebuild using the info from the material XML file.
             # TODO:  Make sure the material doesn't already exist.  Figure out how to handle if so.
-            material = bpy.data.materials.new(mat_name)
+            material = bpy.data.materials.new(blender_material_name(matfile, mat_name))
             materials[mat_name] = material
             material.use_nodes = True
             info = read_material(material_xml)

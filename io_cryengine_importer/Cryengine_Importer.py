@@ -394,7 +394,7 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
                     materialname = mechname + "_body"
                 # Each slot is the .mtl submaterial it names; the part-name rule only
                 # covers a first slot that doesn't say.
-                utilities.assign_submaterials(obj, constants.materials, bpy.data.materials[materialname])
+                utilities.assign_submaterials(obj, constants.materials, constants.materials.get(materialname))
                 obj.select_set(False)
 
 def process_bonename(geo, aname):

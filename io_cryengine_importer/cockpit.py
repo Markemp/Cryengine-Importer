@@ -117,4 +117,4 @@ def import_cockpit(parent_attachment, basedir, mechname, armature, report=None):
                 obj.parent = cockpit_root
                 obj.matrix_local = sub_matrix
             utilities.assign_submaterials(obj, constants.cockpit_materials,
-                                          bpy.data.materials.get(material_name) if material_name else None)
+                                          constants.cockpit_materials.get(material_name))

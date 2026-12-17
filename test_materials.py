@@ -20,7 +20,8 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.materials import (
-    read_material, read_material_sources, MaterialSource, find_submaterial, DEFAULT_SKIN_COLOR)
+    read_material, read_material_sources, MaterialSource, find_submaterial, blender_material_name,
+    DEFAULT_SKIN_COLOR)
 
 MECH_BODY = """
 <Material Name="raven_body" Shader="Mech"
@@ -179,6 +180,18 @@ class TestFindSubmaterial(unittest.TestCase):
     def test_mtl_without_submaterials_is_its_own_material(self):
         single = ET.fromstring('<Material Name="crate" Shader="Illum"/>')
         self.assertIs(find_submaterial(single, 0, "crate"), single)
+
+
+class TestBlenderMaterialName(unittest.TestCase):
+    """Same as the converter's USD material names, so mech, asset and prefab
+    imports agree and materials from different .mtl files never collide."""
+    def test_mtl_stem_then_submaterial(self):
+        self.assertEqual(blender_material_name(r"D:\depot\MWO\Objects\mechs\raven\body\raven_body.mtl", "raven_window"),
+                         "raven_body_mtl_raven_window")
+
+    def test_cockpit(self):
+        self.assertEqual(blender_material_name("objects/mechs/raven/cockpit_standard/raven_a_cockpit_standard.mtl", "glass"),
+                         "raven_a_cockpit_standard_mtl_glass")
 
 
 if __name__ == "__main__":

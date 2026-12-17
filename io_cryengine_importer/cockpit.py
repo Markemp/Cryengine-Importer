@@ -36,16 +36,6 @@ def _import_usda(usda_path):
         return []
 
 
-def _apply_cockpit_material(obj, material_name):
-    if material_name not in bpy.data.materials:
-        return
-    material = bpy.data.materials[material_name]
-    if len(obj.data.materials) == 0:
-        obj.data.materials.append(material)
-    else:
-        obj.data.materials[0] = material
-
-
 def _pick_cockpit_material_name():
     # cockpit_materials is keyed by material name from the cockpit .mtl.
     # Most cockpits expose a single primary material; pick the first deterministically.
@@ -126,5 +116,5 @@ def import_cockpit(parent_attachment, basedir, mechname, armature, report=None):
                 obj.rotation_mode = 'QUATERNION'
                 obj.parent = cockpit_root
                 obj.matrix_local = sub_matrix
-            if material_name:
-                _apply_cockpit_material(obj, material_name)
+            utilities.assign_submaterials(obj, constants.cockpit_materials,
+                                          bpy.data.materials.get(material_name) if material_name else None)

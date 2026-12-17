@@ -162,3 +162,32 @@ class MetarigError(Exception):
         print("Metarig Error thrown: " + message)
     def __str__(self):
         return repr(self.message)
+
+
+def resolve_submaterial(slot_name, names):
+    """The .mtl submaterial a converter material slot stands for. Slots are named
+    <library>_mtl_material<N> (N indexes names) or <library>_mtl_<name>.
+    Returns the name, or None when the slot doesn't say or names another library."""
+    slot_name = re.sub(r"\.\d+$", "", slot_name)
+    match = re.search(r"_mtl_material(\d+)$", slot_name)
+    if match:
+        index = int(match.group(1))
+        return names[index] if index < len(names) else None
+    matches = [name for name in names if slot_name.endswith("_mtl_" + name)]
+    return max(matches, key=len, default=None)
+
+
+def assign_submaterials(obj, materials, fallback=None):
+    """Swap each converter placeholder slot for the .mtl material it names
+    (materials: name -> material, in .mtl order). The fallback, if given,
+    goes in slot 0 when that slot names nothing, or is appended when there are no slots."""
+    if not obj.data.materials and fallback is not None:
+        obj.data.materials.append(fallback)
+        return
+    names = list(materials)
+    for i, slot_material in enumerate(obj.data.materials):
+        name = resolve_submaterial(slot_material.name, names) if slot_material else None
+        if name is not None:
+            obj.data.materials[i] = materials[name]
+        elif i == 0 and fallback is not None:
+            obj.data.materials[0] = fallback

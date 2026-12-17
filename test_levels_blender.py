@@ -14,6 +14,8 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
 from terrain_fixtures import brush_bytes, header_bytes, node_bytes, terrain_dat_bytes, vegetation_bytes
+from unittest import mock
+
 import io_cryengine_importer as addon
 from io_cryengine_importer import constants
 from io_cryengine_importer.import_report import ImportReport
@@ -463,6 +465,34 @@ class TestLevelOperator(LevelTestCase):
         self.assertEqual(result, {'FINISHED'})
         self.assertEqual(len(bpy.data.collections["Brushes"].objects), 1)
         self.assertIn("Terrain detail", bpy.data.objects)
+
+
+class TestLevelOperatorConverts(TestConvertModels):
+    """The dialog's Convert Models option, with the converter lookup pointed at the stand-in."""
+    @classmethod
+    def setUpClass(cls):
+        addon.register()
+
+    @classmethod
+    def tearDownClass(cls):
+        addon.unregister()
+
+    def import_with(self, **options):
+        with mock.patch("io_cryengine_importer.Cryengine_Importer.converter_command",
+                        return_value=self.converter) as lookup:
+            result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', entities=False,
+                                                          terrain='NONE', auto_save_file=False, **options)
+        self.assertEqual(result, {'FINISHED'})
+        return lookup
+
+    def test_converts_by_default(self):
+        self.import_with()
+        self.assertEqual(self.brushes(), ["3", "fresh", "old", "rock"])
+
+    def test_option_off_leaves_the_converter_alone(self):
+        lookup = self.import_with(convert_models=False)
+        lookup.assert_not_called()
+        self.assertEqual(self.brushes(), ["old", "rock"])
 
 
 if __name__ == "__main__":

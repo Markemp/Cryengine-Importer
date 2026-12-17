@@ -313,6 +313,19 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         row = layout.row(align=True)
         row.prop(self, "auto_save_file")
 
+class CryengineImporterPreferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    converter_path: StringProperty(
+        name="Cryengine Converter",
+        description="cgf-converter.exe, used to convert missing or outdated models on import. "
+                    "Leave empty to find it automatically (installer, PATH)",
+        subtype='FILE_PATH')
+
+    def draw(self, context):
+        self.layout.prop(self, "converter_path")
+
+
 class LevelImporter(bpy.types.Operator, ImportHelper):
     """Import a CryEngine level's brushes, vegetation and entities from its level.pak"""
     bl_idname = "import_scene.cryengine_level"
@@ -354,6 +367,11 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
                             unit='LENGTH')
     region_y: FloatProperty(name="Centre Y", description="Region centre, world Y (defaults to the 3D cursor)",
                             unit='LENGTH')
+    convert_models: BoolProperty(
+        name="Convert Models",
+        description="Convert models whose .usda is missing or from an older converter with Cryengine "
+                    "Converter (set in the add-on preferences, or found automatically)",
+        default=True)
     entities: BoolProperty(
         name="Entities",
         description="Import the mission's entities: models and lights, by layer (only main shown by default)",
@@ -376,6 +394,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
             mode=self.mode, vegetation=self.vegetation, entities=self.entities,
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
+            convert_models=self.convert_models,
             path=self.properties.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
@@ -387,6 +406,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         box.row().prop(self, "texture_type", expand=True)
         layout.prop(self, "mode")
         layout.prop(self, "terrain")
+        layout.prop(self, "convert_models")
         region = layout.box()
         region.label(text="Import Region")
         region.prop(self, "region_radius")
@@ -557,6 +577,7 @@ def menu_func_level_import(self, context):
     self.layout.operator(LevelImporter.bl_idname, text="Import Cryengine Level")
 
 classes = (
+     CryengineImporterPreferences,
      AssetImporter,
      MechImporter,
      PrefabImporter,

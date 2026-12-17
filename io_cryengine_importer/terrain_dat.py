@@ -77,18 +77,49 @@ def read_tables(data):
     return TerrainTables(*tables, end=offset)
 
 
+@dataclass(frozen=True)
+class TerrainLeaf:
+    """A quadtree node that stores heights: one 64 m sector."""
+    bounds: tuple         # World AABB: min xyz, max xyz; the samples span its xy exactly
+    offset: float         # Height of sample value 0
+    range: float          # Sector height range / 65535, which fixes the sample step
+    size: int             # Samples per side (2, 3, 5, 9, 17 or 33)
+    samples: bytes        # size * size little-endian uint16, [x][y] (x slow): height << 4 | surface index
+    surface_types: tuple  # Surface type ids the samples' low 4 bits index; 15 = hole
+
+
 def skip_terrain(data, offset, header):
-    """Offset of the object octree: walks past the terrain quadtree starting at offset.
-    The tree is stored pre-order with every node present, so its node count is fixed
-    by its depth and it can be walked as a flat run of nodes."""
+    """Offset of the object octree: walks past the terrain quadtree starting at offset."""
+    return _walk_terrain(data, offset, header, None)
+
+
+def read_leaves(data, offset, header):
+    """The terrain quadtree's leaves (nodes with height samples), in file order."""
+    leaves = []
+    _walk_terrain(data, offset, header, leaves)
+    return leaves
+
+
+def _walk_terrain(data, offset, header, leaves):
+    """Walk the quadtree from offset; append its leaves to leaves (unless None) and
+    return the offset after it. The tree is stored pre-order with every node present,
+    so its node count is fixed by its depth and it can be walked as a flat run."""
     depth = int(math.log2(header.sectors_per_side))
     node_count = (4 ** (depth + 1) - 1) // 3
     lod_errors = int(math.log2(header.sector_size / header.unit_size))
     for _ in range(node_count):
-        version, _, *_, size, surface_types = _unpack(_TERRAIN_NODE.format, data, offset)
+        version, _, *bounds, height_offset, height_range, size, surface_types = _unpack(_TERRAIN_NODE.format, data, offset)
         if version != TERRAIN_NODE_VERSION:
             raise ValueError(f"terrain.dat quadtree node at {offset} has version {version}, expected {TERRAIN_NODE_VERSION}")
-        offset += _TERRAIN_NODE.size + _pad4(size * size * 2) + lod_errors * 4 + _pad4(surface_types)
+        samples = offset + _TERRAIN_NODE.size
+        surfaces = samples + _pad4(size * size * 2) + lod_errors * 4
+        if leaves is not None and size:
+            if surfaces + surface_types > len(data):
+                raise ValueError(f"terrain.dat quadtree node at {offset} runs past the end of the data")
+            leaves.append(TerrainLeaf(tuple(bounds), height_offset, height_range, size,
+                                      bytes(data[samples:samples + size * size * 2]),
+                                      tuple(data[surfaces:surfaces + surface_types])))
+        offset = surfaces + _pad4(surface_types)
     if offset > len(data):
         raise ValueError(f"terrain.dat quadtree runs to {offset}, past the end of the data ({len(data)})")
     return offset

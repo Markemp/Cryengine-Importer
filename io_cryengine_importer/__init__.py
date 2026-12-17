@@ -334,6 +334,16 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         name="Vegetation",
         description="Import vegetation (hidden in the view layer by default)",
         default=True)
+    terrain: EnumProperty(
+        name="Terrain",
+        description="Terrain mesh resolution: metres between grid points",
+        items=(('NONE', "None", "No terrain"),
+               ('32', "32 m", "65 k quads for an 8 km level"),
+               ('16', "16 m", "0.26 M quads"),
+               ('8', "8 m", "1 M quads (recommended)"),
+               ('4', "4 m", "4 M quads: slow, about 0.6 GB"),
+               ('2', "2 m (full)", "17 M quads: very slow, about 4 GB")),
+        default='8')
     entities: BoolProperty(
         name="Entities",
         description="Import the mission's entities: models and lights, by layer (only main shown by default)",
@@ -349,7 +359,8 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_level(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
-            mode=self.mode, vegetation=self.vegetation, entities=self.entities, path=self.properties.filepath)
+            mode=self.mode, vegetation=self.vegetation, entities=self.entities,
+            terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain), path=self.properties.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -359,6 +370,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         box.label(text="Select texture type")
         box.row().prop(self, "texture_type", expand=True)
         layout.prop(self, "mode")
+        layout.prop(self, "terrain")
         layout.prop(self, "vegetation")
         layout.prop(self, "entities")
         layout.prop(self, "auto_save_file")

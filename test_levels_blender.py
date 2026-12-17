@@ -13,7 +13,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
-from terrain_fixtures import brush_bytes, header_bytes, terrain_dat_bytes, vegetation_bytes
+from terrain_fixtures import brush_bytes, header_bytes, node_bytes, terrain_dat_bytes, vegetation_bytes
 import io_cryengine_importer as addon
 from io_cryengine_importer import constants
 from io_cryengine_importer.import_report import ImportReport
@@ -79,6 +79,17 @@ def Xform "root"
 '''
 
 
+def terrain_leaf(heights, holes=()):
+    """The level's one 64 m sector as a 3 x 3 leaf (samples 32 m apart), heights in metres."""
+    samples = [(round(h / 0.05) << 4) | (15 if (i, j) in holes else 0)
+               for i, row in enumerate(heights) for j, h in enumerate(row)]
+    return node_bytes(size=3, surface_types=b"\x00", bounds=(0, 0, 0, 64, 64, 100), offset=0.0,
+                      height_range=0.001, samples=samples)
+
+
+HEIGHTS = [[10, 12, 14], [20, 22, 24], [30, 32, 34]]  # Some below the 16 m ocean
+
+
 class LevelTestCase(BlenderTestCase):
     def setUp(self):
         super().setUp()
@@ -99,7 +110,8 @@ class LevelTestCase(BlenderTestCase):
                      brush_bytes(2, matrix=LEVEL_BRUSH, bounds=MISSING_BOUNDS, layer=1),
                      brush_bytes(3, matrix=ROCK_A, layer=1), brush_bytes(3, matrix=ROCK_B, layer=1),
                      vegetation_bytes(0, position=(1, 2, 3)), vegetation_bytes(0, position=(4, 5, 6)),
-                     vegetation_bytes(0, position=(7, 8, 9))])
+                     vegetation_bytes(0, position=(7, 8, 9))],
+            terrain=terrain_leaf(HEIGHTS))
         self.pak = self.level_pak(self.terrain)
         self.report = ImportReport()
 
@@ -250,6 +262,50 @@ class TestImportLevelFailures(LevelTestCase):
         self.assertIn("terrain.dat", self.report.error)
 
 
+class TestImportLevelTerrain(LevelTestCase):
+    def terrain_objects(self):
+        return bpy.data.collections["Terrain"].objects
+
+    def test_terrain_mesh_at_the_chosen_spacing(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        mesh = self.terrain_objects()["Terrain"].data
+        self.assertEqual((len(mesh.vertices), len(mesh.polygons)), (9, 4))
+        corners = {tuple(round(c, 3) for c in v.co) for v in mesh.vertices}
+        self.assertIn((32.0, 32.0, 22.0), corners)  # Grid point (1, 1): x 32 m, y 32 m
+        self.assertIn((64.0, 0.0, 30.0), corners)   # [x][y]: x is the slow index
+        self.assertTrue(all(p.normal.z > 0 for p in mesh.polygons))
+
+    def test_quads_touching_a_hole_are_dropped(self):
+        self.level_pak(terrain_dat_bytes(terrain=terrain_leaf(HEIGHTS, holes={(2, 2)})))
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        mesh = self.terrain_objects()["Terrain"].data
+        self.assertEqual((len(mesh.vertices), len(mesh.polygons)), (8, 3))
+
+    def test_ocean_plane_when_terrain_dips_below_it(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        ocean = self.terrain_objects()["Ocean"]
+        self.assertAlmostEqual(ocean.matrix_world.translation.z, 16.0)
+        self.assertEqual(tuple(round(d, 3) for d in ocean.dimensions[:2]), (64.0, 64.0))
+
+    def test_no_ocean_when_terrain_is_above_it(self):
+        self.level_pak(terrain_dat_bytes(terrain=terrain_leaf(HEIGHTS), ocean=5.0))
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        self.assertEqual([o.name for o in self.terrain_objects()], ["Terrain"])
+
+    def test_all_holes_gives_no_terrain(self):
+        self.level_pak(terrain_dat_bytes(terrain=terrain_leaf(HEIGHTS, holes={(i, j) for i in range(3) for j in range(3)})))
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        self.assertNotIn("Terrain", bpy.data.collections)
+
+    def test_terrain_can_be_left_out(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=None)
+        self.assertNotIn("Terrain", bpy.data.collections)
+
+    def test_spacing_that_does_not_fit_fails_the_import(self):
+        self.assertIsNone(self.run_import(mode='OBJECTS', terrain_spacing=3))
+        self.assertIn("spacing", self.report.error)
+
+
 class TestLevelOperator(LevelTestCase):
     @classmethod
     def setUpClass(cls):
@@ -261,12 +317,13 @@ class TestLevelOperator(LevelTestCase):
 
     def test_file_import_entry(self):
         result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', vegetation=False,
-                                                      entities=False, auto_save_file=False)
+                                                      entities=False, terrain='32', auto_save_file=False)
         self.assertEqual(result, {'FINISHED'})
         self.assertEqual(os.path.normpath(constants.basedir), os.path.normpath(self.game))
         self.assertEqual(len(bpy.data.collections["Brushes"].objects), 3)
         self.assertNotIn("Vegetation", bpy.data.collections)
         self.assertNotIn("Entities", bpy.data.collections)
+        self.assertEqual(len(bpy.data.collections["Terrain"].objects["Terrain"].data.vertices), 9)
 
 
 if __name__ == "__main__":

@@ -119,6 +119,83 @@ def place_objects(placements, collection, prototype_for):
     return placed, missing
 
 
+NODE_GROUP = "CryEngine Instances"
+TRANSFORM_ATTRIBUTE = "transform"
+
+
+def place_instances(placements, collection, prototype_for):
+    """Geometry Nodes instances: one point object per prototype in collection, one
+    point per placement carrying its world matrix, instanced through one shared
+    node group. Returns ([point objects], [placements with no prototype])."""
+    by_prototype, missing = {}, []
+    for placement in placements:
+        prototype = prototype_for(placement)
+        if prototype is None:
+            missing.append(placement)
+        else:
+            by_prototype.setdefault(prototype, []).append(placement)
+    group = _instances_node_group()
+    points = []
+    for prototype, group_placements in by_prototype.items():
+        mesh = bpy.data.meshes.new(f"{prototype.name} instances")
+        mesh.vertices.add(len(group_placements))
+        mesh.vertices.foreach_set("co", [v for p in group_placements for v in p.matrix[3::4]])
+        attribute = mesh.attributes.new(TRANSFORM_ATTRIBUTE, 'FLOAT4X4', 'POINT')
+        attribute.data.foreach_set("value", [v for p in group_placements for v in _column_major(p.matrix)])
+        obj = bpy.data.objects.new(mesh.name, mesh)
+        collection.objects.link(obj)
+        modifier = obj.modifiers.new("Instances", 'NODES')
+        modifier.node_group = group
+        modifier[group.interface.items_tree["Prototype"].identifier] = _prototype_collection(prototype)
+        points.append(obj)
+    return points, missing
+
+
+def _column_major(matrix):
+    rows = (matrix[0:4], matrix[4:8], matrix[8:12], (0.0, 0.0, 0.0, 1.0))
+    return [rows[r][c] for c in range(4) for r in range(4)]
+
+
+def _prototype_collection(prototype):
+    """A collection holding just this prototype (and its parts), for Collection Info.
+    Made on first use inside the prototype's own collection."""
+    collection = prototype.get("cryengine_instance_collection")
+    if collection is None:
+        parent = prototype.users_collection[0]
+        collection = bpy.data.collections.new(prototype.name)
+        parent.children.link(collection)
+        for obj in [prototype, *prototype.children]:
+            _move_to(obj, collection)
+        prototype["cryengine_instance_collection"] = collection
+    return collection
+
+
+def _instances_node_group():
+    group = bpy.data.node_groups.get(NODE_GROUP)
+    if group is not None:
+        return group
+    group = bpy.data.node_groups.new(NODE_GROUP, "GeometryNodeTree")
+    group.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+    group.interface.new_socket("Prototype", in_out='INPUT', socket_type='NodeSocketCollection')
+    group.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    nodes, links = group.nodes, group.links
+    inputs = nodes.new("NodeGroupInput")
+    outputs = nodes.new("NodeGroupOutput")
+    info = nodes.new("GeometryNodeCollectionInfo")
+    on_points = nodes.new("GeometryNodeInstanceOnPoints")
+    transform = nodes.new("GeometryNodeInputNamedAttribute")
+    transform.data_type = 'FLOAT4X4'
+    transform.inputs["Name"].default_value = TRANSFORM_ATTRIBUTE
+    set_transform = nodes.new("GeometryNodeSetInstanceTransform")
+    links.new(inputs.outputs["Prototype"], info.inputs["Collection"])
+    links.new(inputs.outputs["Geometry"], on_points.inputs["Points"])
+    links.new(info.outputs["Instances"], on_points.inputs["Instance"])
+    links.new(on_points.outputs["Instances"], set_transform.inputs["Instances"])
+    links.new(transform.outputs["Attribute"], set_transform.inputs["Transform"])
+    links.new(set_transform.outputs["Instances"], outputs.inputs["Geometry"])
+    return group
+
+
 def to_matrix(matrix):
     """A placement's row-major 3x4 tuple as a mathutils 4x4 Matrix."""
     return mathutils.Matrix((matrix[0:4], matrix[4:8], matrix[8:12], (0.0, 0.0, 0.0, 1.0)))

@@ -22,7 +22,10 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from io_cryengine_importer.materials import (
     read_material, read_material_sources, MaterialSource, find_submaterial, blender_material_name,
     DEFAULT_SKIN_COLOR)
-from io_cryengine_importer.utilities import ui_element_name, ui_element_gfx, first_gfx_bitmap
+import struct
+import zlib
+from io_cryengine_importer.utilities import (
+    ui_element_name, ui_element_gfx, gfx_bitmaps, gfx_frame_rate, flipbook_grid, is_flipbook)
 
 MECH_BODY = """
 <Material Name="raven_body" Shader="Mech"
@@ -218,16 +221,50 @@ class TestUiTextures(unittest.TestCase):
     def test_unknown_element_has_no_gfx(self):
         self.assertIsNone(ui_element_gfx([UI_ELEMENTS], "SquareMonitor01"))
 
-    def test_first_bitmap_is_the_lowest_hex_id(self):
+    def test_bitmaps_in_hex_id_order(self):
         files = ["KillCount.gfx", "KillCount_IF.dds", "KillCount_IB.dds", "KillCount_I11.dds", "KillCount_I3.dds",
                  "Ammunition_I1.dds"]
-        self.assertEqual(first_gfx_bitmap("KillCount.gfx", files), "KillCount_I3.dds")
+        self.assertEqual(gfx_bitmaps("KillCount.gfx", files),
+                         ["KillCount_I3.dds", "KillCount_IB.dds", "KillCount_IF.dds", "KillCount_I11.dds"])
 
     def test_bitmap_match_ignores_case(self):
-        self.assertEqual(first_gfx_bitmap("killcount.gfx", ["KillCount_I1.DDS"]), "KillCount_I1.DDS")
+        self.assertEqual(gfx_bitmaps("killcount.gfx", ["KillCount_I1.DDS"]), ["KillCount_I1.DDS"])
 
     def test_movie_without_bitmaps(self):
-        self.assertIsNone(first_gfx_bitmap("Empty.gfx", ["KillCount_I1.dds"]))
+        self.assertEqual(gfx_bitmaps("Empty.gfx", ["KillCount_I1.dds"]), [])
+
+
+def gfx_bytes(signature, fps, compress):
+    """A .gfx/.swf header: signature, version, length, then a 1x1 RECT,
+    frame rate (8.8 fixed point) and frame count."""
+    body = bytes([0x08, 0x00]) + bytes([int(fps % 1 * 256), int(fps)]) + struct.pack("<H", 1)
+    return signature + bytes([17]) + struct.pack("<I", 8 + len(body)) + (zlib.compress(body) if compress else body)
+
+
+class TestFlipbooks(unittest.TestCase):
+    """Monitor movies whose bitmaps are same-size frames play as flipbooks."""
+    def test_frame_rate_of_compressed_scaleform(self):
+        self.assertEqual(gfx_frame_rate(gfx_bytes(b"CFX", 15.0, True)), 15.0)
+
+    def test_frame_rate_of_uncompressed_swf(self):
+        self.assertEqual(gfx_frame_rate(gfx_bytes(b"FWS", 29.5, False)), 29.5)
+
+    def test_frame_rate_of_garbage_is_none(self):
+        self.assertIsNone(gfx_frame_rate(b"not a movie"))
+
+    def test_grid_is_near_square(self):
+        self.assertEqual(flipbook_grid(17), (5, 4))
+        self.assertEqual(flipbook_grid(3), (2, 2))
+        self.assertEqual(flipbook_grid(16), (4, 4))
+
+    def test_same_size_frames_are_a_flipbook(self):
+        self.assertTrue(is_flipbook([(512, 512)] * 17))
+
+    def test_mixed_sizes_are_pieces_not_frames(self):
+        self.assertFalse(is_flipbook([(512, 512), (128, 256), (128, 128)]))
+
+    def test_one_bitmap_is_a_still(self):
+        self.assertFalse(is_flipbook([(128, 256)]))
 
 
 if __name__ == "__main__":

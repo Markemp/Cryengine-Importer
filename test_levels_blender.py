@@ -24,7 +24,43 @@ ROCK_A = trs_matrix((100, 200, 30), None, None)
 ROCK_B = trs_matrix((-50, 0, 0), (0.7071068, 0, 0, 0.7071068), (2, 2, 2))
 LEVEL_BRUSH = trs_matrix((10, 10, 0), None, None)
 MISSING_BOUNDS = (0.0, 0.0, 0.0, 4.0, 6.0, 2.0)
+PROXY_MTL = "Materials/designtools/collision_proxy_entitiesonly.mtl"
 LEVELDATA = b'<LevelData><Layers><Layer Name="assault" Id="0"/><Layer Name="main" Id="1"/></Layers></LevelData>'
+
+
+def proxy_usda(name):
+    """A level brush like the converter writes for a designer collision volume:
+    its one material tagged with the collision_proxy .mtl."""
+    return f'''#usda 1.0
+(
+    defaultPrim = "root"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "root"
+{{
+    def Xform "Merged"
+    {{
+        def Mesh "{name}" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {{
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            rel material:binding = </root/_materials/collision_proxy_mtl>
+        }}
+    }}
+    def Scope "_materials"
+    {{
+        def Material "collision_proxy_mtl"
+        {{
+            uniform string cryengine:mtl = "{PROXY_MTL}"
+        }}
+    }}
+}}
+'''
 
 
 class LevelTestCase(BlenderTestCase):
@@ -38,12 +74,14 @@ class LevelTestCase(BlenderTestCase):
         self.level_dir = os.path.join(self.game, "Levels", "testlevel")
         os.makedirs(os.path.join(self.level_dir, "brush"))
         self.write("Levels/testlevel/brush/1.usda", usda(("brush_1", (0, 0, 0))))
+        self.write("Levels/testlevel/brush/2.usda", proxy_usda("Merged"))
         self.pak = self.level_pak(terrain_dat_bytes(
             vegetation=["objects/grass.cgf"],
-            brushes=["objects/rock.cgf", "%level%/Brush/1.cgf", "objects/missing.cgf"],
+            brushes=["objects/rock.cgf", "%level%/Brush/1.cgf", "objects/missing.cgf", "%level%/Brush/2.cgf"],
             records=[brush_bytes(0, matrix=ROCK_A, layer=1), brush_bytes(0, matrix=ROCK_B, layer=1),
                      brush_bytes(1, matrix=LEVEL_BRUSH, layer=1),
                      brush_bytes(2, matrix=LEVEL_BRUSH, bounds=MISSING_BOUNDS, layer=1),
+                     brush_bytes(3, matrix=ROCK_A, layer=1), brush_bytes(3, matrix=ROCK_B, layer=1),
                      vegetation_bytes(0, position=(1, 2, 3)), vegetation_bytes(0, position=(4, 5, 6)),
                      vegetation_bytes(0, position=(7, 8, 9))]))
         self.report = ImportReport()
@@ -89,6 +127,14 @@ class TestImportLevelObjects(LevelTestCase):
         self.assertFalse(self.layer("Brushes").exclude)
         self.assertTrue(self.layer("testlevel Prototypes").exclude)
 
+    def test_collision_proxies_go_to_an_excluded_collection(self):
+        self.run_import(mode='OBJECTS')
+        proxies = bpy.data.collections["Collision Proxies"]
+        self.assertEqual(sorted(o.name for o in proxies.objects), ["2", "2.001"])
+        self.assertWorld(proxies.objects["2"], ROCK_A)
+        self.assertTrue(self.layer("Collision Proxies").exclude)
+        self.assertNotIn("2", bpy.data.collections["Brushes"].objects)
+
     def test_vegetation_can_be_left_out(self):
         self.run_import(mode='OBJECTS', vegetation=False)
         self.assertNotIn("Vegetation", bpy.data.collections)
@@ -108,9 +154,11 @@ class TestImportLevelInstances(LevelTestCase):
     def test_instances_mode(self):
         self.run_import(mode='INSTANCES')
         points = {o.name: len(o.data.vertices) for o in bpy.data.collections["Brushes"].objects}
-        self.assertEqual(points, {"rock instances": 2, "brush_1 instances": 1})
+        self.assertEqual(points, {"rock instances": 2, "1 instances": 1})
+        proxies = {o.name: len(o.data.vertices) for o in bpy.data.collections["Collision Proxies"].objects}
+        self.assertEqual(proxies, {"2 instances": 2})
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        self.assertEqual(sum(1 for i in depsgraph.object_instances if i.is_instance), 3)  # Vegetation is excluded
+        self.assertEqual(sum(1 for i in depsgraph.object_instances if i.is_instance), 3)  # Vegetation and proxies are excluded
 
     def test_auto_uses_objects_for_a_small_level(self):
         self.run_import()

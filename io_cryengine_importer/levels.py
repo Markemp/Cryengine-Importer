@@ -16,6 +16,7 @@ from .placements import placements_from_terrain, use_instances
 from .prefabs import override_mtl_path
 
 LEVEL_PREFIX = "%level%/"
+COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
@@ -59,11 +60,17 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True):
 
     place = instancing.place_instances if use_instances(mode, len(placements)) else instancing.place_objects
     missing = []
-    for kind, name in (("brush", "Brushes"), ("vegetation", "Vegetation")):
-        kind_placements = [p for p in placements if p.kind == kind]
+    brushes, proxies = [], []
+    for placement in placements:
+        if placement.kind == "brush":
+            (proxies if _is_collision_proxy(prototype_for(placement)) else brushes).append(placement)
+    groups = (("Brushes", brushes, False),
+              ("Collision Proxies", proxies, True),
+              ("Vegetation", [p for p in placements if p.kind == "vegetation"], True))
+    for name, kind_placements, exclude in groups:
         if not kind_placements:
             continue
-        collection = _new_collection(name, root, exclude=(kind == "vegetation"))
+        collection = _new_collection(name, root, exclude=exclude)
         _, kind_missing = place(kind_placements, collection, prototype_for)
         missing += kind_missing
         skipped = set(map(id, kind_missing))
@@ -72,6 +79,16 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True):
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
     return level
+
+
+def _is_collision_proxy(prototype):
+    """True if every material the converter tagged on the prototype's meshes comes
+    from a collision_proxy .mtl: invisible in game, so imported hidden."""
+    if prototype is None:
+        return False
+    meshes = [o for o in (prototype, *prototype.children_recursive) if o.type == 'MESH']
+    mtls = [slot.get("mtl", "") for o in meshes for slot in o.get("cryengine_slots", ())]
+    return bool(mtls) and all(COLLISION_PROXY in mtl.lower() for mtl in mtls)
 
 
 def _add_placeholders(missing, root, level, usd_path, report):

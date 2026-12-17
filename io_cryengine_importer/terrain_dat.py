@@ -7,6 +7,7 @@ No bpy: the parser layer only turns bytes into plain data. The format is
 written up in docs/level_import_plan.md, section 2.4.
 """
 
+import math
 import struct
 from dataclasses import dataclass
 
@@ -14,6 +15,8 @@ HEADER_VERSIONS = (24, 28, 29)
 BODY_VERSIONS = (24,)  # Versions whose tables and trees are verified
 NAME_SIZE = 256
 VEGETATION_ENTRY_SIZE = 336  # Name + 80 bytes of group parameters (not decoded)
+TERRAIN_NODE_VERSION = 7
+_TERRAIN_NODE = struct.Struct("<2h6f2f2i")  # version, holes, AABB, offset, range, nSize, nSurfaceTypes
 _HEADER = struct.Struct("<4b5i2f")
 _HEADER_FLOAT_UNIT = struct.Struct("<4b2if2i2f")  # Version 29 stores the unit size as a float
 
@@ -68,6 +71,27 @@ def read_tables(data):
         tables.append([_name(data, offset + i * entry_size) for i in range(count)])
         offset += count * entry_size
     return TerrainTables(*tables, end=offset)
+
+
+def skip_terrain(data, offset, header):
+    """Offset of the object octree: walks past the terrain quadtree starting at offset.
+    The tree is stored pre-order with every node present, so its node count is fixed
+    by its depth and it can be walked as a flat run of nodes."""
+    depth = int(math.log2(header.sectors_per_side))
+    node_count = (4 ** (depth + 1) - 1) // 3
+    lod_errors = int(math.log2(header.sector_size / header.unit_size))
+    for _ in range(node_count):
+        version, _, *_, size, surface_types = _unpack(_TERRAIN_NODE.format, data, offset)
+        if version != TERRAIN_NODE_VERSION:
+            raise ValueError(f"terrain.dat quadtree node at {offset} has version {version}, expected {TERRAIN_NODE_VERSION}")
+        offset += _TERRAIN_NODE.size + _pad4(size * size * 2) + lod_errors * 4 + _pad4(surface_types)
+    if offset > len(data):
+        raise ValueError(f"terrain.dat quadtree runs to {offset}, past the end of the data ({len(data)})")
+    return offset
+
+
+def _pad4(n):
+    return (n + 3) & ~3
 
 
 def _name(data, offset):

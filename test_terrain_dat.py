@@ -19,7 +19,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.terrain_dat import TerrainHeader, TerrainTables, read_header, read_tables
+from io_cryengine_importer.terrain_dat import TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain
 
 
 def header_bytes(version=24, chunk_size=12_200_000, ocean=16.0):
@@ -108,6 +108,50 @@ class TestReadTables(unittest.TestCase):
         data = kcd2_header_bytes() + tables_bytes(brushes=BRUSHES)
         with self.assertRaisesRegex(ValueError, "29"):
             read_tables(data)
+
+
+def quadtree_header(sectors_per_side):
+    """64 m sectors of 2 m units, so each node carries log2(32) = 5 LOD error floats."""
+    return TerrainHeader(version=24, flags=2, flags2=0, chunk_size=0, heightmap_size=32 * sectors_per_side,
+                         unit_size=2.0, sector_size=64, sectors_per_side=sectors_per_side, ocean_level=0.0)
+
+
+def node_bytes(size=0, surface_types=b"", version=7):
+    """One quadtree node: 44-byte header, size x size uint16 samples padded to 4 bytes,
+    5 LOD error floats, surface type ids padded to 4 bytes."""
+    head = struct.pack("<2h6f2f2i", version, 0, 0, 0, 0, 64, 64, 10, 1.0, 5.0, size, len(surface_types))
+    samples = struct.pack(f"<{size * size}H", *range(size * size))
+    samples += b"\0" * (-len(samples) % 4)
+    errors = struct.pack("<5f", 0.1, 0.2, 0.3, 0.4, 0.5)
+    surfaces = surface_types + b"\0" * (-len(surface_types) % 4)
+    return head + samples + errors + surfaces
+
+
+class TestSkipTerrain(unittest.TestCase):
+    def test_single_leaf_padding(self):
+        # 3 x 3 samples = 18 bytes, padded to 20; 3 surface types padded to 4
+        node = node_bytes(size=3, surface_types=b"\x00\x01\x02")
+        self.assertEqual(len(node), 44 + 20 + 20 + 4)
+        self.assertEqual(skip_terrain(b"PRE!" + node + b"\x07" * 16, 4, quadtree_header(1)), 4 + len(node))
+
+    def test_root_and_four_children_in_pre_order(self):
+        nodes = [node_bytes(), node_bytes(2, b"\x00"), node_bytes(33, b"\x00\x01"), node_bytes(5), node_bytes(9, b"\x03")]
+        data = b"".join(nodes)
+        self.assertEqual(skip_terrain(data + b"\x07" * 16, 0, quadtree_header(2)), len(data))
+
+    def test_depth_follows_sectors_per_side(self):
+        data = node_bytes() * (1 + 4 + 16)  # Root, 4 children, 16 grandchildren
+        self.assertEqual(skip_terrain(data, 0, quadtree_header(4)), len(data))
+
+    def test_unexpected_node_version_raises_with_its_offset(self):
+        data = node_bytes() + node_bytes(version=6) + node_bytes() * 3
+        with self.assertRaisesRegex(ValueError, str(len(node_bytes()))):
+            skip_terrain(data, 0, quadtree_header(2))
+
+    def test_truncated_tree_raises(self):
+        data = node_bytes() * 4  # One child short
+        with self.assertRaises(ValueError):
+            skip_terrain(data, 0, quadtree_header(2))
 
 
 if __name__ == "__main__":

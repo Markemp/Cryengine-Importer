@@ -84,6 +84,23 @@ class TestFlattenFlatList(MatrixAssertions):
         placements, _ = flatten([tree, geom])
         self.assertEqual([(p.name, p.kind) for p in placements], [("tree", "entity"), ("crate", "entity")])
 
+    def test_mission_entity_keeps_its_layer_and_hidden_flag(self):
+        marker = ParsedObject(id="5", name="marker", type="Entity", entity_class="GeomEntity",
+                              geometry_path="objects/sphere.cgf", layer="main", hidden_in_game=True)
+        [p], _ = flatten([marker])
+        self.assertEqual((p.layer, p.hidden), ("main", True))
+        [p], _ = flatten([brush("rock")])
+        self.assertEqual((p.layer, p.hidden), (None, False))
+
+    def test_destroyed_model_is_a_second_placement_in_the_same_place(self):
+        tower = ParsedObject(id="7", name="tower", type="Entity", entity_class="MWDestructable", pos=(1, 2, 3),
+                             geometry_path="objects/tower.cgf", destroyed_path="objects/tower_dead.cgf", layer="conquest")
+        intact, destroyed = flatten([tower])[0]
+        self.assertEqual((intact.mesh, intact.kind, intact.name), ("objects/tower.cgf", "entity", "tower"))
+        self.assertEqual((destroyed.mesh, destroyed.kind, destroyed.name, destroyed.layer),
+                         ("objects/tower_dead.cgf", "destroyed", "tower destroyed", "conquest"))
+        self.assertEqual(destroyed.matrix, intact.matrix)
+
     def test_objects_without_a_model_come_back_with_their_world_matrix(self):
         light = ParsedObject(id="{l}", name="lamp", type="Entity", entity_class="Light", pos=(0, 0, 9))
         placements, others = flatten([light])

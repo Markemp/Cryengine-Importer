@@ -51,12 +51,13 @@ def _parse_properties(elem):
 class Placement:
     mesh: str                       # .cgf/.cga path, as the source gives it
     matrix: tuple                   # World, row-major 3x4
-    kind: str                       # "brush" / "vegetation" / "entity"
+    kind: str                       # "brush" / "vegetation" / "entity" / "destroyed" (a destructible's other model)
     name: str
     layer: Optional[str] = None     # Level layer (game mode); None for prefabs
     material: Optional[str] = None  # Material override (.mtl path, no extension), or None
     groups: tuple = ()              # Ids of the enclosing prefab Groups, outermost first
     bounds: Optional[tuple] = None  # World AABB (min xyz, max xyz) when the source gives one (terrain.dat)
+    hidden: bool = False            # An editor helper the game never shows (mission HiddenInGame)
 
 
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
@@ -127,7 +128,12 @@ def flatten(objects):
         if obj.geometry_path:
             placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
                                         kind="brush" if obj.type == "Brush" else "entity",
-                                        name=obj.name, material=obj.material, groups=groups))
+                                        name=obj.name, layer=obj.layer, material=obj.material, groups=groups,
+                                        hidden=obj.hidden_in_game))
+            if obj.destroyed_path:
+                placements.append(Placement(mesh=obj.destroyed_path, matrix=matrix, kind="destroyed",
+                                            name=f"{obj.name} destroyed", layer=obj.layer, material=obj.material,
+                                            groups=groups, hidden=obj.hidden_in_game))
         else:
             others.append((obj, matrix, groups))
     return placements, others

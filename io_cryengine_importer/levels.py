@@ -7,6 +7,7 @@ shared instancing backend (instancing.py).
 
 <level>
   <level> Prototypes  (excluded)
+  Terrain             (the heightmap as a grid mesh, and an Ocean plane if any terrain is below it)
   Brushes
   Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
   Vegetation          (excluded)
@@ -20,8 +21,9 @@ import collections
 import os
 
 import bpy
+import numpy as np
 
-from . import instancing, level_pak, mission, terrain_dat
+from . import instancing, level_pak, mission, terrain, terrain_dat
 from .collections import _find_layer_collection
 from .placements import flatten, placements_from_terrain, use_instances
 from .prefabs import _make_light, override_mtl_path
@@ -34,10 +36,15 @@ NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
-def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, entities=True):
-    """Import a level's terrain.dat brushes and vegetation and its mission entities
-    under a collection named after the level. mode: 'AUTO' / 'OBJECTS' / 'INSTANCES'.
-    Returns the level name, or None after report.fail()."""
+DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for an 8 km level
+
+
+def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, entities=True,
+                 terrain_spacing=DEFAULT_TERRAIN_SPACING):
+    """Import a level's terrain, terrain.dat brushes and vegetation and its mission
+    entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
+    'INSTANCES'; terrain_spacing in metres, or None for no terrain. Returns the level
+    name, or None after report.fail()."""
     level_dir = os.path.dirname(level_pak_path)
     level = os.path.basename(level_dir)
     try:
@@ -50,6 +57,9 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         tables = terrain_dat.read_tables(data)
         records = terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header))
         placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
+        grid = None
+        if terrain_spacing:
+            grid = terrain.height_grid(terrain_dat.read_leaves(data, tables.end, header), header, terrain_spacing)
         others = []
         if entities:
             entity_placements, others = flatten(mission.parse_mission(files.mission))
@@ -62,6 +72,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
 
     root = _new_collection(level, bpy.context.scene.collection)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
+    if grid is not None:
+        _add_terrain(*grid, terrain_spacing, header.ocean_level, root)
     cache = {}
 
     def usd_path(placement):
@@ -111,6 +123,41 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
     return level
+
+
+def _add_terrain(heights, holes, spacing, ocean_level, root):
+    """A Terrain collection with the height grid as one mesh (quads touching a hole
+    dropped) and, if some terrain is below the ocean level, a flat Ocean plane over
+    the whole level. Nothing if the terrain is all holes."""
+    size = heights.shape[0]
+    corners = (holes[:-1, :-1] | holes[1:, :-1] | holes[1:, 1:] | holes[:-1, 1:])
+    i, j = np.nonzero(~corners)
+    if not len(i):
+        return
+    # Each quad (i, j)-(i+1, j)-(i+1, j+1)-(i, j+1): counter-clockwise seen from above
+    quads = np.stack([i * size + j, (i + 1) * size + j, (i + 1) * size + j + 1, i * size + j + 1], axis=1)
+    used, loops = np.unique(quads, return_inverse=True)
+    x, y = np.divmod(used, size)
+    co = np.stack([x * spacing, y * spacing, heights.ravel()[used]], axis=1).astype(np.float32)
+
+    mesh = bpy.data.meshes.new("Terrain")
+    mesh.vertices.add(len(used))
+    mesh.vertices.foreach_set("co", co.ravel())
+    mesh.loops.add(loops.size)
+    mesh.loops.foreach_set("vertex_index", loops.astype(np.int32).ravel())
+    mesh.polygons.add(len(quads))
+    mesh.polygons.foreach_set("loop_start", np.arange(0, loops.size, 4, dtype=np.int32))
+    mesh.update(calc_edges=True)
+    collection = _new_collection("Terrain", root)
+    collection.objects.link(bpy.data.objects.new("Terrain", mesh))
+
+    if (heights[~holes] < ocean_level).any():
+        extent = (size - 1) * spacing
+        water = bpy.data.meshes.new("Ocean")
+        water.from_pydata([(0, 0, 0), (extent, 0, 0), (extent, extent, 0), (0, extent, 0)], [], [(0, 1, 2, 3)])
+        ocean = bpy.data.objects.new("Ocean", water)
+        ocean.location.z = ocean_level
+        collection.objects.link(ocean)
 
 
 def _layer_collection(target, layer):

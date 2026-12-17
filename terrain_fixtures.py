@@ -72,9 +72,9 @@ def octree_node(records, children=0):
     return struct.pack("<2h6fi", 4, children, *BOX, len(block)) + block
 
 
-def terrain_dat_bytes(vegetation=(), brushes=(), materials=(), records=()):
-    """A whole version 24 terrain.dat: one 64 m sector (a single quadtree node) and one
-    octree node holding the records."""
-    data = header_bytes(chunk_size=0, sectors_per_side=1) + tables_bytes(vegetation, brushes, materials)
-    data += node_bytes() + octree_node(records)
+def terrain_dat_bytes(vegetation=(), brushes=(), materials=(), records=(), terrain=None, ocean=16.0):
+    """A whole version 24 terrain.dat: one 64 m sector (a single quadtree node, by
+    default without samples) and one octree node holding the records."""
+    data = header_bytes(chunk_size=0, sectors_per_side=1, ocean=ocean) + tables_bytes(vegetation, brushes, materials)
+    data += (terrain or node_bytes()) + octree_node(records)
     return data[:4] + struct.pack("<i", len(data)) + data[8:]

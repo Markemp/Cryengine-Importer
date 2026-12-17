@@ -13,7 +13,7 @@ from unittest import mock
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from io_cryengine_importer.instancing import load_prototype, place_objects
+from io_cryengine_importer.instancing import load_prototype, place_instances, place_objects
 from io_cryengine_importer.placements import Placement, trs_matrix
 
 TRIANGLE = """
@@ -93,9 +93,9 @@ class TestPrototypeCleanup(BlenderTestCase):
     def test_multi_mesh_keeps_model_local_positions_under_a_container(self):
         path = self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0))))
         prototype = load_prototype(path, self.collection, {})
-        self.assertEqual((prototype.type, prototype.name), ('EMPTY', "crane"))
+        self.assertEqual((prototype.type, prototype.name), ('EMPTY', "crane (prototype)"))
         self.assertEqual(tuple(prototype.matrix_world.translation), (0, 0, 0))
-        parts = {c.name: tuple(c.matrix_local.translation) for c in prototype.children}
+        parts = {c["cryengine_name"]: tuple(c.matrix_local.translation) for c in prototype.children}
         self.assertEqual(parts, {"arm": (5, 0, 0), "base": (0, 3, 0)})
         self.assertEqual({c.users_collection[0].name for c in prototype.children}, {"Prototypes"})
 
@@ -104,7 +104,7 @@ class TestPrototypeCleanup(BlenderTestCase):
         # The model is still multi-node in the game, so the kept mesh keeps its node transform.
         path = self.write("boulder.usda", usda(("boulder", (-128, 98, -3)), ("_occlusion_boulder", (0, 0, 0))))
         prototype = load_prototype(path, self.collection, {})
-        self.assertEqual([c.name for c in prototype.children], ["boulder"])
+        self.assertEqual([c.name for c in prototype.children], ["boulder (prototype)"])
         self.assertEqual(tuple(prototype.children[0].matrix_local.translation), (-128, 98, -3))
         self.assertNotIn("_occlusion_boulder", bpy.data.objects)
         self.assertEqual(len(bpy.data.meshes), 1)
@@ -133,6 +133,12 @@ class TestPlaceObjects(BlenderTestCase):
             for c in range(4):
                 self.assertAlmostEqual(obj.matrix_world[r][c], matrix[r * 4 + c], places=5)
 
+    def test_placed_objects_get_the_plain_names(self):
+        prototype = load_prototype(self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0)))),
+                                   self.collection, {})
+        [(_, container)], _ = place_objects([placement("crane", (0, 0, 0))], self.target, lambda _: prototype)
+        self.assertEqual((container.name, sorted(c.name for c in container.children)), ("crane", ["arm", "base"]))
+
     def test_copies_share_the_prototype_mesh(self):
         prototype = load_prototype(self.write("rock.usda", usda(("rock", (5, 0, 0)))), self.collection, {})
         places = [placement("rock_a", (1, 0, 0)), placement("rock_b", (0, 2, 0), QUARTER_TURN_Z),
@@ -154,7 +160,7 @@ class TestPlaceObjects(BlenderTestCase):
         self.assertEqual((container.type, container.name), ('EMPTY', "crane_1"))
         self.assertWorld(container, p.matrix)
         bpy.context.view_layer.update()  # Children's world matrices are evaluated lazily
-        arm = next(c for c in container.children if c.data == bpy.data.objects["arm"].data)
+        arm = next(c for c in container.children if c.name == "arm")
         self.assertAlmostEqual(arm.matrix_world.translation.x, 100, places=4)  # (5, 0, 0) turned onto +Y
         self.assertAlmostEqual(arm.matrix_world.translation.y, 5, places=4)
         self.assertEqual({c.users_collection[0].name for c in container.children}, {"Brushes"})
@@ -230,6 +236,67 @@ class TestOverridePrototypes(BlenderTestCase):
         self.assertEqual(len(bpy.data.meshes), 1)
         self.assertEqual(len(self.warnings), 1)
         self.assertIn("objects/rock_night.mtl", self.warnings[0])
+
+
+class TestPlaceInstances(BlenderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.target = bpy.data.collections.new("Brushes")
+        bpy.context.scene.collection.children.link(self.target)
+        bpy.context.view_layer.layer_collection.children["Prototypes"].exclude = True
+        self.rock = load_prototype(self.write("rock.usda", usda(("rock", (5, 0, 0)))), self.collection, {})
+        self.crane = load_prototype(self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0)))),
+                                    self.collection, {})
+        self.places = [
+            Placement("rock.cgf", trs_matrix((1, 2, 3), None, None), "brush", "rock_a"),
+            Placement("rock.cgf", trs_matrix((-4, 0, 0), QUARTER_TURN_Z, (1, 2, 3)), "brush", "rock_b"),
+            Placement("crane.cgf", trs_matrix((100, 0, 0), QUARTER_TURN_Z, None), "brush", "crane_1"),
+            Placement("ghost.cgf", trs_matrix((0, 0, 0), None, None), "brush", "ghost"),
+        ]
+        self.prototype_for = {"rock.cgf": self.rock, "crane.cgf": self.crane, "ghost.cgf": None}.get
+
+    def evaluated_instances(self):
+        """(mesh name, rounded world matrix) for every instanced mesh in the evaluated scene."""
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        return sorted((inst.object.data.name, tuple(round(v, 3) for row in inst.matrix_world for v in row))
+                      for inst in depsgraph.object_instances if inst.is_instance and inst.object.type == 'MESH')
+
+    def test_instances_match_objects_mode(self):
+        points, missing = place_instances(self.places, self.target, lambda p: self.prototype_for(p.mesh))
+        self.assertEqual(missing, [self.places[3]])
+        instanced = self.evaluated_instances()
+
+        # The same placements as real objects, in a scratch collection, give the expected matrices
+        scratch = bpy.data.collections.new("Scratch")
+        bpy.context.scene.collection.children.link(scratch)
+        for obj in points:
+            obj.hide_viewport = True
+        placed, _ = place_objects(self.places, scratch, lambda p: self.prototype_for(p.mesh))
+        bpy.context.view_layer.update()
+        expected = sorted((o.data.name, tuple(round(v, 3) for row in o.matrix_world for v in row))
+                          for _, root in placed for o in [root, *root.children] if o.type == 'MESH')
+        self.assertEqual(len(instanced), 4)  # Two rocks + the crane's two parts
+        self.assertEqual(instanced, expected)
+
+    def test_one_point_object_per_prototype_and_one_node_group(self):
+        points, _ = place_instances(self.places, self.target, lambda p: self.prototype_for(p.mesh))
+        self.assertEqual(sorted((o.name, len(o.data.vertices)) for o in points), [("crane_1 instances", 1), ("rock_a instances", 2)])
+        self.assertEqual({o.modifiers[0].node_group for o in points}, {bpy.data.node_groups["CryEngine Instances"]})
+        self.assertEqual(len(bpy.data.node_groups), 1)
+        self.assertEqual({c.name for o in points for c in o.users_collection}, {"Brushes"})
+
+    def test_point_objects_are_named_after_the_placement(self):
+        # Level brushes' meshes are all "Merged"; the placement name (brush/10.cgf -> "10") tells them apart
+        named = [placement("10", (0, 0, 0)), placement("10", (5, 0, 0))]
+        [points], _ = place_instances(named, self.target, lambda p: self.rock)
+        self.assertEqual(points.name, "10 instances")
+
+    def test_a_second_call_reuses_the_node_group(self):
+        place_instances(self.places[:1], self.target, lambda p: self.rock)
+        other = bpy.data.collections.new("Vegetation")
+        bpy.context.scene.collection.children.link(other)
+        place_instances(self.places[:1], other, lambda p: self.rock)
+        self.assertEqual(len(bpy.data.node_groups), 1)
 
 
 if __name__ == "__main__":

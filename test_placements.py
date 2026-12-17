@@ -19,7 +19,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.placements import Placement, flatten, placements_from_terrain, trs_matrix
+from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, flatten, placements_from_terrain,
+                                              trs_matrix, use_instances)
 from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord
 from io_cryengine_importer.prefabs import ParsedObject
 
@@ -72,8 +73,8 @@ class TestFlattenFlatList(MatrixAssertions):
         self.assertEqual(others, [])
         self.assertEqual(len(placements), 1)
         p = placements[0]
-        self.assertEqual((p.mesh, p.kind, p.name, p.material, p.layer, p.groups),
-                         ("objects/rock.cgf", "brush", "rock", "objects/rock_wet", None, ()))
+        self.assertEqual((p.mesh, p.kind, p.name, p.material, p.layer, p.groups, p.bounds),
+                         ("objects/rock.cgf", "brush", "rock", "objects/rock_wet", None, (), None))
         self.assertMatrixAlmostEqual(p.matrix, (1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3))
 
     def test_entities_with_a_model_are_entity_placements(self):
@@ -170,6 +171,7 @@ TABLES = TerrainTables(vegetation=["objects/vegetation/grass_a.cgf"],
                        brushes=["objects/rocks/rock_a.cgf", "%level%/Brush/12.cgf"],
                        materials=["materials/rock_wet"], end=0)
 BOX = (0.0,) * 6
+BOUNDS = (90.0, 190.0, 20.0, 110.0, 210.0, 40.0)
 BRUSH_MATRIX = (0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 200.0, 0.0, 0.0, 1.0, 30.0)
 
 
@@ -177,7 +179,11 @@ class TestPlacementsFromTerrain(MatrixAssertions):
     def test_brush_matrix_passes_through(self):
         [p] = placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, -1)], {1: "main"})
         self.assertEqual(p, Placement(mesh="objects/rocks/rock_a.cgf", matrix=BRUSH_MATRIX, kind="brush",
-                                      name="rock_a", layer="main", material=None))
+                                      name="rock_a", layer="main", material=None, bounds=BOX))
+
+    def test_record_bounds_are_kept_for_placeholders(self):
+        records = [BrushRecord(0, 1, BOUNDS, BRUSH_MATRIX, -1), VegetationRecord(0, 0, BOUNDS, (1.0, 2.0, 3.0), 1.0, 0)]
+        self.assertEqual([p.bounds for p in placements_from_terrain(TABLES, records, {})], [BOUNDS, BOUNDS])
 
     def test_brush_material_override(self):
         [p] = placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, 0)], {})
@@ -206,6 +212,23 @@ class TestPlacementsFromTerrain(MatrixAssertions):
             placements_from_terrain(TABLES, [BrushRecord(5, 1, BOX, BRUSH_MATRIX, -1)], {})
         with self.assertRaisesRegex(ValueError, "material 3"):
             placements_from_terrain(TABLES, [BrushRecord(0, 1, BOX, BRUSH_MATRIX, 3)], {})
+
+
+class TestUseInstances(unittest.TestCase):
+    def test_objects_and_instances_are_forced(self):
+        self.assertFalse(use_instances('OBJECTS', 1_000_000))
+        self.assertTrue(use_instances('INSTANCES', 1))
+
+    def test_auto_switches_above_the_threshold(self):
+        self.assertEqual(INSTANCES_THRESHOLD, 5000)
+        self.assertFalse(use_instances('AUTO', 874))      # mechlab
+        self.assertFalse(use_instances('AUTO', 5000))
+        self.assertTrue(use_instances('AUTO', 5001))
+        self.assertTrue(use_instances('AUTO', 17_919))    # forestcolony
+
+    def test_unknown_mode_raises(self):
+        with self.assertRaises(ValueError):
+            use_instances('FAST', 10)
 
 
 if __name__ == "__main__":

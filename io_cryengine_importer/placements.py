@@ -7,10 +7,41 @@ Blender objects or Geometry Nodes instances. Matrices are row-major 3x4 tuples
 
 import math
 import posixpath
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .terrain_dat import BrushRecord
+
+
+@dataclass
+class ParsedObject:
+    id: str
+    name: str
+    type: str                              # "Brush" / "Group" / "GeomEntity" / "Entity" / etc.
+    entity_class: Optional[str] = None     # for Entity objects
+    geometry_path: Optional[str] = None    # .cgf/.cga path from the XML
+    material: Optional[str] = None         # Material= override of the model's .mtl (no extension)
+    parent_id: Optional[str] = None        # GUID of parent (sibling reference)
+    pos: Optional[tuple] = None            # (x, y, z)
+    rotate: Optional[tuple] = None         # (w, x, y, z)
+    scale: Optional[tuple] = None          # (x, y, z)
+    properties: dict = field(default_factory=dict)   # nested <Properties> as dict tree
+    children: list = field(default_factory=list)     # populated for Groups
+
+
+def _parse_vec(s):
+    if not s:
+        return None
+    return tuple(float(x) for x in s.split(","))
+
+
+def _parse_properties(elem):
+    """Flatten a <Properties> subtree into nested dicts. Children with their
+    own attributes/elements become sub-dicts; leaf attributes become strings."""
+    result = dict(elem.attrib)
+    for child in elem:
+        result[child.tag] = _parse_properties(child)
+    return result
 
 
 @dataclass(frozen=True)

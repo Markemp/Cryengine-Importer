@@ -22,7 +22,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, flatten, placements_from_terrain,
                                               trs_matrix, use_instances)
 from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord
-from io_cryengine_importer.prefabs import ParsedObject
+from io_cryengine_importer.placements import ParsedObject
 
 IDENTITY = (1.0, 0.0, 0.0, 0.0,
             0.0, 1.0, 0.0, 0.0,

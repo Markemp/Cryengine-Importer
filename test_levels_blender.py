@@ -495,6 +495,36 @@ class TestLevelOperatorConverts(TestConvertModels):
         self.assertEqual(self.brushes(), ["old", "rock"])
 
 
+class TestInstallConverterOperator(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        addon.register()
+
+    @classmethod
+    def tearDownClass(cls):
+        addon.unregister()
+
+    def run_install(self, online=True, result=(2, 1, 2), error=None):
+        with mock.patch("io_cryengine_importer._online_access", return_value=online), \
+             mock.patch("io_cryengine_importer.converter.install_latest_converter",
+                        return_value=result, side_effect=error) as install:
+            outcome = bpy.ops.preferences.cryengine_install_converter()
+        return outcome, install
+
+    def test_installs_when_online(self):
+        outcome, install = self.run_install()
+        self.assertEqual(outcome, {'FINISHED'})
+        install.assert_called_once()
+
+    def test_respects_blender_online_access(self):
+        with self.assertRaises(RuntimeError):  # The operator's ERROR report, raised in background mode
+            self.run_install(online=False)
+
+    def test_failure_is_reported_not_raised_past_blender(self):
+        with self.assertRaisesRegex(RuntimeError, "signature"):
+            self.run_install(error=RuntimeError("bad signature; not installed"))
+
+
 if __name__ == "__main__":
     result = unittest.main(argv=[sys.argv[0]], exit=False).result
     sys.exit(0 if result.wasSuccessful() else 1)

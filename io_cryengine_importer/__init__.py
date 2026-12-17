@@ -34,6 +34,7 @@ from bpy_extras.io_utils import ImportHelper, orientation_helper
 
 import os
 from . import Cryengine_Importer
+from . import converter
 from . import animations
 from . import bones
 
@@ -313,6 +314,46 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         row = layout.row(align=True)
         row.prop(self, "auto_save_file")
 
+def _online_access():
+    return bpy.app.online_access
+
+
+_versions = {}  # (path, mtime) -> version: draw() runs on every redraw
+
+
+def _cached_version(path):
+    key = (path, os.path.getmtime(path))
+    if key not in _versions:
+        _versions[key] = converter.converter_version([path])
+    return _versions[key]
+
+
+class InstallConverter(bpy.types.Operator):
+    """Download the latest Cryengine Converter installer from GitHub, check its signature and install it for this user"""
+    bl_idname = "preferences.cryengine_install_converter"
+    bl_label = "Install Cryengine Converter"
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title="Install Cryengine Converter?",
+            message="Downloads the latest signed installer (about 30 MB) from github.com/Markemp/Cryengine-Converter "
+                    "and installs it for this Windows user.",
+            confirm_text="Download and Install")
+
+    def execute(self, context):
+        if not _online_access():
+            self.report({'ERROR'}, "Blender's online access is off (Preferences > System > Network): "
+                                   "turn it on, or install Cryengine Converter yourself")
+            return {'CANCELLED'}
+        try:
+            version = converter.install_latest_converter()
+        except (OSError, RuntimeError) as e:
+            self.report({'ERROR'}, f"Cryengine Converter was not installed: {e}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Installed Cryengine Converter {'.'.join(map(str, version))}")
+        return {'FINISHED'}
+
+
 class CryengineImporterPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
@@ -323,7 +364,17 @@ class CryengineImporterPreferences(bpy.types.AddonPreferences):
         subtype='FILE_PATH')
 
     def draw(self, context):
-        self.layout.prop(self, "converter_path")
+        layout = self.layout
+        layout.prop(self, "converter_path")
+        found = converter.find_converter(self.converter_path)
+        version = found and _cached_version(found)
+        if version and version >= converter.MINIMUM_VERSION:
+            layout.label(text=f"Using {'.'.join(map(str, version))}: {found}", icon='CHECKMARK')
+            return
+        minimum = ".".join(map(str, converter.MINIMUM_VERSION))
+        layout.label(text=f"Found {'.'.join(map(str, version))}, which is older than {minimum}" if version
+                     else "Cryengine Converter not found", icon='ERROR')
+        layout.operator(InstallConverter.bl_idname, icon='IMPORT')
 
 
 class LevelImporter(bpy.types.Operator, ImportHelper):
@@ -577,6 +628,7 @@ def menu_func_level_import(self, context):
     self.layout.operator(LevelImporter.bl_idname, text="Import Cryengine Level")
 
 classes = (
+     InstallConverter,
      CryengineImporterPreferences,
      AssetImporter,
      MechImporter,

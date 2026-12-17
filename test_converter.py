@@ -22,8 +22,13 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
+import io
+import json
+import subprocess
+
 from io_cryengine_importer.converter import (EXE_NAME, MINIMUM_VERSION, conversion_reason, converter_version,
-                                             find_converter, parse_version, run_converter, usda_version)
+                                             find_converter, install_latest_converter, installer_asset,
+                                             parse_version, run_converter, signed_by_signpath, usda_version)
 
 FAKE_CONVERTER = r'''
 import os, sys
@@ -202,6 +207,76 @@ class TestRunConverter(TempDirTestCase):
     def test_converter_that_cannot_start_raises(self):
         with self.assertRaises(OSError):
             run_converter([os.path.join(self.dir, "missing.exe")], self.sources, self.dir)
+
+
+def release(*names, host="https://github.com"):
+    return {"tag_name": "v2.1.2", "assets": [
+        {"name": n, "browser_download_url": f"{host}/Markemp/Cryengine-Converter/releases/download/v2.1.2/{n}"}
+        for n in names]}
+
+
+class TestInstallerAsset(unittest.TestCase):
+    def test_picks_the_setup_exe(self):
+        name, url, version = installer_asset(release("cgf-converter.exe", "cgf-converter-setup-2.1.2.exe", "x.pdb"))
+        self.assertEqual((name, version), ("cgf-converter-setup-2.1.2.exe", (2, 1, 2)))
+        self.assertTrue(url.endswith("/cgf-converter-setup-2.1.2.exe"))
+
+    def test_no_installer(self):
+        self.assertIsNone(installer_asset(release("cgf-converter.exe")))
+
+    def test_only_github_downloads(self):
+        self.assertIsNone(installer_asset(release("cgf-converter-setup-2.1.2.exe", host="https://example.com")))
+        self.assertIsNone(installer_asset(release("cgf-converter-setup-2.1.2.exe", host="http://github.com")))
+
+
+def fake_powershell(output, returncode=0, seen=None):
+    def run(args, **kwargs):
+        if seen is not None:
+            seen.append((args, kwargs))
+        return subprocess.CompletedProcess(args, returncode, stdout=output, stderr="")
+    return run
+
+
+class TestSignature(unittest.TestCase):
+    def test_valid_signpath_signature(self):
+        seen = []
+        ok = signed_by_signpath("C:/x/setup.exe", run=fake_powershell("Valid\nCN=SignPath Foundation, O=SignPath Foundation, C=US\n", seen=seen))
+        self.assertTrue(ok)
+        args, kwargs = seen[0]
+        self.assertNotIn("setup.exe", " ".join(args))  # The path goes in through the environment, not the command
+        self.assertEqual(kwargs["env"]["CRYENGINE_INSTALLER"], "C:/x/setup.exe")
+
+    def test_unsigned_or_someone_else(self):
+        self.assertFalse(signed_by_signpath("x", run=fake_powershell("NotSigned\n\n")))
+        self.assertFalse(signed_by_signpath("x", run=fake_powershell("Valid\nCN=Someone Else, O=Someone Else\n")))
+        self.assertFalse(signed_by_signpath("x", run=fake_powershell("", returncode=1)))
+
+
+class TestInstallLatest(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ran = []
+
+    def urlopen(self, request, timeout=None):
+        url = request.full_url if hasattr(request, "full_url") else request
+        if url.startswith("https://api.github.com/"):
+            return io.BytesIO(json.dumps(release("cgf-converter-setup-2.1.2.exe")).encode())
+        return io.BytesIO(b"MZ installer bytes")
+
+    def install(self, signed=True):
+        return install_latest_converter(urlopen=self.urlopen, verify=lambda path: signed,
+                                        run_installer=lambda args: self.ran.append(args) or 0)
+
+    def test_downloads_checks_and_runs_the_installer_silently(self):
+        self.assertEqual(self.install(), (2, 1, 2))
+        [args] = self.ran
+        self.assertTrue(args[0].endswith("cgf-converter-setup-2.1.2.exe"))
+        self.assertEqual(args[1:], ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER"])
+
+    def test_bad_signature_never_runs(self):
+        with self.assertRaisesRegex(RuntimeError, "signature"):
+            self.install(signed=False)
+        self.assertEqual(self.ran, [])
 
 
 if __name__ == "__main__":

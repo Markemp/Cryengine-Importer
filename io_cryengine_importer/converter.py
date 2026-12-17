@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 
 EXE_NAME = "cgf-converter.exe" if os.name == "nt" else "cgf-converter"
 MINIMUM_VERSION = (2, 1, 2)  # The first converter that stamps its version into .usda files
@@ -84,3 +86,33 @@ def conversion_reason(source_path, usda_path):
     if os.path.getmtime(usda_path) < os.path.getmtime(source_path):
         return "source changed"
     return None
+
+
+def run_converter(command, sources, gamedir, progress=None):
+    """Convert sources (.cgf/.cga paths) to .usda next to them in one converter run.
+    progress(n) is called as each file is reported converted. Returns (converted,
+    failed): a source counts as converted if its .usda was written during the run,
+    since the converter exits non-zero when any one file fails. Raises OSError if
+    the converter can't be started."""
+    if not sources:
+        return [], []
+    started = time.time() - 2  # Allow for coarse file-system timestamps
+    with tempfile.TemporaryDirectory(prefix="cryengine_convert_") as folder:
+        listfile = os.path.join(folder, "models.txt")
+        with open(listfile, "w", encoding="utf-8") as f:
+            f.write("\n".join(sources) + "\n")
+        process = subprocess.Popen([*command, "@" + listfile, "-usd", "-gamedir", gamedir],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        done = 0
+        for line in process.stdout:
+            if line.startswith("Converted:"):
+                done += 1
+                if progress:
+                    progress(done)
+        process.wait()
+    converted, failed = [], []
+    for source in sources:
+        usda = os.path.splitext(source)[0] + ".usda"
+        fresh = os.path.isfile(usda) and os.path.getmtime(usda) >= started
+        (converted if fresh else failed).append(source)
+    return converted, failed

@@ -313,7 +313,7 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         row.prop(self, "auto_save_file")
 
 class LevelImporter(bpy.types.Operator, ImportHelper):
-    """Import a CryEngine level's brushes and vegetation from its level.pak"""
+    """Import a CryEngine level's brushes, vegetation and entities from its level.pak"""
     bl_idname = "import_scene.cryengine_level"
     bl_label = "Import Cryengine Level"
     bl_options = {'PRESET', 'UNDO'}
@@ -334,6 +334,10 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         name="Vegetation",
         description="Import vegetation (hidden in the view layer by default)",
         default=True)
+    entities: BoolProperty(
+        name="Entities",
+        description="Import the mission's entities: models and lights, by layer (only main shown by default)",
+        default=True)
     auto_save_file: BoolProperty(
         name="Save File",
         description="Save the .blend next to level.pak",
@@ -345,7 +349,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_level(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
-            mode=self.mode, vegetation=self.vegetation, path=self.properties.filepath)
+            mode=self.mode, vegetation=self.vegetation, entities=self.entities, path=self.properties.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -356,6 +360,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         box.row().prop(self, "texture_type", expand=True)
         layout.prop(self, "mode")
         layout.prop(self, "vegetation")
+        layout.prop(self, "entities")
         layout.prop(self, "auto_save_file")
 
 class AnimationImportModal(bpy.types.Operator):

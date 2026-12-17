@@ -747,9 +747,10 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     return report
 
 def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                 mode='AUTO', vegetation=True, path):
+                 mode='AUTO', vegetation=True, entities=True, path):
     """Import a CryEngine level from its level.pak: terrain.dat brushes and
-    vegetation, as objects or Geometry Nodes instances (mode)."""
+    vegetation and the mission's entities, as objects or Geometry Nodes
+    instances (mode)."""
     report = ImportReport()
     basedir = level_pak.level_game_dir(path)
     if basedir is None:
@@ -760,7 +761,7 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     constants.basedir = basedir
     constants.texture_extension = ".tif" if use_tif else ".dds"
 
-    level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation)
+    level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation, entities=entities)
 
     if auto_save_file and level is not None and not bpy.path.abspath("//"):
         blend_path = os.path.join(os.path.dirname(path), level + ".blend")

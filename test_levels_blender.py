@@ -25,6 +25,22 @@ ROCK_B = trs_matrix((-50, 0, 0), (0.7071068, 0, 0, 0.7071068), (2, 2, 2))
 LEVEL_BRUSH = trs_matrix((10, 10, 0), None, None)
 MISSING_BOUNDS = (0.0, 0.0, 0.0, 4.0, 6.0, 2.0)
 PROXY_MTL = "Materials/designtools/collision_proxy_entitiesonly.mtl"
+MISSION = b"""<Mission><Objects>
+  <Entity Name="crate" EntityClass="GeomEntity" EntityId="1" Layer="Main" Pos="5,0,0" Geometry="objects/rock.cgf"/>
+  <Entity Name="tree" EntityClass="MWBreakable" EntityId="2" Layer="incursion" Pos="0,5,0">
+    <Properties objModel="objects/grass.cgf"/></Entity>
+  <Entity Name="tower" EntityClass="MWDestructable" EntityId="3" Layer="Main" Pos="0,0,7">
+    <Properties objModel="objects/rock.cgf" objModelDestroyed="objects/grass.cgf"/></Entity>
+  <Entity Name="wall" EntityClass="MWCollisionWall" EntityId="4" Layer="Main" Material="Objects/editor/nodraw">
+    <Properties object_Model="objects/rock.cgf"/></Entity>
+  <Entity Name="marker" EntityClass="GeomEntity" EntityId="5" Layer="Main" HiddenInGame="1" Geometry="objects/grass.cgf"/>
+  <Entity Name="lamp" EntityClass="Light" EntityId="6" Layer="Main" Pos="0,0,2" ParentId="1">
+    <Properties Radius="8"><Color clrDiffuse="1,0.5,0" fDiffuseMultiplier="2"/><Options bAmbientLight="0"/></Properties></Entity>
+  <Entity Name="fill" EntityClass="Light" EntityId="7" Layer="Main" Pos="0,0,9">
+    <Properties Radius="150"><Options bAmbientLight="1"/></Properties></Entity>
+  <Entity Name="spawn_a" EntityClass="MWOSpawnPoint" EntityId="8" Layer="assault" Pos="1,1,1"/>
+  <Entity Name="spawn_b" EntityClass="MWOSpawnPoint" EntityId="9" Layer="assault" Pos="2,2,2"/>
+</Objects></Mission>"""
 LEVELDATA = b'<LevelData><Layers><Layer Name="assault" Id="0"/><Layer Name="main" Id="1"/></Layers></LevelData>'
 
 
@@ -75,7 +91,7 @@ class LevelTestCase(BlenderTestCase):
         os.makedirs(os.path.join(self.level_dir, "brush"))
         self.write("Levels/testlevel/brush/1.usda", usda(("brush_1", (0, 0, 0))))
         self.write("Levels/testlevel/brush/2.usda", proxy_usda("Merged"))
-        self.pak = self.level_pak(terrain_dat_bytes(
+        self.terrain = terrain_dat_bytes(
             vegetation=["objects/grass.cgf"],
             brushes=["objects/rock.cgf", "%level%/Brush/1.cgf", "objects/missing.cgf", "%level%/Brush/2.cgf"],
             records=[brush_bytes(0, matrix=ROCK_A, layer=1), brush_bytes(0, matrix=ROCK_B, layer=1),
@@ -83,7 +99,8 @@ class LevelTestCase(BlenderTestCase):
                      brush_bytes(2, matrix=LEVEL_BRUSH, bounds=MISSING_BOUNDS, layer=1),
                      brush_bytes(3, matrix=ROCK_A, layer=1), brush_bytes(3, matrix=ROCK_B, layer=1),
                      vegetation_bytes(0, position=(1, 2, 3)), vegetation_bytes(0, position=(4, 5, 6)),
-                     vegetation_bytes(0, position=(7, 8, 9))]))
+                     vegetation_bytes(0, position=(7, 8, 9))])
+        self.pak = self.level_pak(self.terrain)
         self.report = ImportReport()
 
     def level_pak(self, terrain):
@@ -91,6 +108,7 @@ class LevelTestCase(BlenderTestCase):
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("terrain/terrain.dat", terrain)
             z.writestr("leveldata.xml", LEVELDATA)
+            z.writestr("mission_mission0.xml", MISSION)
         path = os.path.join(self.level_dir, "level.pak")
         with open(path, "wb") as f:
             f.write(buffer.getvalue())
@@ -129,11 +147,64 @@ class TestImportLevelObjects(LevelTestCase):
 
     def test_collision_proxies_go_to_an_excluded_collection(self):
         self.run_import(mode='OBJECTS')
-        proxies = bpy.data.collections["Collision Proxies"]
-        self.assertEqual(sorted(o.name for o in proxies.objects), ["2", "2.001"])
-        self.assertWorld(proxies.objects["2"], ROCK_A)
-        self.assertTrue(self.layer("Collision Proxies").exclude)
+        hidden = bpy.data.collections["Hidden In Game"]
+        self.assertEqual(sorted(o.name for o in hidden.objects if o.name.startswith("2")), ["2", "2.001"])
+        self.assertWorld(hidden.objects["2"], ROCK_A)
+        self.assertTrue(self.layer("Hidden In Game").exclude)
         self.assertNotIn("2", bpy.data.collections["Brushes"].objects)
+
+    def test_editor_only_entities_are_hidden_in_game(self):
+        # HiddenInGame="1", and models drawn with the editor's nodraw material
+        self.run_import(mode='OBJECTS')
+        names = {o.name for o in bpy.data.collections["Hidden In Game"].objects}
+        self.assertTrue({"wall", "marker"} <= names)
+
+
+class TestImportLevelEntities(LevelTestCase):
+    def entities(self, layer):
+        return {o.name: o for o in bpy.data.collections[layer].objects}
+
+    def test_entities_by_layer_with_only_main_shown(self):
+        self.run_import(mode='OBJECTS')
+        entities = self.layer("Entities")
+        self.assertEqual(sorted(c.name for c in entities.children), ["Main", "incursion"])
+        self.assertFalse(entities.children["Main"].exclude)  # Case-insensitive: CapitolCity says "Main"
+        self.assertTrue(entities.children["incursion"].exclude)
+        self.assertEqual(sorted(self.entities("Main")), ["crate", "lamp", "tower"])
+        self.assertEqual(sorted(self.entities("incursion")), ["tree"])
+        self.assertWorld(self.entities("Main")["crate"], trs_matrix((5, 0, 0), None, None))
+
+    def test_destroyed_models_are_placed_hidden(self):
+        self.run_import(mode='OBJECTS')
+        [destroyed] = bpy.data.collections["Destroyed"].objects
+        self.assertEqual(destroyed.name, "tower destroyed")
+        self.assertWorld(destroyed, trs_matrix((0, 0, 7), None, None))
+        self.assertTrue(self.layer("Destroyed").exclude)
+
+    def test_light_follows_its_parent_and_layer(self):
+        self.run_import(mode='OBJECTS')
+        lamp = self.entities("Main")["lamp"]
+        self.assertEqual(lamp.type, 'LIGHT')
+        self.assertWorld(lamp, trs_matrix((5, 0, 2), None, None))  # ParentId="1": 2 m above the crate
+        self.assertEqual(tuple(round(c, 3) for c in lamp.data.color), (1, 0.5, 0))
+
+    def test_ambient_lights_and_entities_without_a_model_are_reported(self):
+        self.run_import(mode='OBJECTS')
+        self.assertNotIn("fill", bpy.data.objects)
+        reasons = dict(self.report.skipped)
+        self.assertIn("1 ambient light", reasons["Light"])
+        self.assertIn("2 entities", reasons["MWOSpawnPoint"])
+
+    def test_entities_can_be_left_out(self):
+        self.run_import(mode='OBJECTS', entities=False)
+        self.assertNotIn("Entities", bpy.data.collections)
+        self.assertNotIn("Destroyed", bpy.data.collections)
+
+    def test_level_without_a_mission(self):
+        with zipfile.ZipFile(self.pak, "w") as z:
+            z.writestr("terrain/terrain.dat", self.terrain)
+        self.assertEqual(self.run_import(mode='OBJECTS'), "testlevel")
+        self.assertNotIn("Entities", bpy.data.collections)
 
     def test_vegetation_can_be_left_out(self):
         self.run_import(mode='OBJECTS', vegetation=False)
@@ -145,9 +216,8 @@ class TestImportLevelObjects(LevelTestCase):
         self.assertEqual(tuple(round(v, 4) for v in box.matrix_world.translation), (2, 3, 1))
         self.assertEqual(tuple(round(v, 4) for v in box.dimensions), (4, 6, 2))
         self.assertEqual(box.display_type, 'WIRE')
-        [(name, reason)] = self.report.skipped
-        self.assertEqual(name, "missing")
-        self.assertIn("1 placement", reason)
+        reasons = dict(self.report.skipped)
+        self.assertIn("1 placement", reasons["missing"])
 
 
 class TestImportLevelInstances(LevelTestCase):
@@ -155,10 +225,11 @@ class TestImportLevelInstances(LevelTestCase):
         self.run_import(mode='INSTANCES')
         points = {o.name: len(o.data.vertices) for o in bpy.data.collections["Brushes"].objects}
         self.assertEqual(points, {"rock instances": 2, "1 instances": 1})
-        proxies = {o.name: len(o.data.vertices) for o in bpy.data.collections["Collision Proxies"].objects}
-        self.assertEqual(proxies, {"2 instances": 2})
+        hidden = {o.name: len(o.data.vertices) for o in bpy.data.collections["Hidden In Game"].objects}
+        self.assertEqual(hidden["2 instances"], 2)
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        self.assertEqual(sum(1 for i in depsgraph.object_instances if i.is_instance), 3)  # Vegetation and proxies are excluded
+        # 3 brushes + crate and tower on Main; vegetation, hidden, destroyed and incursion are excluded
+        self.assertEqual(sum(1 for i in depsgraph.object_instances if i.is_instance), 5)
 
     def test_auto_uses_objects_for_a_small_level(self):
         self.run_import()
@@ -190,11 +261,12 @@ class TestLevelOperator(LevelTestCase):
 
     def test_file_import_entry(self):
         result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', vegetation=False,
-                                                      auto_save_file=False)
+                                                      entities=False, auto_save_file=False)
         self.assertEqual(result, {'FINISHED'})
         self.assertEqual(os.path.normpath(constants.basedir), os.path.normpath(self.game))
         self.assertEqual(len(bpy.data.collections["Brushes"].objects), 3)
         self.assertNotIn("Vegetation", bpy.data.collections)
+        self.assertNotIn("Entities", bpy.data.collections)
 
 
 if __name__ == "__main__":

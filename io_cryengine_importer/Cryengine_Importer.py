@@ -29,6 +29,7 @@ import bpy.utils
 import mathutils
 
 from . import animations, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
+from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
@@ -746,6 +747,24 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         save_file(path)
     return report
 
+def converter_command(context, report):
+    """[exe] for a Cryengine Converter new enough to convert on import, or None
+    (with a warning if one was found but is too old). The add-on preference wins;
+    otherwise it is looked for in the usual places."""
+    addon = context.preferences.addons.get(__package__)
+    path = cry_converter.find_converter(addon.preferences.converter_path if addon else "")
+    if path is None:
+        return None
+    version = cry_converter.converter_version([path])
+    minimum = ".".join(map(str, cry_converter.MINIMUM_VERSION))
+    if version is None or version < cry_converter.MINIMUM_VERSION:
+        found = ".".join(map(str, version)) if version else "of unknown version"
+        report.add_warning(f"Cryengine Converter {found} at {path} is older than {minimum}; "
+                           f"update it to convert models on import")
+        return None
+    return [path]
+
+
 LEVEL_CLIP_END = 20000.0  # Metres: an 8 km level's diagonal with room to orbit
 
 
@@ -761,7 +780,7 @@ def fit_view_clip_end(context, clip_end):
 
 def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
                  mode='AUTO', vegetation=True, entities=True, terrain_spacing=8,
-                 region_centre=(0, 0), region_radius=0, path):
+                 region_centre=(0, 0), region_radius=0, convert_models=True, path):
     """Import a CryEngine level from its level.pak: terrain.dat brushes and
     vegetation and the mission's entities, as objects or Geometry Nodes
     instances (mode)."""
@@ -777,7 +796,8 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
     level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation, entities=entities,
                                 terrain_spacing=terrain_spacing, region_centre=region_centre,
-                                region_radius=region_radius)
+                                region_radius=region_radius,
+                                converter=converter_command(context, report) if convert_models else None)
     if level is not None:
         fit_view_clip_end(context, LEVEL_CLIP_END)
 

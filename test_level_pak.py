@@ -22,7 +22,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.level_pak import LevelFiles, level_game_dir, layer_names, open_level
+from io_cryengine_importer.level_pak import LevelFiles, extract_entries, level_game_dir, layer_names, open_level
 
 TERRAIN = b"\x18terrain bytes"
 MISSION = b"<Mission/>"
@@ -88,6 +88,33 @@ class TestOpenLevel(LevelFolder):
     def test_not_a_zip_raises(self):
         with self.assertRaises(ValueError):
             open_level(self.pak("level.pak", b"not a zip"))
+
+
+class TestExtractEntries(LevelFolder):
+    def setUp(self):
+        super().setUp()
+        self.level = self.pak("level.pak", zip_bytes({"brush/1.cgf": b"one", "Brush/2.CGF": b"two", "terrain/terrain.dat": TERRAIN}))
+        self.out = os.path.join(self.folder.name, "out")
+
+    def test_writes_the_named_entries_in_any_case(self):
+        written = extract_entries(self.level, ["Brush/1.cgf", "brush/2.cgf"], self.out)
+        self.assertEqual(written, [os.path.join(self.out, "Brush", "1.cgf"), os.path.join(self.out, "brush", "2.cgf")])
+        with open(written[1], "rb") as f:
+            self.assertEqual(f.read(), b"two")
+
+    def test_names_the_pak_lacks_are_skipped(self):
+        self.assertEqual(extract_entries(self.level, ["brush/9.cgf"], self.out), [])
+
+    def test_kcd2_backslash_entries(self):
+        pak = self.pak("odd.pak", backslash_local_names(zip_bytes({"brush/1.cgf": b"one"})))
+        [path] = extract_entries(pak, ["brush/1.cgf"], self.out)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), b"one")
+
+    def test_names_outside_the_folder_are_refused(self):
+        for name in ("../escape.cgf", "brush/../../escape.cgf", os.path.abspath("x.cgf")):
+            with self.assertRaises(ValueError):
+                extract_entries(self.level, [name], self.out)
 
 
 class TestLayerNames(unittest.TestCase):

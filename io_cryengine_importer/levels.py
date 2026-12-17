@@ -24,7 +24,7 @@ import os
 import bpy
 import numpy as np
 
-from . import instancing, level_pak, mission, terrain, terrain_dat
+from . import converter as cry_converter, instancing, level_pak, mission, terrain, terrain_dat
 from .collections import _find_layer_collection
 from .placements import flatten, in_region, placements_from_terrain, region_square, use_instances
 from .prefabs import _make_light, override_mtl_path
@@ -41,13 +41,15 @@ DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for
 
 
 def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, entities=True,
-                 terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0):
+                 terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None):
     """Import a level's terrain, terrain.dat brushes and vegetation and its mission
     entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
     'INSTANCES'; terrain_spacing in metres, or None for no terrain. A region_radius
     above 0 imports only what lies in the square around region_centre (x, y), snapped
-    out to whole sectors, and adds full-resolution terrain there. Returns the level
-    name, or None after report.fail()."""
+    out to whole sectors, and adds full-resolution terrain there. converter (a
+    command list) first converts the models whose .usda is missing or outdated,
+    unpacking the level's own brush/N.cgf from the pak. Returns the level name, or
+    None after report.fail()."""
     level_dir = os.path.dirname(level_pak_path)
     level = os.path.basename(level_dir)
     try:
@@ -74,19 +76,23 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     if not vegetation:
         placements = [p for p in placements if p.kind != "vegetation"]
 
+    def model_path(placement):
+        """The model's source path on disk (.cgf/.cga): the level's own under its folder."""
+        mesh = placement.mesh.replace("\\", "/")
+        if mesh.lower().startswith(LEVEL_PREFIX):
+            return os.path.normpath(os.path.join(level_dir, mesh[len(LEVEL_PREFIX):]))
+        return os.path.normpath(os.path.join(basedir, mesh))
+
+    def usd_path(placement):
+        return os.path.splitext(model_path(placement))[0] + ".usda"
+
+    _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report)
+
     root = _new_collection(level, bpy.context.scene.collection)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
         _add_terrain(*grids, header.ocean_level, root)
     cache = {}
-
-    def usd_path(placement):
-        mesh = placement.mesh.replace("\\", "/")
-        if mesh.lower().startswith(LEVEL_PREFIX):
-            folder, mesh = level_dir, mesh[len(LEVEL_PREFIX):]
-        else:
-            folder = basedir
-        return os.path.normpath(os.path.join(folder, os.path.splitext(mesh)[0] + ".usda"))
 
     def prototype_for(placement):
         return instancing.load_prototype(usd_path(placement), prototypes, cache,
@@ -127,6 +133,49 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
     return level
+
+
+def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report):
+    """Convert the placed models whose .usda is missing or outdated, in one converter
+    run, first unpacking the level's own models from the pak. Without a converter,
+    one warning says how many need it. Failures are one warning; they import with
+    their old .usda, or as boxes if they have none."""
+    sources = {}
+    for placement in placements:
+        sources.setdefault(model_path(placement), placement.mesh.replace("\\", "/"))
+    if converter:
+        level_only = [os.path.relpath(path, level_dir) for path, mesh in sources.items()
+                      if mesh.lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path)]
+        level_pak.extract_entries(level_pak_path, level_only, level_dir)
+    def needs_converting(path):
+        usda = os.path.splitext(path)[0] + ".usda"
+        if sources[path].lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path):
+            return not os.path.isfile(usda)  # Still in the pak (only unpacked with a converter)
+        return cry_converter.conversion_reason(path, usda) is not None
+
+    todo = [path for path in sources if needs_converting(path)]
+    if not todo:
+        return
+    if not converter:
+        report.add_warning(f"{len(todo)} models need converting (no .usda, or one from an older converter); "
+                           f"set up Cryengine Converter {'.'.join(map(str, cry_converter.MINIMUM_VERSION))} "
+                           f"or newer in the add-on preferences to convert them on import")
+        return
+    window_manager = bpy.context.window_manager
+    window_manager.progress_begin(0, len(todo))
+    try:
+        converted, failed = cry_converter.run_converter(converter, todo, basedir, progress=window_manager.progress_update)
+    except OSError as e:
+        report.add_warning(f"Cryengine Converter could not be started: {e}")
+        return
+    finally:
+        window_manager.progress_end()
+    print(f"Converted {len(converted)} of {len(todo)} models")
+    if failed:
+        listed = ", ".join(os.path.relpath(path, basedir) for path in failed[:10])
+        more = f" and {len(failed) - 10} more" if len(failed) > 10 else ""
+        report.add_warning(f"Cryengine Converter could not convert {len(failed)} model"
+                           f"{'s' if len(failed) != 1 else ''}: {listed}{more}")
 
 
 def _terrain_grids(data, tables, header, spacing, square):

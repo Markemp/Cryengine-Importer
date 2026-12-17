@@ -97,6 +97,14 @@ All little-endian. Verified unless marked inferred. Reference implementation: `l
 | 24 | float | HeightmapZRatio (not needed for decoding) |
 | 28 | float | ocean water level |
 
+**Other games' headers** (checked against each level's `levelinfo.xml`): Pandemic Express writes version 28 and KCD2 version 29. Both keep the same 32-byte layout, except that version 29 stores the unit size as a float (`1.0`, not `1`). Bodies after the header are only verified for version 24.
+
+KCD2 differences that matter for opening a level:
+
+- `terrain.dat` is in a separate `terrain.pak` next to `level.pak` (which still holds `mission_mission0.xml`, `leveldata.xml`, `levelinfo.xml`). It is large: 460 MB for kutnohorsko, against 12 MB for an MWO level.
+- Python's `zipfile` refuses that entry, because its local header spells the path with a backslash (`terrain\\terrain.dat`) while the central directory uses a slash. Reading the raw entry at its header offset works.
+- KCD2 levels are 2048 or 4096 units at 1 m with 64 m sectors. Copies of klaster, kutnohorsko and trosecko (`level.pak` + `terrain.pak`) are in `D:\depot\KCD2\Levels`.
+
 **Tables, straight after the header**
 
 1. `int32 nVeg`, then `nVeg` x 336 bytes: `char name[256]` (the .cgf path) + 80 bytes of group parameters (not decoded, not needed).

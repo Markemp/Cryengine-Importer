@@ -11,6 +11,9 @@ import struct
 from dataclasses import dataclass
 
 HEADER_VERSIONS = (24, 28, 29)
+BODY_VERSIONS = (24,)  # Versions whose tables and trees are verified
+NAME_SIZE = 256
+VEGETATION_ENTRY_SIZE = 336  # Name + 80 bytes of group parameters (not decoded)
 _HEADER = struct.Struct("<4b5i2f")
 _HEADER_FLOAT_UNIT = struct.Struct("<4b2if2i2f")  # Version 29 stores the unit size as a float
 
@@ -40,3 +43,39 @@ def read_header(data):
      sector_size, sectors_per_side, _z_ratio, ocean_level) = layout.unpack_from(data)
     return TerrainHeader(version, flags, flags2, chunk_size, heightmap_size, float(unit_size),
                          sector_size, sectors_per_side, ocean_level)
+
+
+@dataclass(frozen=True)
+class TerrainTables:
+    vegetation: list  # .cgf paths, indexed by vegetation records
+    brushes: list     # .cgf paths, indexed by brush records ("%level%/Brush/N.cgf" = inside level.pak)
+    materials: list   # Material paths, indexed by brush records' material override
+    end: int          # Offset of the terrain quadtree that follows
+
+
+def read_tables(data):
+    """The vegetation, brush and material name tables after the header."""
+    version = read_header(data).version
+    if version not in BODY_VERSIONS:
+        raise ValueError(f"terrain.dat version {version} tables are not verified (only {BODY_VERSIONS})")
+    offset = _HEADER.size
+    tables = []
+    for entry_size in (VEGETATION_ENTRY_SIZE, NAME_SIZE, NAME_SIZE):
+        (count,) = _unpack("<i", data, offset)
+        offset += 4
+        if count < 0 or offset + count * entry_size > len(data):
+            raise ValueError(f"terrain.dat table of {count} entries at {offset} runs past the end of the data")
+        tables.append([_name(data, offset + i * entry_size) for i in range(count)])
+        offset += count * entry_size
+    return TerrainTables(*tables, end=offset)
+
+
+def _name(data, offset):
+    return data[offset:offset + NAME_SIZE].split(b"\0", 1)[0].decode("latin1")
+
+
+def _unpack(fmt, data, offset):
+    try:
+        return struct.unpack_from(fmt, data, offset)
+    except struct.error as e:
+        raise ValueError(f"terrain.dat ends inside a field at {offset}") from e

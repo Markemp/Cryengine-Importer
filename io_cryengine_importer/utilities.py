@@ -3,6 +3,7 @@ import math
 import os
 import re
 import xml.etree.ElementTree as ET
+import zlib
 import bpy
 import mathutils
 from . import constants
@@ -174,17 +175,41 @@ def ui_element_gfx(element_roots, name):
     return None
 
 
-def first_gfx_bitmap(gfx, files):
-    """The movie's first exported bitmap, <movie>_I<hex id>.dds with the lowest id."""
+def gfx_bitmaps(gfx, files):
+    """The movie's exported bitmaps, <movie>_I<hex id>.dds, in id order."""
     stem = re.escape(os.path.splitext(gfx)[0])
     ids = {f: re.fullmatch(stem + r"_I([0-9A-F]+)\.dds", f, re.IGNORECASE) for f in files}
-    found = [(int(m.group(1), 16), f) for f, m in ids.items() if m]
-    return min(found)[1] if found else None
+    return [f for _, f in sorted((int(m.group(1), 16), f) for f, m in ids.items() if m)]
 
 
-def ui_texture_file(texture):
-    """A still for a UI element texture: the first bitmap of its .gfx under the
-    game's Libs/UI, or None if it can't be found."""
+def gfx_frame_rate(data):
+    """Frames per second from a .gfx/.swf header (CFX/CWS are zlib-compressed
+    after the 8-byte header), or None if it isn't one."""
+    try:
+        if data[:3] not in (b"CFX", b"CWS", b"GFX", b"FWS"):
+            return None
+        body = zlib.decompressobj().decompress(data[8:], 64) if data[:1] == b"C" else data[8:]
+        rect_bytes = (5 + 4 * (body[0] >> 3) + 7) // 8
+        return body[rect_bytes + 1] + body[rect_bytes] / 256
+    except (zlib.error, IndexError):
+        return None
+
+
+def flipbook_grid(count):
+    """(columns, rows) of a near-square atlas holding count frames."""
+    columns = math.ceil(math.sqrt(count))
+    return columns, math.ceil(count / columns)
+
+
+def is_flipbook(sizes):
+    """Same-size bitmaps are an animation's frames; mixed sizes are pieces the
+    movie assembles at runtime (KillCount's digits), so they stay a still."""
+    return len(sizes) > 1 and len(set(sizes)) == 1
+
+
+def ui_texture_frames(texture):
+    """(bitmap paths in order, .gfx path) of the UI element a .ui texture names,
+    found under the game's Libs/UI, or ([], None)."""
     ui_dir = os.path.join(constants.basedir, "Libs", "UI")
     roots = []
     for xml_file in glob.glob(os.path.join(ui_dir, "UIElements", "*.xml")):
@@ -194,10 +219,17 @@ def ui_texture_file(texture):
             pass
     gfx = ui_element_gfx(roots, ui_element_name(texture))
     if gfx is None:
-        return None
-    gfx_dir = os.path.join(ui_dir, os.path.dirname(gfx.replace("\\", "/")))
-    bitmap = first_gfx_bitmap(os.path.basename(gfx.replace("\\", "/")), os.listdir(gfx_dir)) if os.path.isdir(gfx_dir) else None
-    return os.path.normpath(os.path.join(gfx_dir, bitmap)) if bitmap else None
+        return [], None
+    gfx_path = os.path.normpath(os.path.join(ui_dir, gfx.replace("\\", "/")))
+    gfx_dir = os.path.dirname(gfx_path)
+    files = os.listdir(gfx_dir) if os.path.isdir(gfx_dir) else []
+    return [os.path.join(gfx_dir, f) for f in gfx_bitmaps(os.path.basename(gfx_path), files)], gfx_path
+
+
+def ui_texture_file(texture):
+    """A still for a UI element texture: the first bitmap of its .gfx, or None."""
+    frames, _ = ui_texture_frames(texture)
+    return frames[0] if frames else None
 
 #=======================================================================
 # Error handling

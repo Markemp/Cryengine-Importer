@@ -80,6 +80,39 @@ class TestLoadPrototype(BlenderTestCase):
         self.assertIn(missing, cache)
 
 
+class TestPrototypeCleanup(BlenderTestCase):
+    def test_single_mesh_ignores_its_node_transform(self):
+        # A single-node .cgf's node transform is where it sat in the artist's scene; CryEngine ignores it
+        path = self.write("rock.usda", usda(("rock", (5, 0, 0))))
+        prototype = load_prototype(path, self.collection, {})
+        self.assertEqual(prototype.type, 'MESH')
+        self.assertEqual(tuple(prototype.matrix_world.translation), (0, 0, 0))
+
+    def test_multi_mesh_keeps_model_local_positions_under_a_container(self):
+        path = self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0))))
+        prototype = load_prototype(path, self.collection, {})
+        self.assertEqual((prototype.type, prototype.name), ('EMPTY', "crane"))
+        self.assertEqual(tuple(prototype.matrix_world.translation), (0, 0, 0))
+        parts = {c.name: tuple(c.matrix_local.translation) for c in prototype.children}
+        self.assertEqual(parts, {"arm": (5, 0, 0), "base": (0, 3, 0)})
+        self.assertEqual({c.users_collection[0].name for c in prototype.children}, {"Prototypes"})
+
+    def test_occluder_is_dropped_but_still_counts_as_a_node(self):
+        # Converted models like cv_boulder_a carry an _occlusion_* mesh the game never draws.
+        # The model is still multi-node in the game, so the kept mesh keeps its node transform.
+        path = self.write("boulder.usda", usda(("boulder", (-128, 98, -3)), ("_occlusion_boulder", (0, 0, 0))))
+        prototype = load_prototype(path, self.collection, {})
+        self.assertEqual([c.name for c in prototype.children], ["boulder"])
+        self.assertEqual(tuple(prototype.children[0].matrix_local.translation), (-128, 98, -3))
+        self.assertNotIn("_occlusion_boulder", bpy.data.objects)
+        self.assertEqual(len(bpy.data.meshes), 1)
+
+    def test_occluder_only_model_is_none(self):
+        path = self.write("occluder.usda", usda(("_occlusion_box", (0, 0, 0))))
+        self.assertIsNone(load_prototype(path, self.collection, {}))
+        self.assertEqual(len(bpy.data.objects), 0)
+
+
 if __name__ == "__main__":
     result = unittest.main(argv=[sys.argv[0]], exit=False).result
     sys.exit(0 if result.wasSuccessful() else 1)

@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import bpy
 
@@ -162,6 +163,73 @@ class TestPlaceObjects(BlenderTestCase):
         p = placement("ghost", (0, 0, 0))
         placed, missing = place_objects([p], self.target, lambda _: None)
         self.assertEqual((placed, missing), ([], [p]))
+
+
+class TestOverridePrototypes(BlenderTestCase):
+    """materials.apply_mtl_override itself is tested in test_materials and was checked
+    on real prefabs (#59); here it is replaced to test the prototype wiring around it."""
+
+    def setUp(self):
+        super().setUp()
+        self.override_material = bpy.data.materials.new("night_mtl_doors")
+        self.calls = []
+        self.found = True
+
+        def apply(usd_file, objects, override_mtl, file_extension):
+            self.calls.append((usd_file, sorted(o.name for o in objects), override_mtl))
+            for obj in objects:
+                obj.data.materials.clear()
+                obj.data.materials.append(self.override_material)
+            return self.found
+
+        patcher = mock.patch("io_cryengine_importer.materials.apply_mtl_override", apply)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.warnings = []
+        self.report = mock.Mock(add_warning=self.warnings.append)
+
+    def load(self, path, override, cache):
+        return load_prototype(path, self.collection, cache, override=override, report=self.report)
+
+    def test_override_gets_its_own_mesh_and_leaves_the_base_alone(self):
+        path = self.write("rock.usda", usda(("rock", (5, 0, 0))))
+        cache = {}
+        base = self.load(path, None, cache)
+        night = self.load(path, "objects/rock_night.mtl", cache)
+        self.assertIsNot(night, base)
+        self.assertIsNot(night.data, base.data)
+        self.assertEqual(list(night.data.materials), [self.override_material])
+        self.assertNotIn(self.override_material, list(base.data.materials))
+        self.assertEqual(self.calls, [(path, [night.name], "objects/rock_night.mtl")])
+        self.assertEqual([c.name for c in night.users_collection], ["Prototypes"])
+
+    def test_override_is_cached_and_imports_the_model_once(self):
+        path = self.write("rock.usda", usda(("rock", (5, 0, 0))))
+        cache = {}
+        first = self.load(path, "objects/rock_night.mtl", cache)
+        self.assertIs(self.load(path, "objects/rock_night.mtl", cache), first)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(bpy.data.meshes), 2)  # Base + override copy
+
+    def test_multi_mesh_override_copies_every_part(self):
+        path = self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0))))
+        cache = {}
+        base = self.load(path, None, cache)
+        night = self.load(path, "objects/crane_night.mtl", cache)
+        self.assertEqual(night.type, 'EMPTY')
+        self.assertEqual({tuple(c.matrix_local.translation) for c in night.children}, {(5, 0, 0), (0, 3, 0)})
+        self.assertFalse({c.data for c in night.children} & {c.data for c in base.children})
+        self.assertEqual(len(self.calls[0][1]), 2)
+
+    def test_missing_override_mtl_keeps_the_model_and_warns(self):
+        self.found = False
+        path = self.write("rock.usda", usda(("rock", (5, 0, 0))))
+        cache = {}
+        night = self.load(path, "objects/rock_night.mtl", cache)
+        self.assertIs(night, self.load(path, None, cache))
+        self.assertEqual(len(bpy.data.meshes), 1)
+        self.assertEqual(len(self.warnings), 1)
+        self.assertIn("objects/rock_night.mtl", self.warnings[0])
 
 
 if __name__ == "__main__":

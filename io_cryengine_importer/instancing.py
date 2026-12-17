@@ -14,14 +14,51 @@ from . import constants, materials, utilities
 HELPER_PREFIXES = ("_occlusion",)  # Meshes the converter exports that the game never draws
 
 
-def load_prototype(usd_path, collection, cache):
-    """The prototype for a .usda: imported on first use, then taken from cache
-    (keyed by path). Returns its root object, or None if the file is missing or
-    the import gave no mesh; failures are cached too."""
-    if usd_path in cache:
-        return cache[usd_path]
-    cache[usd_path] = prototype = _import(usd_path, collection)
+def load_prototype(usd_path, collection, cache, override=None, report=None):
+    """The prototype for a .usda, optionally with a material override (.mtl path):
+    imported on first use, then taken from cache. Returns its root object, or None
+    if the file is missing or the import gave no mesh; failures are cached too.
+
+    An override prototype is a copy of the model's own with copied mesh data, so
+    copies of the model without the override keep their materials. If the
+    override .mtl can't be read, the model's own prototype is used and reported."""
+    key = (usd_path, override) if override else usd_path
+    if key in cache:
+        return cache[key]
+    if override:
+        base = load_prototype(usd_path, collection, cache)
+        prototype = _with_override(base, usd_path, override, collection, report) if base else None
+    else:
+        prototype = _import(usd_path, collection)
+    cache[key] = prototype
     return prototype
+
+
+def _with_override(base, usd_path, override, collection, report):
+    copy = _copy(base, collection)
+    parts = [copy] if copy.type == 'MESH' else list(copy.children)
+    if materials.apply_mtl_override(usd_path, parts, override, constants.texture_extension):
+        return copy
+    for obj in parts + ([] if copy in parts else [copy]):
+        _remove(obj)
+    if report is not None:
+        report.add_warning(f"Material {override} not found for {os.path.basename(usd_path)}; kept the model's own")
+    return base
+
+
+def _copy(prototype, collection):
+    """A copy of a prototype with its own mesh data."""
+    copy = prototype.copy()
+    if copy.data is not None:
+        copy.data = prototype.data.copy()
+    collection.objects.link(copy)
+    for part in prototype.children:
+        child = part.copy()
+        child.data = part.data.copy()
+        collection.objects.link(child)
+        child.parent = copy
+        child.matrix_local = part.matrix_local
+    return copy
 
 
 def _import(usd_path, collection):
@@ -90,7 +127,7 @@ def to_matrix(matrix):
 def _remove(obj):
     data = obj.data
     bpy.data.objects.remove(obj, do_unlink=True)
-    if data is not None and data.users == 0:
+    if isinstance(data, bpy.types.Mesh) and data.users == 0:
         bpy.data.meshes.remove(data)
 
 

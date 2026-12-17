@@ -352,7 +352,13 @@ def build_material(material, info, file_extension, paint=None):
     base = info.diffuse + (1.0,)
     if "Diffuse" in textures:
         diffuse = _image(tree, textures["Diffuse"], file_extension, 'sRGB', (-900, 600))
-        base = _multiply(tree, diffuse.outputs['Color'], info.diffuse, (-550, 600))
+        if utilities.ui_element_name(textures["Diffuse"]):
+            # A cockpit screen: it shows its UI image as is, lit from within.
+            base = diffuse.outputs['Color']
+            tree.links.new(base, bsdf.inputs['Emission Color'])
+            bsdf.inputs['Emission Strength'].default_value = 1.0
+        else:
+            base = _multiply(tree, diffuse.outputs['Color'], info.diffuse, (-550, 600))
         if "ALPHAGLOW" in flags and info.glow:
             tree.links.new(base, bsdf.inputs['Emission Color'])
             tree.links.new(_math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.glow), bsdf.inputs['Emission Strength'])

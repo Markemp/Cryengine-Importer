@@ -1,6 +1,8 @@
+import glob
 import math
 import os
 import re
+import xml.etree.ElementTree as ET
 import bpy
 import mathutils
 from . import constants
@@ -147,9 +149,55 @@ def set_mode(new_mode):
 
 def get_filename(texture, material_extension):
     # Don't do relative filenames!  It doesn't work until the .blend file is saved, and even then it doesn't work!
+    if ui_element_name(texture):
+        ui_file = ui_texture_file(texture)
+        if ui_file:
+            return ui_file
     texturefile = os.path.normpath(os.path.join(constants.basedir, os.path.splitext(texture)[0] + material_extension))
     tex = texturefile.replace("/", "\\\\")
     return tex
+
+def ui_element_name(texture):
+    """KillCountMonitor@1002.ui -> KillCountMonitor: a texture CryEngine renders
+    from a Scaleform UI element. None for an ordinary texture."""
+    match = re.fullmatch(r"([^@/\\]+)@[^/\\]*\.ui", texture, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def ui_element_gfx(element_roots, name):
+    """The .gfx movie (relative to Libs/UI) of the named UIElement."""
+    for root in element_roots:
+        for element in root.iter("UIElement"):
+            gfx = element.find("GFx")
+            if element.get("name") == name and gfx is not None:
+                return gfx.get("file")
+    return None
+
+
+def first_gfx_bitmap(gfx, files):
+    """The movie's first exported bitmap, <movie>_I<hex id>.dds with the lowest id."""
+    stem = re.escape(os.path.splitext(gfx)[0])
+    ids = {f: re.fullmatch(stem + r"_I([0-9A-F]+)\.dds", f, re.IGNORECASE) for f in files}
+    found = [(int(m.group(1), 16), f) for f, m in ids.items() if m]
+    return min(found)[1] if found else None
+
+
+def ui_texture_file(texture):
+    """A still for a UI element texture: the first bitmap of its .gfx under the
+    game's Libs/UI, or None if it can't be found."""
+    ui_dir = os.path.join(constants.basedir, "Libs", "UI")
+    roots = []
+    for xml_file in glob.glob(os.path.join(ui_dir, "UIElements", "*.xml")):
+        try:
+            roots.append(ET.parse(xml_file).getroot())
+        except ET.ParseError:
+            pass
+    gfx = ui_element_gfx(roots, ui_element_name(texture))
+    if gfx is None:
+        return None
+    gfx_dir = os.path.join(ui_dir, os.path.dirname(gfx.replace("\\", "/")))
+    bitmap = first_gfx_bitmap(os.path.basename(gfx.replace("\\", "/")), os.listdir(gfx_dir)) if os.path.isdir(gfx_dir) else None
+    return os.path.normpath(os.path.join(gfx_dir, bitmap)) if bitmap else None
 
 #=======================================================================
 # Error handling

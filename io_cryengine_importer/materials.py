@@ -2,7 +2,7 @@ import os, os.path
 import re
 from collections import namedtuple
 import bpy
-from . import utilities
+from . import constants, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 default_texture_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets\\default_mat_warning.png")
@@ -63,6 +63,14 @@ def read_material_sources(usda_text):
                                        int(index.group(1)) if index else None,
                                        _usd_unescape(name.group(1)) if name else None)
     return sources
+
+
+def material_source_file(mtl, basedir):
+    """Where a cryengine:mtl path is on disk: relative paths (converter 2.1.1+)
+    are under the game directory; absolute ones are used as is."""
+    if os.path.isabs(mtl):
+        return os.path.normpath(mtl)
+    return os.path.normpath(os.path.join(basedir, mtl)) if basedir else None
 
 
 def find_submaterial(mtl_root, index, name):
@@ -436,7 +444,8 @@ def rebuild_usd_materials(usd_file, objects, file_extension):
         if source is None or material.get("cryengine_mtl"):
             continue
         if source.mtl not in mtls:
-            mtls[source.mtl] = _read_mtl(source.mtl) if os.path.isfile(source.mtl) else None
+            path = material_source_file(source.mtl, constants.basedir)
+            mtls[source.mtl] = _read_mtl(path) if path and os.path.isfile(path) else None
         material_xml = mtls[source.mtl] and find_submaterial(mtls[source.mtl], source.index, source.name)
         if material_xml is None:
             continue

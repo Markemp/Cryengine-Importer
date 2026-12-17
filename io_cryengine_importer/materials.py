@@ -351,7 +351,10 @@ def build_material(material, info, file_extension, paint=None):
     textures, flags = info.textures, info.flags
     base = info.diffuse + (1.0,)
     if "Diffuse" in textures:
-        diffuse = _image(tree, textures["Diffuse"], file_extension, 'sRGB', (-900, 600))
+        if utilities.ui_element_name(textures["Diffuse"]):
+            diffuse = _screen_image(tree, textures["Diffuse"], file_extension)
+        else:
+            diffuse = _image(tree, textures["Diffuse"], file_extension, 'sRGB', (-900, 600))
         if utilities.ui_element_name(textures["Diffuse"]):
             # A cockpit screen: it shows its UI image as is, lit from within.
             base = diffuse.outputs['Color']
@@ -450,6 +453,69 @@ def rebuild_usd_materials(usd_file, objects, file_extension):
                      if "CUSTOMIZEDSKIN" in info.flags else None)
             build_material(material, info, file_extension, paint)
         material["cryengine_mtl"] = source.mtl
+
+
+def flipbook_image(frames, gfx):
+    """One packed image holding a UI movie's frames in a near-square grid, left
+    to right from the top, or None if they aren't same-size frames. Built once
+    per movie; its custom properties say how to play it."""
+    name = os.path.splitext(os.path.basename(gfx))[0] + " Flipbook"
+    atlas = bpy.data.images.get(name)
+    if atlas is not None:
+        return atlas
+    images = [bpy.data.images.load(f, check_existing=True) for f in frames]
+    if not utilities.is_flipbook([tuple(i.size) for i in images]):
+        return None
+    import numpy
+    width, height = images[0].size
+    columns, rows = utilities.flipbook_grid(len(images))
+    grid = numpy.zeros((rows * height, columns * width, 4), dtype=numpy.float32)
+    for k, image in enumerate(images):
+        pixels = numpy.empty(width * height * 4, dtype=numpy.float32)
+        image.pixels.foreach_get(pixels)
+        y = (rows - 1 - k // columns) * height  # Blender's pixel rows run bottom-up
+        grid[y:y + height, (k % columns) * width:(k % columns + 1) * width] = pixels.reshape(height, width, 4)
+    atlas = bpy.data.images.new(name, columns * width, rows * height, alpha=True)
+    atlas.pixels.foreach_set(grid.ravel())
+    atlas.pack()
+    with open(gfx, "rb") as f:
+        rate = utilities.gfx_frame_rate(f.read(64)) or 15.0
+    atlas["cryengine_flipbook"] = (len(images), columns, rows, rate)
+    return atlas
+
+
+def _flipbook_uv(tree, atlas):
+    """UVs that show the atlas frame for the scene's current time, at the movie's
+    own frame rate: a driver turns the frame into seconds, nodes do the rest."""
+    count, columns, rows, rate = atlas["cryengine_flipbook"]
+    seconds = _node(tree, 'ShaderNodeValue', label="Seconds", location=(-1500, 800))
+    driver = seconds.outputs[0].driver_add("default_value").driver
+    driver.type = 'SCRIPTED'
+    fps = driver.variables.new()
+    fps.name = "fps"
+    fps.targets[0].id_type = 'SCENE'
+    fps.targets[0].id = bpy.context.scene
+    fps.targets[0].data_path = "render.fps"
+    driver.expression = "frame / fps"
+    index = _math(tree, 'FLOORED_MODULO', _math(tree, 'FLOOR', _math(tree, 'MULTIPLY', seconds.outputs[0], rate)), count)
+    column = _math(tree, 'FLOORED_MODULO', index, columns)
+    row = _math(tree, 'SUBTRACT', rows - 1, _math(tree, 'FLOOR', _math(tree, 'DIVIDE', index, columns)))
+    offset = _node(tree, 'ShaderNodeCombineXYZ', {0: column, 1: row}).outputs[0]
+    uv = _node(tree, 'ShaderNodeTexCoord').outputs['UV']
+    moved = _node(tree, 'ShaderNodeVectorMath', {0: uv, 1: offset}, operation='ADD').outputs[0]
+    return _node(tree, 'ShaderNodeVectorMath', {0: moved, 1: (columns, rows, 1.0)}, operation='DIVIDE').outputs[0]
+
+
+def _screen_image(tree, texture, file_extension):
+    """A cockpit screen's image: its UI movie as a flipbook when it is one,
+    otherwise the movie's first bitmap."""
+    frames, gfx = utilities.ui_texture_frames(texture)
+    atlas = flipbook_image(frames, gfx) if len(frames) > 1 else None
+    if atlas is None:
+        return _image(tree, texture, file_extension, 'sRGB', (-900, 600))
+    node = _node(tree, 'ShaderNodeTexImage', {'Vector': _flipbook_uv(tree, atlas)}, location=(-900, 600))
+    node.image = atlas
+    return node
 
 
 def create_image_texture_node(tree_nodes, file, file_extension):

@@ -144,7 +144,8 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
 def create_nodraw_shader_material(material_xml, material, file_extension):
     print("Nodraw shader - creating transparent material")
     
-    material.blend_method = 'BLEND'  # Use 'BLEND' for transparency
+    material.surface_render_method = 'BLENDED'
+    material.use_transparent_shadow = True
     material.use_backface_culling = True  # Optional: cull backfaces
     
     tree_nodes = material.node_tree
@@ -161,7 +162,6 @@ def create_nodraw_shader_material(material_xml, material, file_extension):
     # Set to fully transparent
     shaderPrincipledBSDF.inputs['Base Color'].default_value = (1.0, 1.0, 1.0, 1.0)
     shaderPrincipledBSDF.inputs['Alpha'].default_value = 0.0  # Fully transparent
-    shaderPrincipledBSDF.inputs['Transmission Weight'].default_value = 1.0  # Fully transmissive
     
     output_node = tree_nodes.nodes.new('ShaderNodeOutputMaterial')
     output_node.location = 500, 600

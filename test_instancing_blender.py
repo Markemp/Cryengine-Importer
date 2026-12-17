@@ -93,9 +93,9 @@ class TestPrototypeCleanup(BlenderTestCase):
     def test_multi_mesh_keeps_model_local_positions_under_a_container(self):
         path = self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0))))
         prototype = load_prototype(path, self.collection, {})
-        self.assertEqual((prototype.type, prototype.name), ('EMPTY', "crane"))
+        self.assertEqual((prototype.type, prototype.name), ('EMPTY', "crane (prototype)"))
         self.assertEqual(tuple(prototype.matrix_world.translation), (0, 0, 0))
-        parts = {c.name: tuple(c.matrix_local.translation) for c in prototype.children}
+        parts = {c["cryengine_name"]: tuple(c.matrix_local.translation) for c in prototype.children}
         self.assertEqual(parts, {"arm": (5, 0, 0), "base": (0, 3, 0)})
         self.assertEqual({c.users_collection[0].name for c in prototype.children}, {"Prototypes"})
 
@@ -104,7 +104,7 @@ class TestPrototypeCleanup(BlenderTestCase):
         # The model is still multi-node in the game, so the kept mesh keeps its node transform.
         path = self.write("boulder.usda", usda(("boulder", (-128, 98, -3)), ("_occlusion_boulder", (0, 0, 0))))
         prototype = load_prototype(path, self.collection, {})
-        self.assertEqual([c.name for c in prototype.children], ["boulder"])
+        self.assertEqual([c.name for c in prototype.children], ["boulder (prototype)"])
         self.assertEqual(tuple(prototype.children[0].matrix_local.translation), (-128, 98, -3))
         self.assertNotIn("_occlusion_boulder", bpy.data.objects)
         self.assertEqual(len(bpy.data.meshes), 1)
@@ -133,6 +133,12 @@ class TestPlaceObjects(BlenderTestCase):
             for c in range(4):
                 self.assertAlmostEqual(obj.matrix_world[r][c], matrix[r * 4 + c], places=5)
 
+    def test_placed_objects_get_the_plain_names(self):
+        prototype = load_prototype(self.write("crane.usda", usda(("arm", (5, 0, 0)), ("base", (0, 3, 0)))),
+                                   self.collection, {})
+        [(_, container)], _ = place_objects([placement("crane", (0, 0, 0))], self.target, lambda _: prototype)
+        self.assertEqual((container.name, sorted(c.name for c in container.children)), ("crane", ["arm", "base"]))
+
     def test_copies_share_the_prototype_mesh(self):
         prototype = load_prototype(self.write("rock.usda", usda(("rock", (5, 0, 0)))), self.collection, {})
         places = [placement("rock_a", (1, 0, 0)), placement("rock_b", (0, 2, 0), QUARTER_TURN_Z),
@@ -154,7 +160,7 @@ class TestPlaceObjects(BlenderTestCase):
         self.assertEqual((container.type, container.name), ('EMPTY', "crane_1"))
         self.assertWorld(container, p.matrix)
         bpy.context.view_layer.update()  # Children's world matrices are evaluated lazily
-        arm = next(c for c in container.children if c.data == bpy.data.objects["arm"].data)
+        arm = next(c for c in container.children if c.name == "arm")
         self.assertAlmostEqual(arm.matrix_world.translation.x, 100, places=4)  # (5, 0, 0) turned onto +Y
         self.assertAlmostEqual(arm.matrix_world.translation.y, 5, places=4)
         self.assertEqual({c.users_collection[0].name for c in container.children}, {"Brushes"})

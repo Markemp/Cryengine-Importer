@@ -1,3 +1,4 @@
+import os
 import sys
 import unittest
 import xml.etree.ElementTree as ET
@@ -20,7 +21,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.materials import (
-    read_material, read_material_sources, MaterialSource, find_submaterial, blender_material_name,
+    read_material, read_material_sources, MaterialSource, material_source_file, find_submaterial, blender_material_name,
     DEFAULT_SKIN_COLOR)
 from io_cryengine_importer.utilities import ui_element_name, ui_element_gfx, first_gfx_bitmap
 
@@ -145,6 +146,20 @@ class TestReadMaterialSources(unittest.TestCase):
         source = read_material_sources(usda)["odd_mtl_odd"]
         self.assertEqual(source.mtl, "C:\\games\\odd.mtl")
         self.assertEqual(source.name, 'say "hi"')
+
+
+class TestMaterialSourceFile(unittest.TestCase):
+    """Converter 2.1.1 writes cryengine:mtl relative to the game directory (the
+    same in a pack file), or absolute when it had no game directory."""
+    def test_relative_path_is_under_the_game_dir(self):
+        self.assertEqual(material_source_file("Objects/mechs/raven/raven_body.mtl", r"D:\depot\MWO"),
+                         os.path.normpath(r"D:\depot\MWO\Objects\mechs\raven\raven_body.mtl"))
+
+    def test_absolute_path_is_used_as_is(self):
+        self.assertEqual(material_source_file("C:/games/crate.mtl", r"D:\depot\MWO"), os.path.normpath("C:/games/crate.mtl"))
+
+    def test_relative_path_without_a_game_dir_is_unknown(self):
+        self.assertIsNone(material_source_file("Objects/crate.mtl", None))
 
 
 COCKPIT_MTL = ET.fromstring("""

@@ -78,7 +78,8 @@ GIMBAL_ID = "11111111-2222-3333-4444-555555555555"
 GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-def gladius_game():
+def gladius_builder():
+    """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb)."""
     g = Game()
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID, "aegs_gladius")
     g.entity("GATS_BallisticGatling_S3", GATLING_ID, g.model("Objects\\Spaceships\\Weapons\\GATS\\gats_s3.cga"),
@@ -107,4 +108,8 @@ def gladius_game():
     g.entity("AEGS_Gladius_PU_AI_Derelict", None, folder="entities/spaceships")
     g.entity("AEGS_Gladius_Template", None, folder="entities/spaceships")
     g.entity("ANVL_Arrow", None, folder="entities/spaceships")
-    return g.open()
+    return g
+
+
+def gladius_game():
+    return gladius_builder().open()

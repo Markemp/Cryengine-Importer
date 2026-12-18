@@ -26,7 +26,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from dataforge_fixtures import CLASS, INT32, REFERENCE, STRING, STRONG_POINTER, Arr, DataForgeBuilder, Prop, Ptr, Ref
 from io_cryengine_importer.dataforge import DataForge
 from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, default_loadout, entity_model,
-                                               item_ports)
+                                               is_hull_internal, item_ports, ship_models, ship_names)
 
 NO_REF = Ref("00000000-0000-0000-0000-000000000000")
 PALETTE_ID = "6048f4e2-cccb-c978-e90a-674923548f91"
@@ -62,7 +62,13 @@ class Game:
         self.attachment = attachment
         self.ports = b.struct("SItemPortContainerComponentParams", Prop("Ports", CLASS, self.port_def, array=True))
 
+        item_def = b.struct("SItemDefinition", Prop("Type", STRING), Prop("SubType", STRING))
+        self.attachable = b.struct("SAttachableComponentParams", Prop("AttachDef", CLASS, item_def))
+
         self.entity_def = b.struct("EntityClassDefinition", Prop("Components", STRONG_POINTER, array=True))
+
+    def item_type(self, attach_type, sub_type="UNDEFINED"):
+        return Ptr(self.attachable, self.b.instance(self.attachable, (attach_type, sub_type)))
 
     def model(self, geometry, material="", palette=NO_REF):
         return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,)),)))
@@ -76,8 +82,9 @@ class Game:
         impl = Ptr(self.attachment, self.b.instance(self.attachment, ((helper,),)))
         return (name, min_size, max_size, Arr(tuple((t, Arr(tuple(subs))) for t, subs in types)), impl)
 
-    def entity(self, name, record_id=None, *components):
-        self.b.record(f"EntityClassDefinition.{name}", self.entity_def, record_id or str(uuid.uuid4()), Arr(components))
+    def entity(self, name, record_id=None, *components, folder="entities/scitem/ships"):
+        self.b.record(f"EntityClassDefinition.{name}", self.entity_def, record_id or str(uuid.uuid4()), Arr(components),
+                      file_name=f"libs/foundry/records/{folder}/{name.lower()}.xml")
 
     def default(self, loadout):
         return Ptr(self.default_loadout, self.b.instance(self.default_loadout, loadout))
@@ -96,12 +103,17 @@ GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 def gladius_game():
     g = Game()
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID, "aegs_gladius")
-    g.entity("GATS_BallisticGatling_S3", GATLING_ID, g.model("Objects\\Spaceships\\Weapons\\GATS\\gats_s3.cga"))
+    g.entity("GATS_BallisticGatling_S3", GATLING_ID, g.model("Objects\\Spaceships\\Weapons\\GATS\\gats_s3.cga"),
+             g.item_type("WeaponGun", "Gun"))
     g.entity("Mount_Gimbal_S3", GIMBAL_ID, g.model("Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga"),
-             g.item_ports(g.port("hardpoint_class_2", "hardpoint_weapon", 2, 3, ("WeaponGun", ("Gun",)))))
-    g.entity("POWR_AEGS_S01_Charger", None)  # internal component: no model
-    g.entity("MISL_S02_IR_FSKI_Ignite", None, g.model("Objects/Spaceships/Missiles/misl_s02.cga"))
-    g.entity("MRCK_S03_BEHR_Dual_S02", None, g.model("Objects/Spaceships/Missile_Racks/mrck_s03_dual.cga"))
+             g.item_ports(g.port("hardpoint_class_2", "hardpoint_weapon", 2, 3, ("WeaponGun", ("Gun",)))),
+             g.item_type("Turret", "GunTurret"))
+    g.entity("POWR_AEGS_S01_Charger", None, g.item_type("PowerPlant", "Power"))  # no model
+    g.entity("COOL_AEGS_S01_Bracer", None, g.model("Objects/Spaceships/Coolers/cool_aegs_s01.cga"), g.item_type("Cooler"))
+    g.entity("MISL_S02_IR_FSKI_Ignite", None, g.model("Objects/Spaceships/Missiles/misl_s02.cga"),
+             g.item_type("Missile", "Missile"))
+    g.entity("MRCK_S03_BEHR_Dual_S02", None, g.model("Objects/Spaceships/Missile_Racks/mrck_s03_dual.cga"),
+             g.item_type("MissileLauncher", "MissileRack"))
     gun = g.loadout(("hardpoint_class_2", "", Ref(GATLING_ID), None))
     missiles = g.loadout(("missile_01_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None),
                          ("missile_02_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None))
@@ -110,7 +122,13 @@ def gladius_game():
              g.default(g.loadout(("hardpoint_gun_nose", "", Ref(GIMBAL_ID), gun),
                                  ("hardpoint_powerplant", "POWR_AEGS_S01_Charger", NO_REF, None),
                                  ("hardpoint_missilerack_left_wing_outer", "MRCK_S03_BEHR_Dual_S02", NO_REF, missiles),
-                                 ("hardpoint_paint", "", NO_REF, None))))
+                                 ("hardpoint_paint", "", NO_REF, None),
+                                 ("Hardpoint_cooler_left", "COOL_AEGS_S01_Bracer", NO_REF, None),
+                                 ("hardpoint_gun_right_wing", "", Ref(GIMBAL_ID), gun))),
+             folder="entities/spaceships")
+    g.entity("AEGS_Gladius_PU_AI_Derelict", None, folder="entities/spaceships")
+    g.entity("AEGS_Gladius_Template", None, folder="entities/spaceships")
+    g.entity("ANVL_Arrow", None, folder="entities/spaceships")
     return g.open()
 
 
@@ -164,12 +182,12 @@ class ItemPortTests(unittest.TestCase):
 
 class DefaultLoadoutTests(unittest.TestCase):
 
-    def test_a_ships_loadout_is_a_tree_of_items_with_their_models(self):
+    def test_a_ships_loadout_is_a_tree_of_items_with_their_types_and_models(self):
         loadout = default_loadout(gladius_game(), "AEGS_Gladius")
 
-        self.assertEqual(LoadoutEntry("hardpoint_gun_nose", "Mount_Gimbal_S3",
+        self.assertEqual(LoadoutEntry("hardpoint_gun_nose", "Mount_Gimbal_S3", "Turret",
                                       "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga",
-                                      (LoadoutEntry("hardpoint_class_2", "GATS_BallisticGatling_S3",
+                                      (LoadoutEntry("hardpoint_class_2", "GATS_BallisticGatling_S3", "WeaponGun",
                                                     "Objects/Spaceships/Weapons/GATS/gats_s3.cga", ()),)),
                          loadout[0])
 
@@ -184,18 +202,49 @@ class DefaultLoadoutTests(unittest.TestCase):
     def test_items_without_a_model_are_kept_and_empty_ports_are_left_out(self):
         loadout = default_loadout(gladius_game(), "AEGS_Gladius")
 
-        self.assertEqual(LoadoutEntry("hardpoint_powerplant", "POWR_AEGS_S01_Charger", "", ()), loadout[1])
+        self.assertEqual(LoadoutEntry("hardpoint_powerplant", "POWR_AEGS_S01_Charger", "PowerPlant", "", ()), loadout[1])
         self.assertNotIn("hardpoint_paint", [e.port for e in loadout])
 
     def test_an_item_missing_from_the_database_keeps_its_name(self):
         g = Game()
         g.entity("AEGS_Gladius", None, g.default(g.loadout(("hardpoint_radar", "RADR_Retired", NO_REF, None))))
 
-        self.assertEqual([LoadoutEntry("hardpoint_radar", "RADR_Retired", "", ())],
+        self.assertEqual([LoadoutEntry("hardpoint_radar", "RADR_Retired", "", "", ())],
                          default_loadout(g.open(), "AEGS_Gladius"))
 
     def test_an_entity_without_a_default_loadout_has_an_empty_one(self):
         self.assertEqual([], default_loadout(gladius_game(), "GATS_BallisticGatling_S3"))
+
+
+class HullInternalTests(unittest.TestCase):
+
+    def test_components_inside_the_hull_are_told_apart_from_outside_items(self):
+        internal = {e.port: is_hull_internal(e) for e in default_loadout(gladius_game(), "AEGS_Gladius")}
+
+        self.assertTrue(internal["Hardpoint_cooler_left"])
+        self.assertTrue(internal["hardpoint_powerplant"])
+        self.assertFalse(internal["hardpoint_gun_nose"])
+        self.assertFalse(internal["hardpoint_missilerack_left_wing_outer"])
+
+
+class ShipNameTests(unittest.TestCase):
+
+    def test_ships_are_listed_by_short_name_sorted_with_variants_but_no_templates(self):
+        self.assertEqual(["AEGS_Gladius", "AEGS_Gladius_PU_AI_Derelict", "ANVL_Arrow"], ship_names(gladius_game()))
+
+
+class ModelsTests(unittest.TestCase):
+
+    def test_a_ship_needs_its_own_model_and_each_distinct_item_model_once(self):
+        dcb = gladius_game()
+
+        self.assertEqual(["Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.cga",
+                          "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga",
+                          "Objects/Spaceships/Weapons/GATS/gats_s3.cga",
+                          "Objects/Spaceships/Missile_Racks/mrck_s03_dual.cga",
+                          "Objects/Spaceships/Missiles/misl_s02.cga",
+                          "Objects/Spaceships/Coolers/cool_aegs_s01.cga"],
+                         ship_models(entity_model(dcb, "AEGS_Gladius"), default_loadout(dcb, "AEGS_Gladius")))
 
 
 if __name__ == "__main__":

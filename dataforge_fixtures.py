@@ -74,8 +74,9 @@ class DataForgeBuilder:
         self.instances[struct_index].append(values)
         return len(self.instances[struct_index]) - 1
 
-    def record(self, name, struct_index, record_id, *values):
-        self.records.append((name, struct_index, record_id, self.instance(struct_index, *values)))
+    def record(self, name, struct_index, record_id, *values, file_name=None):
+        file_name = file_name or f"libs/foundry/records/{name.lower()}.xml"
+        self.records.append((name, struct_index, record_id, self.instance(struct_index, *values), file_name))
 
     def _props(self, s):
         name, parent, props = self.structs[s]
@@ -103,8 +104,7 @@ class DataForgeBuilder:
 
         struct_names = [names.offset(s[0]) for s in self.structs]
         prop_names = [names.offset(p.name) for s in self.structs for p in s[2]]
-        record_names = [(names.offset(r[0]), values.offset(f"libs/foundry/records/{r[0].lower()}.xml"))
-                        for r in self.records]
+        record_names = [(names.offset(r[0]), values.offset(r[4])) for r in self.records]
 
         out = bytearray(struct.pack("<II4H", 0, version, 0, 0, 0, 0))
         out += struct.pack("<5I", len(self.structs), len(prop_names), 0, len(self.structs), len(self.records))
@@ -119,7 +119,7 @@ class DataForgeBuilder:
             out += struct.pack("<IHHHH", name, max(p.struct, 0), p.data_type, 1 if p.array else 0, 0)
         for s in range(len(self.structs)):
             out += struct.pack("<II", len(self.instances[s]), s)
-        for (name, s, record_id, index), (name_off, file_off) in zip(self.records, record_names):
+        for (name, s, record_id, index, _), (name_off, file_off) in zip(self.records, record_names):
             out += struct.pack("<III", name_off, file_off, s) + guid_bytes(record_id)
             out += struct.pack("<HH", index, self._size(s))
         for p in POOLS:

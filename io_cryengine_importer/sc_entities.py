@@ -14,6 +14,10 @@ from dataclasses import dataclass
 
 ENTITY_PREFIX = "EntityClassDefinition."
 
+# Item types (AttachDef.Type) of components that sit inside the hull.
+HULL_INTERNAL_TYPES = frozenset({"PowerPlant", "Cooler", "Shield", "QuantumDrive", "JumpDrive", "Radar",
+                                 "LifeSupportGenerator", "FlightController"})
+
 
 @dataclass(frozen=True)
 class EntityModel:
@@ -35,6 +39,7 @@ class ItemPort:
 class LoadoutEntry:
     port: str
     item: str  # short entity name
+    item_type: str  # AttachDef.Type ("WeaponGun", "Cooler", ...), "" if unknown
     geometry: str  # "" for items without a model (power plants, coolers...)
     entries: tuple  # the item's own loadout
 
@@ -47,6 +52,31 @@ def find_entity(dcb, name_or_id):
         pass
     full = name_or_id if name_or_id.startswith(ENTITY_PREFIX) else ENTITY_PREFIX + name_or_id
     return dcb.find(full)
+
+
+def ship_names(dcb):
+    """Short names of the ships in the database, sorted; templates left out."""
+    return sorted(r.name[len(ENTITY_PREFIX):] for r in dcb.records
+                  if r.type_name == "EntityClassDefinition" and "/entities/spaceships/" in r.file_name.lower()
+                  and not r.name.lower().endswith("_template"))
+
+
+def is_hull_internal(entry):
+    """Whether a loadout item is a component inside the hull (power plant, cooler...)."""
+    return entry.item_type in HULL_INTERNAL_TYPES
+
+
+def ship_models(model, loadout):
+    """The models a ship import needs, its own first, each once, in loadout order."""
+    models = [model.geometry] if model else []
+
+    def walk(entries):
+        for entry in entries:
+            if entry.geometry and entry.geometry not in models:
+                models.append(entry.geometry)
+            walk(entry.entries)
+    walk(loadout)
+    return models
 
 
 def entity_model(dcb, name_or_id):
@@ -98,7 +128,7 @@ def _port(port):
     return ItemPort(port["Name"], helper or port["Name"], port["MinSize"], port["MaxSize"], tuple(types))
 
 
-def _entries(dcb, loadout, models):
+def _entries(dcb, loadout, items):
     if loadout is None:
         return []
     result = []
@@ -109,11 +139,14 @@ def _entries(dcb, loadout, models):
         if record is None and not entry["entityClassName"]:
             continue  # an empty port
         item = record.name[len(ENTITY_PREFIX):] if record else entry["entityClassName"]
-        if record and record.id not in models:
-            model = _model(dcb, _components(dcb, record))
-            models[record.id] = model.geometry if model else ""
-        result.append(LoadoutEntry(entry["itemPortName"], item, models[record.id] if record else "",
-                                   tuple(_entries(dcb, entry["loadout"], models))))
+        if record and record.id not in items:
+            components = _components(dcb, record)
+            model = _model(dcb, components)
+            attachable = _component(components, "SAttachableComponentParams")
+            items[record.id] = (attachable["AttachDef"]["Type"] if attachable else "", model.geometry if model else "")
+        item_type, geometry = items[record.id] if record else ("", "")
+        result.append(LoadoutEntry(entry["itemPortName"], item, item_type, geometry,
+                                   tuple(_entries(dcb, entry["loadout"], items))))
     return result
 
 

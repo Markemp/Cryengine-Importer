@@ -526,6 +526,88 @@ class CharacterImporter(bpy.types.Operator, ImportHelper):
         layout.prop(self, "auto_save_file")
 
 
+class SCShipOptions:
+    """Options both Star Citizen ship operators take: the file browser's, passed on to the picker."""
+    texture_type: EnumProperty(
+        name="Texture Type",
+        description="Identify the type of texture file imported into the Texture nodes.",
+        items=(('ON', "DDS", "Reference DDS files for textures."),
+               ('OFF', "TIF", "Reference TIF files for textures.")))
+    convert_models: BoolProperty(
+        name="Convert Models",
+        description="Convert the ship's and its loadout's models whose .usda is missing or from an older "
+                    "converter with Cryengine Converter (set in the add-on preferences, or found automatically)",
+        default=True)
+    auto_save_file: BoolProperty(
+        name="Save File",
+        description="Save the .blend next to the ship's model",
+        default=True)
+
+    def import_ship(self, context, ship):
+        use_tif = self.texture_type == 'OFF'
+        report = Cryengine_Importer.import_sc_ship(
+            context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
+            convert_models=self.convert_models, path=self.filepath, ship=ship)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
+class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
+    """Import a Star Citizen ship or ground vehicle with its default loadout: pick the game's
+    Data/Game2.dcb, then the ship"""
+    bl_idname = "import_scene.sc_ship"
+    bl_label = "Import Star Citizen Ship"
+    bl_options = {'PRESET', 'UNDO'}
+    filename_ext = ".dcb"
+    filter_glob: StringProperty(default="*.dcb", options={'HIDDEN'})
+    ship: StringProperty(
+        name="Ship",
+        description="The ship to import (its DataForge name, e.g. AEGS_Gladius); empty to choose from a list")
+
+    def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
+        if self.ship:
+            return self.import_ship(context, self.ship)
+        return bpy.ops.import_scene.sc_ship_pick('INVOKE_DEFAULT', filepath=self.filepath, texture_type=self.texture_type,
+                                                 convert_models=self.convert_models, auto_save_file=self.auto_save_file)
+
+    def draw(self, context):
+        layout = self.layout
+        box = layout.box()
+        box.label(text="Select texture type")
+        box.row().prop(self, "texture_type", expand=True)
+        layout.prop(self, "ship")
+        layout.prop(self, "convert_models")
+        layout.prop(self, "auto_save_file")
+
+
+_sc_ship_items = {}  # Per database path; Blender needs enum items kept alive while it shows them
+
+
+def _sc_ship_enum(self, context):
+    if self.filepath not in _sc_ship_items:
+        _sc_ship_items[self.filepath] = [(n, n, "") for n in Cryengine_Importer.sc_ship_names(self.filepath)]
+    return _sc_ship_items[self.filepath]
+
+
+class SCShipPicker(SCShipOptions, bpy.types.Operator):
+    """Choose the Star Citizen ship or ground vehicle to import"""
+    bl_idname = "import_scene.sc_ship_pick"
+    bl_label = "Import Star Citizen Ship"
+    bl_options = {'UNDO', 'INTERNAL'}
+    bl_property = "ship"
+    filepath: StringProperty(options={'HIDDEN'})
+    ship: EnumProperty(name="Ship", items=_sc_ship_enum)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        return self.import_ship(context, self.ship)
+
+
 class CryengineAnimationDatabase(bpy.types.PropertyGroup):
     """One of a character's animation databases: name is its game-relative .dba path"""
     chosen: BoolProperty(name="Import", default=False)
@@ -746,6 +828,9 @@ def menu_func_character_import(self, context):
 def menu_func_level_import(self, context):
     self.layout.operator(LevelImporter.bl_idname, text="Import Cryengine Level")
 
+def menu_func_sc_ship_import(self, context):
+    self.layout.operator(SCShipImporter.bl_idname, text="Import Star Citizen Ship")
+
 classes = (
      InstallConverter,
      CryengineImporterPreferences,
@@ -754,6 +839,8 @@ classes = (
      PrefabImporter,
      LevelImporter,
      CharacterImporter,
+     SCShipImporter,
+     SCShipPicker,
      CryengineAnimationDatabase,
      CRYENGINE_UL_animation_databases,
      CharacterAnimationImporter,
@@ -772,6 +859,7 @@ def register():
     bpy.types.TOPBAR_MT_file_import.append(menu_func_prefab_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_level_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_character_import)
+    bpy.types.TOPBAR_MT_file_import.append(menu_func_sc_ship_import)
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_asset_import)
@@ -779,6 +867,7 @@ def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_prefab_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_level_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_character_import)
+    bpy.types.TOPBAR_MT_file_import.remove(menu_func_sc_ship_import)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

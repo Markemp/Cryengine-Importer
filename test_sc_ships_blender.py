@@ -210,6 +210,41 @@ class TestLoadout(ShipTestCase):
         self.assertNotIn("POWR_AEGS_S01_Charger", str(self.report.skipped))
 
 
+class TestShipOperator(ShipTestCase):
+    @classmethod
+    def setUpClass(cls):
+        import io_cryengine_importer as addon
+        addon.register()
+        cls.addon = addon
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.addon.unregister()
+
+    def dcb_path(self):
+        return os.path.join(self.game, "Game2.dcb")
+
+    def test_a_named_ship_imports_from_the_menu_operator(self):
+        result = bpy.ops.import_scene.sc_ship(filepath=self.dcb_path(), ship="AEGS_Gladius",
+                                              convert_models=False, auto_save_file=False)
+        self.assertEqual({'FINISHED'}, result)
+        self.assertEqual('ARMATURE', bpy.data.objects["AEGS_Gladius"].type)
+
+    def test_the_picker_offers_the_ships_in_the_database(self):
+        result = bpy.ops.import_scene.sc_ship_pick(filepath=self.dcb_path(), ship="AEGS_Gladius",
+                                                   convert_models=False, auto_save_file=False)
+        self.assertEqual({'FINISHED'}, result)
+        self.assertIn("AEGS_Gladius", bpy.data.objects)
+
+    def test_a_file_that_is_not_a_dataforge_database_is_an_error(self):
+        path = os.path.join(self.game, "Other.dcb")
+        with open(path, "wb") as f:
+            f.write(b"not a database")
+        with self.assertRaisesRegex(RuntimeError, "Game2.dcb"):  # The operator's error report
+            bpy.ops.import_scene.sc_ship(filepath=path, ship="AEGS_Gladius", convert_models=False, auto_save_file=False)
+        self.assertEqual([], list(bpy.data.objects))
+
+
 FAKE_CONVERTER = """
 import os, shutil, sys
 listfile = next(a[1:] for a in sys.argv[1:] if a.startswith("@"))

@@ -16,8 +16,9 @@ Importers (File → Import):
 | `import_scene.cryengine_level` (Level) | `level.pak` | Geometry Nodes instancing, terrain.dat, mission entities, region |
 | `import_scene.cryengine_character` (Character) | `.cdf`, `.skin`, `.chr` | one armature, nested characters, facial poses as shape keys |
 | `import_scene.cryengine_character_animations` | selected character armature | checklist of `.dba` databases, converted with `-animdb` |
+| `import_scene.sc_ship` (Star Citizen Ship) | `Data/Game2.dcb` | then a search popup (`import_scene.sc_ship_pick`) of 859 ships and ground vehicles; default loadout; `ship=` skips the popup |
 
-The Level and Character importers run the converter themselves; Asset, Prefab and Mech expect converted files. The user-facing description is in `README.md`.
+The Level, Character and Star Citizen Ship importers run the converter themselves; Asset, Prefab and Mech expect converted files. The user-facing description is in `README.md`.
 
 ### Where 4.0 stands
 

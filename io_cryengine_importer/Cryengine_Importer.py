@@ -23,12 +23,14 @@
 # https://www.heffaypresents.com/GitHub/Cryengine-Importer
 
 import os, os.path
+import struct
 import bpy
 import bpy.types
 import bpy.utils
 import mathutils
 
 from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
+from . import dataforge, sc_entities, sc_ship_import
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -823,6 +825,42 @@ def import_character(context, *, use_dds=True, use_tif=False, auto_save_file=Tru
         facial_poses=facial_poses, material_overrides=material_overrides)
     if auto_save_file and name is not None and not bpy.path.abspath("//"):
         blend_path = os.path.join(os.path.dirname(path), name + ".blend")
+        print("Saving " + blend_path)
+        bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=True)
+    return report
+
+
+DATAFORGE_ERRORS = (OSError, ValueError, struct.error)  # What opening a file that isn't Game2.dcb raises
+
+
+def sc_ship_names(path):
+    """The ships and ground vehicles in the Star Citizen database at path; [] if it isn't one."""
+    try:
+        with dataforge.open_dataforge(path) as dcb:
+            return sc_entities.ship_names(dcb)
+    except DATAFORGE_ERRORS:
+        return []
+
+
+def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True, convert_models=True, path, ship):
+    """Import a Star Citizen ship or ground vehicle with its default loadout. path is the game's
+    Game2.dcb, in its Data folder (the game folder)."""
+    report = ImportReport()
+    try:
+        dcb = dataforge.open_dataforge(path)
+    except DATAFORGE_ERRORS as e:
+        report.fail(f"{path} is not Star Citizen's DataForge database (Game2.dcb): {e}")
+        return report
+    set_viewport_shading()
+    basedir = os.path.dirname(path)
+    constants.basedir = basedir
+    constants.texture_extension = ".tif" if use_tif else ".dds"
+    with dcb:
+        name = sc_ship_import.import_ship(dcb, ship, basedir, report,
+                                          converter=converter_command(context, report) if convert_models else None)
+        model = sc_entities.entity_model(dcb, ship) if name else None
+    if auto_save_file and model and not bpy.path.abspath("//"):
+        blend_path = os.path.join(basedir, os.path.dirname(model.geometry), name + ".blend")
         print("Saving " + blend_path)
         bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=True)
     return report

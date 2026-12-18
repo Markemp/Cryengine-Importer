@@ -97,9 +97,10 @@ GIMBAL_ID = "11111111-2222-3333-4444-555555555555"
 GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-def gladius_builder(containers=()):
+def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon"):
     """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb).
-    containers: its object containers, as Game.vehicle takes them."""
+    containers: its object containers, as Game.vehicle takes them; gimbal_helper: the helper the
+    gimbal's gun port names."""
     g = Game()
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID,
                ("aegs_gladius", ((124, 134, 112), (59, 59, 59), 195), ((72, 76, 66), (59, 59, 59), 131),
@@ -108,7 +109,7 @@ def gladius_builder(containers=()):
                                                              "Objects/Spaceships/Weapons/GATS/gats.mtl"),
              g.item_type("WeaponGun", "Gun"))
     g.entity("Mount_Gimbal_S3", GIMBAL_ID, g.model("Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga"),
-             g.item_ports(g.port("hardpoint_class_2", "hardpoint_weapon", 2, 3, ("WeaponGun", ("Gun",)))),
+             g.item_ports(g.port("hardpoint_class_2", gimbal_helper, 2, 3, ("WeaponGun", ("Gun",)))),
              g.item_type("Turret", "GunTurret"))
     g.entity("POWR_AEGS_S01_Charger", None, g.item_type("PowerPlant", "Power"))  # no model
     g.entity("COOL_AEGS_S01_Bracer", None, g.model("Objects/Spaceships/Coolers/cool_aegs_s01.cga"), g.item_type("Cooler"))

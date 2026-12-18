@@ -232,6 +232,17 @@ class TestLoadout(ShipTestCase):
         self.assertEqual((gimbal, 'BONE', "hardpoint_weapon"), (gun.parent, gun.parent_type, gun.parent_bone))
         self.assertAlmostEqual((gun.matrix_world.translation - Vector((0, 5, 0.3))).length, 0, places=4)
 
+    def test_a_helper_name_the_converter_had_to_clean_is_still_found(self):
+        # USD names can't hold "$": the converter writes the gimbal's $hardpoint_weapon as _hardpoint_weapon
+        self.dcb.close()
+        with open(os.path.join(self.game, "Game2.dcb"), "wb") as f:
+            f.write(gladius_builder(gimbal_helper="$hardpoint_weapon").b.build())
+        self.dcb = open_dataforge(os.path.join(self.game, "Game2.dcb"))
+        self.model(GIMBAL, rig_usda("mount_gimbal_s2", [("mount", I), ("mount/_hardpoint_weapon", T((0, 0, 0.3)))]))
+        self.run_import()
+        self.assertEqual(["_hardpoint_weapon"], [o.parent_bone for o in self.on_port("hardpoint_class_2")
+                                                 if o.parent.name == "Mount_Gimbal_S3"][:1])
+
     def test_items_are_named_after_what_they_are(self):
         self.run_import()
         [rack] = self.on_port("hardpoint_missilerack_left_wing_outer")

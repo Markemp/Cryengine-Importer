@@ -578,6 +578,28 @@ def build_glass_pbr(material, info, palette_name, file_extension):
     material.use_transparent_shadow = True
 
 
+def build_mesh_decal(material, info, file_extension):
+    """Star Citizen's MeshDecal: its diffuse map (TexSlot1) times Diffuse, blended over the hull
+    by the map's alpha, with its normal map (TexSlot3). A decal whose map the game draws at run
+    time ($RenderToTexture names, $TintPaletteDecal stencils) is left invisible."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {'Alpha': 0.0}, location=(300, 300))
+    _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(600, 300))
+    material.surface_render_method = 'BLENDED'
+    material.use_transparent_shadow = True
+    diffuse = info.textures.get("TexSlot1", "")
+    if not diffuse or diffuse.startswith("$"):
+        return
+    image = _image(tree, diffuse, file_extension, 'sRGB', (-600, 400))
+    tree.links.new(_multiply(tree, image.outputs['Color'], info.diffuse, (-250, 400)), bsdf.inputs['Base Color'])
+    tree.links.new(image.outputs['Alpha'], bsdf.inputs['Alpha'])
+    if "TexSlot3" in info.textures:
+        normal = _image(tree, info.textures["TexSlot3"], file_extension, 'Non-Color', (-600, 0))
+        group = _node(tree, 'ShaderNodeGroup', {0: normal.outputs['Color']}, node_tree=normal_group(), location=(-250, 0))
+        tree.links.new(group.outputs[0], bsdf.inputs['Normal'])
+
+
 def build_hard_surface(material, info, palette_name, file_extension):
     """A Principled material from a sc_materials.HardSurface: its Primary layer, with the Wear
     layer showing through where the vertex alpha's wear mask says, tinted by the ship's palette
@@ -623,7 +645,7 @@ def build_hard_surface(material, info, palette_name, file_extension):
         tree.links.new(normal.outputs[0], bsdf.inputs['Normal'])
 
 
-REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw", "hardsurface", "glasspbr"}
+REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw", "hardsurface", "glasspbr", "meshdecal"}
 
 
 def _read_mtl(path):
@@ -709,6 +731,8 @@ def _build_from_mtl(material, material_xml, mtl, file_extension):
         create_nodraw_shader_material(material_xml, material, file_extension)
     elif shader == "glass":
         build_glass(material, info, file_extension)
+    elif shader == "meshdecal":
+        build_mesh_decal(material, info, file_extension)
     elif shader in ("hardsurface", "glasspbr"):
         root = _load_mtl(mtl)
         palette = sc_materials.default_palette(root) if root is not None else ""

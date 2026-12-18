@@ -34,6 +34,16 @@ SHIP_MTL = """<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/Tint
    <Textures><Texture Map="TexSlot2" File="Textures/glass/canopy_ddna.tif"/></Textures>
   </Material>
   <Material Name="headlight_glass" Shader="GlassPBR" StringGenMask="%NORMAL_MAP" Diffuse="0.03,0.03,0.03"/>
+  <Material Name="decals" Shader="MeshDecal" StringGenMask="%DIFFUSE_MAP%VERTDATA" Diffuse="0.5,0.5,0.5">
+   <Textures><Texture Map="TexSlot1" File="Textures/decals/text_diff.tif"/></Textures>
+  </Material>
+  <Material Name="pom" Shader="MeshDecal" StringGenMask="%DIFFUSE_MAP%VERTDATA" Diffuse="1,1,1">
+   <Textures><Texture Map="TexSlot1" File="Textures/decals/lines_diff.tif"/>
+    <Texture Map="TexSlot3" File="Textures/decals/lines_ddna.tif"/></Textures>
+  </Material>
+  <Material Name="stencil" Shader="MeshDecal" StringGenMask="%VERTDATA%STENCIL_MAP">
+   <Textures><Texture Map="TexSlot7" File="$TintPaletteDecal"/></Textures>
+  </Material>
  </SubMaterials>
 </Material>"""
 
@@ -64,6 +74,8 @@ class HardSurfaceTestCase(unittest.TestCase):
             for suffix in ("diff", "ddna", "blend", "spec"):
                 self.write(f"Textures/layers/{stem}_{suffix}.dds", "dds")
         self.write("Textures/glass/canopy_ddna.dds", "dds")
+        for name in ("text_diff", "lines_diff", "lines_ddna"):
+            self.write(f"Textures/decals/{name}.dds", "dds")
 
     def tearDown(self):
         self.folder.cleanup()
@@ -136,6 +148,28 @@ class TestGlassPBR(HardSurfaceTestCase):
         [clear] = self.nodes(material, 'BSDF_TRANSPARENT')
         self.assertFalse(clear.inputs['Color'].links)
         self.assertAlmostEqual(0.03, clear.inputs['Color'].default_value[0], places=5)
+
+
+class TestMeshDecal(HardSurfaceTestCase):
+    def test_a_decal_is_its_diffuse_map_blended_over_by_its_alpha(self):
+        material = self.build("decals")
+        [bsdf] = self.nodes(material, 'BSDF_PRINCIPLED')
+        [alpha] = bsdf.inputs['Alpha'].links
+        self.assertEqual(("text_diff.dds", "Alpha"), (os.path.basename(alpha.from_node.image.filepath),
+                                                      alpha.from_socket.name))
+        self.assertEqual('BLENDED', material.surface_render_method)
+
+    def test_a_decal_uses_its_normal_map(self):
+        material = self.build("pom")
+        self.assertEqual(["lines_ddna.dds", "lines_diff.dds"], self.images(material))
+        [bsdf] = self.nodes(material, 'BSDF_PRINCIPLED')
+        self.assertTrue(bsdf.inputs['Normal'].links)
+
+    def test_a_decal_drawn_from_a_runtime_texture_is_invisible(self):
+        material = self.build("stencil")
+        self.assertEqual([], self.images(material))
+        [bsdf] = self.nodes(material, 'BSDF_PRINCIPLED')
+        self.assertEqual(0.0, bsdf.inputs['Alpha'].default_value)
 
 
 class TestPalette(HardSurfaceTestCase):

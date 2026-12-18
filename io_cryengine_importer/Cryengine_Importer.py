@@ -28,7 +28,7 @@ import bpy.types
 import bpy.utils
 import mathutils
 
-from . import animations, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
+from . import animations, character_import, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -803,6 +803,27 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
     if auto_save_file and level is not None and not bpy.path.abspath("//"):
         blend_path = os.path.join(os.path.dirname(path), level + ".blend")
+        print("Saving " + blend_path)
+        bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=True)
+    return report
+
+
+def import_character(context, *, use_dds=True, use_tif=False, auto_save_file=True,
+                     convert_models=True, facial_poses=True, path):
+    """Import a character (.cdf), or a lone .skin or .chr, onto one armature."""
+    report = ImportReport()
+    basedir = get_base_dir(path)
+    if basedir is None:
+        report.fail(f"{path} is not under an Objects directory. Import the character from the game files.")
+        return report
+    set_viewport_shading()
+    constants.basedir = basedir
+    constants.texture_extension = ".tif" if use_tif else ".dds"
+    name = character_import.import_character(
+        path, basedir, report, converter=converter_command(context, report) if convert_models else None,
+        facial_poses=facial_poses)
+    if auto_save_file and name is not None and not bpy.path.abspath("//"):
+        blend_path = os.path.join(os.path.dirname(path), name + ".blend")
         print("Saving " + blend_path)
         bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=True)
     return report

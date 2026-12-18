@@ -97,7 +97,8 @@ def conversion_reason(source_path, usda_path):
 
 
 def run_converter(command, sources, gamedir, progress=None):
-    """Convert sources (.cgf/.cga paths) to .usda next to them in one converter run.
+    """Convert sources (.cgf/.cga paths) to .usda next to them in one converter run,
+    combining the split .dds textures their materials use (-ut) in place.
     progress(n) is called as each file is reported converted. Returns (converted,
     failed): a source counts as converted if its .usda was written during the run,
     since the converter exits non-zero when any one file fails. Raises OSError if
@@ -109,7 +110,7 @@ def run_converter(command, sources, gamedir, progress=None):
         listfile = os.path.join(folder, "models.txt")
         with open(listfile, "w", encoding="utf-8") as f:
             f.write("\n".join(sources) + "\n")
-        process = subprocess.Popen([*command, "@" + listfile, "-usd", "-gamedir", gamedir],
+        process = subprocess.Popen([*command, "@" + listfile, "-usd", "-ut", "-gamedir", gamedir],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         done = 0
         for line in process.stdout:

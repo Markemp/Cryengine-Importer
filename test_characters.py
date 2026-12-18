@@ -1,0 +1,159 @@
+import sys
+import unittest
+import xml.etree.ElementTree as ET
+from unittest.mock import MagicMock
+
+# Mock Blender modules so the package imports without Blender
+bpy_mock = MagicMock()
+bpy_mock.types.Operator = type("Operator", (), {})
+bpy_mock.types.Panel = type("Panel", (), {})
+sys.modules["bpy"] = bpy_mock
+sys.modules["bpy.types"] = bpy_mock.types
+sys.modules["bpy.utils"] = bpy_mock.utils
+sys.modules["bpy.props"] = MagicMock()
+bpy_extras_mock = MagicMock()
+bpy_extras_mock.io_utils.ImportHelper = type("ImportHelper", (), {})
+bpy_extras_mock.io_utils.orientation_helper = lambda **kw: lambda cls: cls
+sys.modules["bpy_extras"] = bpy_extras_mock
+sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
+sys.modules["mathutils"] = MagicMock()
+sys.modules["rna_prop_ui"] = MagicMock()
+
+from io_cryengine_importer.characters import Attachment, Character, load_character, parse_cdf, parse_poses, pose_label
+
+HEAD = """<CharacterDefinition>
+ <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
+ <AttachmentList>
+  <Attachment Type="CA_SKIN" AName="mainFace" Binding="objects/characters/head/face.skin"
+              Material="objects/characters/head/face_mat.mtl" Flags="0"/>
+  <Attachment AName="helmet" Type="CA_BONE" Rotation="0.5,0.5,0.5,0.5" Position="1,2,3" BoneName="Bip01 Head"
+              Binding="objects/characters/helmet.cgf" Flags="0"/>
+  <Attachment AName="vulnerable1" Type="CA_FACE" Rotation="1,0,0,0" Position="6,2,13" BoneName="" Binding="" Flags="0"/>
+ </AttachmentList>
+</CharacterDefinition>"""
+
+
+def element(text):
+    return ET.fromstring(text)
+
+
+class TestParseCdf(unittest.TestCase):
+    def test_model_and_attachments(self):
+        character = parse_cdf(element(HEAD))
+        self.assertEqual(character.model, "objects/characters/head/head.chr")
+        self.assertEqual(character.material, "objects/characters/head/skeleton_nodraw.mtl")
+        skin, helmet, face = character.attachments
+        self.assertEqual(skin, Attachment(name="mainFace", kind="CA_SKIN", binding="objects/characters/head/face.skin",
+                                          material="objects/characters/head/face_mat.mtl"))
+        self.assertEqual(helmet.bone, "Bip01 Head")
+        self.assertEqual(helmet.position, (1.0, 2.0, 3.0))
+        self.assertEqual(helmet.rotation, (0.5, 0.5, 0.5, 0.5))  # w, x, y, z
+        self.assertEqual((face.kind, face.binding), ("CA_FACE", ""))
+
+    def test_backslashes_become_slashes(self):
+        character = parse_cdf(element(r"""<CharacterDefinition><Model File="objects\a\b.chr"/>
+            <AttachmentList><Attachment Type="CA_SKIN" AName="s" Binding="objects\a\s.skin"/></AttachmentList>
+            </CharacterDefinition>"""))
+        self.assertEqual(character.model, "objects/a/b.chr")
+        self.assertEqual(character.attachments[0].binding, "objects/a/s.skin")
+
+    def test_no_model_or_attachments(self):
+        self.assertEqual(parse_cdf(element("<CharacterDefinition/>")), Character(model=None, material=None, attachments=()))
+
+
+class TestGroup(unittest.TestCase):
+    def group(self, kind, binding="objects/x.skin"):
+        return Attachment(name="a", kind=kind, binding=binding).group
+
+    def test_groups(self):
+        self.assertEqual(self.group("CA_SKIN"), "skin")
+        self.assertEqual(self.group("CA_VCLOTH"), "skin")  # Rendered cloth: a skinned mesh
+        self.assertEqual(self.group("CA_BONE", "objects/x.cgf"), "bone")
+        for kind in ("CA_PROX", "CA_PROW", "CA_CLOTH", "CA_CLOTH_COLLISION"):
+            self.assertEqual(self.group(kind), "physics", kind)
+
+    def test_nothing_to_import(self):
+        self.assertIsNone(self.group("CA_FACE", ""))     # A socket with no model
+        self.assertIsNone(self.group("CA_BONE", ""))
+        self.assertIsNone(self.group("_CA_SKIN"))        # Disabled in the game's files
+        self.assertIsNone(self.group("CA_SKIN", "objects/x.mtl"))  # Not a model
+
+
+class TestLoadCharacter(unittest.TestCase):
+    def reader(self, files):
+        self.read = []
+
+        def read(path):
+            self.read.append(path)
+            return element(files[path]) if path in files else None
+        return read
+
+    def test_nested_cdf_becomes_a_child_character(self):
+        files = {"objects/mech.cdf": """<CharacterDefinition><Model File="objects/mech.chr"/><AttachmentList>
+                    <Attachment Type="CA_BONE" AName="cockpit" BoneName="COCKPIT" Binding="objects/cockpit.cdf"/>
+                    <Attachment Type="CA_BONE" AName="arm" BoneName="arm" Binding="objects/arm.cga"/>
+                 </AttachmentList></CharacterDefinition>""",
+                 "objects/cockpit.cdf": """<CharacterDefinition><Model File="objects/cockpit.chr"/></CharacterDefinition>"""}
+        character, problems = load_character("objects/mech.cdf", self.reader(files))
+        cockpit, arm = character.attachments
+        self.assertEqual(cockpit.child.model, "objects/cockpit.chr")
+        self.assertIsNone(arm.child)
+        self.assertEqual(problems, [])
+
+    def test_case_insensitive_cdf_extension(self):
+        files = {"a.cdf": """<CharacterDefinition><AttachmentList>
+                    <Attachment Type="CA_BONE" AName="b" BoneName="x" Binding="B.CDF"/></AttachmentList></CharacterDefinition>""",
+                 "B.CDF": "<CharacterDefinition/>"}
+        character, _ = load_character("a.cdf", self.reader(files))
+        self.assertIsNotNone(character.attachments[0].child)
+
+    def test_missing_top_level_file(self):
+        self.assertEqual(load_character("objects/none.cdf", self.reader({})), (None, ["objects/none.cdf: not found"]))
+
+    def test_missing_nested_cdf_is_a_problem_not_a_failure(self):
+        files = {"a.cdf": """<CharacterDefinition><AttachmentList>
+                    <Attachment Type="CA_BONE" AName="b" BoneName="x" Binding="gone.cdf"/></AttachmentList></CharacterDefinition>"""}
+        character, problems = load_character("a.cdf", self.reader(files))
+        self.assertIsNone(character.attachments[0].child)
+        self.assertEqual(problems, ["gone.cdf: not found"])
+
+    def test_unreadable_nested_cdf_is_a_problem(self):
+        files = {"a.cdf": """<CharacterDefinition><AttachmentList>
+                    <Attachment Type="CA_BONE" AName="b" BoneName="x" Binding="bad.cdf"/></AttachmentList></CharacterDefinition>"""}
+        read = self.reader(files)
+
+        def broken(path):
+            if path == "bad.cdf":
+                raise ET.ParseError("mismatched tag: line 17, column 3")
+            return read(path)
+        character, problems = load_character("a.cdf", broken)
+        self.assertIsNone(character.attachments[0].child)
+        self.assertEqual(problems, ["bad.cdf: unreadable (mismatched tag: line 17, column 3)"])
+
+    def test_cycles_stop(self):
+        files = {"a.cdf": """<CharacterDefinition><AttachmentList>
+                    <Attachment Type="CA_BONE" AName="b" BoneName="x" Binding="b.cdf"/></AttachmentList></CharacterDefinition>""",
+                 "b.cdf": """<CharacterDefinition><AttachmentList>
+                    <Attachment Type="CA_BONE" AName="a" BoneName="x" Binding="A.cdf"/></AttachmentList></CharacterDefinition>"""}
+        character, problems = load_character("a.cdf", self.reader(files))
+        self.assertIsNone(character.attachments[0].child.attachments[0].child)
+        self.assertEqual(problems, ["A.cdf: includes itself"])
+
+
+class TestPoses(unittest.TestCase):
+    def test_deltas_per_pose(self):
+        poses = parse_poses(element("""<Head Name="h"><Poses>
+            <Pose Name="FA_POSE_C_jawDrop"><JointDelta Name="jaw" DeltaR="0.1,0,0" DeltaT="0,0,-0.01"/>
+                                         <JointDelta Name="lip" DeltaR="0,0.2,0"/></Pose>
+            <Pose Name="FA_POSE_C_placeholder01"/></Poses></Head>"""))
+        self.assertEqual(poses, {"FA_POSE_C_jawDrop": [("jaw", (0.0, 0.0, -0.01), (0.1, 0.0, 0.0)),
+                                                        ("lip", (0.0, 0.0, 0.0), (0.0, 0.2, 0.0))],
+                                 "FA_POSE_C_placeholder01": []})
+
+    def test_label_drops_the_prefix(self):
+        self.assertEqual(pose_label("FA_POSE_L_smileOpen"), "L_smileOpen")
+        self.assertEqual(pose_label("L_blink"), "L_blink")  # Henry's file has no prefix
+
+
+if __name__ == "__main__":
+    unittest.main()

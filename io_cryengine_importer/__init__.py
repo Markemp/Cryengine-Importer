@@ -52,9 +52,10 @@ def _selected_file_ok(op):
     selected the operator gets '<folder>\\.ext' or a folder. Reject anything
     but an existing file of the importer's type before touching the scene."""
     path = op.properties.filepath
-    if os.path.isfile(path) and path.lower().endswith(op.filename_ext):
+    extensions = getattr(op, "extensions", (op.filename_ext,))
+    if os.path.isfile(path) and path.lower().endswith(extensions):
         return True
-    op.report({'ERROR'}, f"Select a {op.filename_ext} file to import.")
+    op.report({'ERROR'}, f"Select a {' / '.join(extensions)} file to import.")
     return False
 
 bl_info = {
@@ -469,6 +470,54 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         layout.prop(self, "entities")
         layout.prop(self, "auto_save_file")
 
+class CharacterImporter(bpy.types.Operator, ImportHelper):
+    """Import a CryEngine character (.cdf), or a lone .skin or .chr, onto one armature"""
+    bl_idname = "import_scene.cryengine_character"
+    bl_label = "Import Cryengine Character"
+    bl_options = {'PRESET', 'UNDO'}
+    filename_ext = ".cdf"
+    extensions = (".cdf", ".skin", ".chr")
+    filter_glob: StringProperty(default="*.cdf;*.skin;*.chr", options={'HIDDEN'})
+
+    texture_type: EnumProperty(
+        name="Texture Type",
+        description="Identify the type of texture file imported into the Texture nodes.",
+        items=(('ON', "DDS", "Reference DDS files for textures."),
+               ('OFF', "TIF", "Reference TIF files for textures.")))
+    convert_models: BoolProperty(
+        name="Convert Models",
+        description="Convert models whose .usda is missing or from an older converter with Cryengine "
+                    "Converter (set in the add-on preferences, or found automatically)",
+        default=True)
+    facial_poses: BoolProperty(
+        name="Facial Poses",
+        description="Add a head's facial poses (<head>_poses.xml, KCD2) as shape keys",
+        default=True)
+    auto_save_file: BoolProperty(
+        name="Save File",
+        description="Save the .blend next to the character",
+        default=True)
+
+    def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
+        use_tif = self.texture_type == 'OFF'
+        report = Cryengine_Importer.import_character(
+            context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
+            convert_models=self.convert_models, facial_poses=self.facial_poses, path=self.properties.filepath)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+    def draw(self, context):
+        layout = self.layout
+        box = layout.box()
+        box.label(text="Select texture type")
+        box.row().prop(self, "texture_type", expand=True)
+        layout.prop(self, "convert_models")
+        layout.prop(self, "facial_poses")
+        layout.prop(self, "auto_save_file")
+
+
 class AnimationImportModal(bpy.types.Operator):
     """Import animations one at a time with progress feedback."""
     bl_idname = "import_scene.cryassets_anims"
@@ -624,6 +673,9 @@ def menu_func_asset_import(self, context):
 def menu_func_prefab_import(self, context):
     self.layout.operator(PrefabImporter.bl_idname, text="Import Cryengine Prefab")
 
+def menu_func_character_import(self, context):
+    self.layout.operator(CharacterImporter.bl_idname, text="Import Cryengine Character")
+
 def menu_func_level_import(self, context):
     self.layout.operator(LevelImporter.bl_idname, text="Import Cryengine Level")
 
@@ -634,6 +686,7 @@ classes = (
      MechImporter,
      PrefabImporter,
      LevelImporter,
+     CharacterImporter,
      AnimationImportModal,
      SnapIkToFk,
      BakePathSpeed,
@@ -648,12 +701,14 @@ def register():
     bpy.types.TOPBAR_MT_file_import.append(menu_func_mech_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_prefab_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_level_import)
+    bpy.types.TOPBAR_MT_file_import.append(menu_func_character_import)
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_asset_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_mech_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_prefab_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_level_import)
+    bpy.types.TOPBAR_MT_file_import.remove(menu_func_character_import)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

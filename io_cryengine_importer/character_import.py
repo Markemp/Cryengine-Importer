@@ -1,0 +1,316 @@
+"""Import a character (.cdf) into Blender: one armature, the .chr skeleton plus the
+extra bones its skins bring (KCD2 faces), with every skin bound to it, models and
+nested characters carried by bones, and physics proxies set aside."""
+
+import os
+import re
+
+import bpy
+from mathutils import Euler, Matrix, Quaternion
+
+from . import characters, constants, conversion, converter as cry_converter, materials, utilities
+from .CryXmlB.CryXmlReader import CryXmlSerializer
+
+NODRAW = "nodraw"  # A .chr whose model material is nodraw only carries the skeleton
+PLACEHOLDER_VERTICES = 3  # A .chr's lone triangle: the engine's stand-in for "no mesh"
+_BLENDER_SUFFIX = re.compile(r"\.\d{3}$")  # What Blender adds to a second material of the same name
+POSES_SUFFIX = "_poses.xml"  # Next to a head skin (KCD2): its facial poses
+MOVED = 1e-6  # Metres a vertex must move for a pose to give a mesh a shape key
+
+
+def import_character(path, basedir, report, converter=None, facial_poses=True):
+    """Import the .cdf, .skin or .chr at path (under the game folder basedir) into a
+    collection named after it. converter (a command list) first converts its models
+    whose .usda is missing or outdated; facial_poses adds a head's poses as shape
+    keys. Returns the name, or None after report.fail()."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    relative = os.path.relpath(path, basedir).replace("\\", "/")
+    if relative.lower().endswith(".cdf"):
+        character, problems = characters.load_character(relative, lambda game_path: _read_xml(basedir, game_path))
+        for problem in problems:
+            report.add_warning(problem)
+    else:
+        character = _lone_character(relative, name)
+    if character is None or not character.model:
+        report.fail(f"{relative}: no character model (.chr) to import")
+        return None
+    conversion.convert_models(_needs_converting(character, basedir), basedir, converter, report)
+    root = bpy.data.collections.new(name)
+    bpy.context.scene.collection.children.link(root)
+    if _build(character, name, root, basedir, report, facial_poses) is None:
+        report.fail(f"{character.model}: no skeleton in {_usd_path(basedir, character.model)}; convert it first")
+        bpy.data.collections.remove(root)
+        return None
+    _share_materials(root)
+    return name
+
+
+def _share_materials(root):
+    """Parts converted separately each bring their own copy of a material they share
+    (whitebox.001, .002, ...): point them all at the first and drop the copies."""
+    copies = set()
+    for obj in root.all_objects:
+        for slot in obj.material_slots:
+            material = slot.material
+            original = material and bpy.data.materials.get(_BLENDER_SUFFIX.sub("", material.name))
+            if original is not None and original is not material:
+                slot.material = original
+                copies.add(material)
+    for material in copies:
+        if material.users == 0:
+            bpy.data.materials.remove(material)
+
+
+def _lone_character(relative, name):
+    """A .chr on its own is its skeleton; a .skin brings its own skeleton too, so it
+    is both the model (its mesh dropped, as if nodraw) and its one skin."""
+    if relative.lower().endswith(".skin"):
+        return characters.Character(model=relative, material=NODRAW, attachments=(
+            characters.Attachment(name=f"{name}_mesh", kind="CA_SKIN", binding=relative),))
+    return characters.Character(model=relative, material=None, attachments=())
+
+
+def _needs_converting(character, basedir):
+    """Source paths of the character's models (nested characters included) whose
+    .usda is missing or outdated. Sources not on disk are left to the import's report."""
+    sources = {character.model} | {a.binding for a in character.attachments if a.group and not a.is_character}
+    todo = [os.path.normpath(os.path.join(basedir, s)) for s in sorted(sources)]
+    todo = [s for s in todo if cry_converter.conversion_reason(s, os.path.splitext(s)[0] + ".usda")]
+    for attachment in character.attachments:
+        if attachment.child:
+            todo += [s for s in _needs_converting(attachment.child, basedir) if s not in todo]
+    return todo
+
+
+def _build(character, name, root, basedir, report, facial_poses=True):
+    """The character's armature, named name, with its skins and attachments, in root;
+    None (nothing left behind) if its .chr has no skeleton."""
+    imported = _import_usd(_usd_path(basedir, character.model)) if character.model else None
+    armature = next((o for o in imported or () if o.type == 'ARMATURE'), None)
+    if armature is None:
+        for obj in imported or ():
+            bpy.data.objects.remove(obj, do_unlink=True)
+        return None
+    _move_to(armature, root)
+    for mesh in (o for o in imported if o.type == 'MESH'):
+        if NODRAW in os.path.basename(character.material or "").lower() or len(mesh.data.vertices) <= PLACEHOLDER_VERTICES:
+            bpy.data.objects.remove(mesh, do_unlink=True)
+        else:
+            mesh.name = f"{name}_mesh"
+            _bind(mesh, armature)
+            _move_to(mesh, root)
+    armature.name = armature.data.name = name  # After the .chr's own mesh, which has the same name, is gone
+
+    for attachment in character.attachments:
+        if attachment.group == "skin":
+            _add_skin(attachment, armature, root, basedir, report)
+        elif attachment.group == "bone":
+            _add_bone_attachment(attachment, armature, root, root, basedir, report, facial_poses)
+        elif attachment.group == "physics":
+            _add_bone_attachment(attachment, armature, _physics_collection(root), root, basedir, report, facial_poses)
+        elif attachment.kind == "CA_FACE" and attachment.binding:
+            report.add_skipped(attachment.name, "CA_FACE (pinned to the skin's surface) isn't supported")
+    for attachment in character.attachments if facial_poses else ():
+        if attachment.group == "skin":
+            poses = _read_xml(basedir, os.path.splitext(attachment.binding)[0] + POSES_SUFFIX)
+            if poses is not None:
+                _bake_poses(characters.parse_poses(poses), armature)
+    return armature
+
+
+def _bake_poses(poses, armature):
+    """A shape key per facial pose on each mesh it moves: the pose's joint deltas
+    applied to the armature, the deformed mesh stored relative to rest."""
+    joints = {name for deltas in poses.values() for name, _, _ in deltas}
+    meshes = [o for o in armature.children if o.type == 'MESH' and any(g.name in joints for g in o.vertex_groups)]
+    rest = {mesh: _deformed(mesh) for mesh in meshes}
+    for name, deltas in poses.items():
+        posed = [(armature.pose.bones[bone.name], t, r) for joint, t, r in deltas if (bone := _find_bone(armature, joint))]
+        if not posed:
+            continue
+        for pose_bone, t, r in posed:
+            pose_bone.matrix_basis = Matrix.Translation(t) @ Euler(r, 'XYZ').to_matrix().to_4x4()
+        bpy.context.view_layer.update()
+        for mesh in meshes:
+            moved = [p - q for p, q in zip(_deformed(mesh), rest[mesh])]
+            if max(m.length for m in moved) > MOVED:
+                if mesh.data.shape_keys is None:
+                    mesh.shape_key_add(name="Basis", from_mix=False)
+                key = mesh.shape_key_add(name=characters.pose_label(name), from_mix=False)
+                key.value = 0.0  # New keys start at 1: on, it would leak into the next pose
+                for point, offset in zip(key.data, moved):
+                    point.co += offset
+        for pose_bone, _, _ in posed:
+            pose_bone.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
+
+def _deformed(mesh):
+    """The mesh's vertex positions as its modifiers (the armature) leave them."""
+    evaluated = mesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    data = evaluated.to_mesh()
+    positions = [v.co.copy() for v in data.vertices]
+    evaluated.to_mesh_clear()
+    return positions
+
+
+def _add_bone_attachment(attachment, armature, collection, root, basedir, report, facial_poses):
+    """A model, or a nested character, carried by one of the armature's bones."""
+    if attachment.is_character:
+        child = attachment.child and _build(attachment.child, attachment.name, root, basedir, report, facial_poses)
+        if child is None:
+            report.add_skipped(attachment.name, f"{attachment.binding} could not be imported")
+            return
+        placed = [child]
+    else:
+        usda = _usd_path(basedir, attachment.binding)
+        imported = _import_usd(usda)
+        if imported is None:
+            report.add_skipped(attachment.name, f"no .usda for {attachment.binding}")
+            return
+        for skeleton in [o for o in imported if o.type == 'ARMATURE']:
+            imported.remove(skeleton)
+            bpy.data.objects.remove(skeleton, do_unlink=True)
+        for obj in imported:
+            obj.name = attachment.name if len(imported) == 1 else f"{attachment.name}_{obj.name}"
+            _move_to(obj, collection)
+        materials.rebuild_usd_materials(usda, imported, constants.texture_extension)
+        if attachment.material:
+            materials.apply_mtl_override(usda, imported, os.path.join(basedir, attachment.material),
+                                         constants.texture_extension)
+        placed = [o for o in imported if o.parent is None]
+    bone = _find_bone(armature, attachment.bone)
+    if attachment.bone and bone is None:
+        report.add_warning(f"{attachment.name}: {armature.name} has no bone {attachment.bone}")
+    where = _attachment_matrix(attachment, armature, bone)
+    for obj in placed:
+        file_space = obj.matrix_world.copy()
+        obj.parent = armature
+        if bone is not None:
+            obj.parent_type, obj.parent_bone = 'BONE', bone.name
+        obj.matrix_world = where @ file_space
+    report.add_imported(attachment.name)
+
+
+def _find_bone(armature, name):
+    """The armature's bone called name, in any case (the engine ignores it), or None."""
+    if not name:
+        return None
+    return armature.data.bones.get(name) or next(
+        (b for b in armature.data.bones if b.name.lower() == name.lower()), None)
+
+
+def _attachment_matrix(attachment, armature, bone):
+    """Where the attachment goes: its own character-space transform (MWO, Crysis), or
+    else its bone's rest transform (KCD2 slots give none)."""
+    if attachment.position or attachment.rotation:
+        local = Matrix.Translation(attachment.position or (0, 0, 0)) @ \
+            Quaternion(attachment.rotation or (1, 0, 0, 0)).to_matrix().to_4x4()
+    else:
+        local = bone.matrix_local if bone is not None else Matrix.Identity(4)
+    return armature.matrix_world @ local
+
+
+def _physics_collection(root):
+    """root's "<root> Physics" collection, excluded from the view layer."""
+    name = f"{root.name} Physics"
+    collection = root.children.get(name)
+    if collection is None:
+        collection = bpy.data.collections.new(name)
+        root.children.link(collection)
+        layer = _layer_collection(bpy.context.view_layer.layer_collection, collection)
+        if layer is not None:
+            layer.exclude = True
+    return collection
+
+
+def _layer_collection(layer, collection):
+    if layer.collection == collection:
+        return layer
+    return next((found for child in layer.children if (found := _layer_collection(child, collection))), None)
+
+
+def _add_skin(attachment, armature, root, basedir, report):
+    usda = _usd_path(basedir, attachment.binding)
+    imported = _import_usd(usda)
+    if imported is None:
+        report.add_skipped(attachment.name, f"no .usda for {attachment.binding}")
+        return
+    meshes = [o for o in imported if o.type == 'MESH']
+    for skeleton in (o for o in imported if o.type == 'ARMATURE'):
+        _merge_bones(armature, skeleton)
+        bpy.data.objects.remove(skeleton, do_unlink=True)
+    for mesh in meshes:
+        mesh.name = attachment.name if len(meshes) == 1 else f"{attachment.name}_{mesh.name}"
+        _bind(mesh, armature)
+        _move_to(mesh, root)
+    materials.rebuild_usd_materials(usda, meshes, constants.texture_extension)
+    if attachment.material:
+        materials.apply_mtl_override(usda, meshes, os.path.join(basedir, attachment.material),
+                                     constants.texture_extension)
+    report.add_imported(attachment.name)
+
+
+def _merge_bones(armature, skeleton):
+    """Add the skeleton's bones the armature lacks, at their rest pose, under the
+    bone of the same name as their parent."""
+    missing = [b for b in skeleton.data.bones if b.name not in armature.data.bones]
+    if not missing:
+        return
+    to_armature = armature.matrix_world.inverted() @ skeleton.matrix_world
+    bpy.context.view_layer.objects.active = armature
+    bpy.ops.object.mode_set(mode='EDIT')
+    edit_bones = armature.data.edit_bones
+    for bone in sorted(missing, key=lambda b: len(b.parent_recursive)):
+        edit_bone = edit_bones.new(bone.name)
+        edit_bone.head, edit_bone.tail = (0, 0, 0), (0, bone.length, 0)
+        edit_bone.matrix = to_armature @ bone.matrix_local
+        if bone.parent:
+            edit_bone.parent = edit_bones.get(bone.parent.name)
+    bpy.ops.object.mode_set(mode='OBJECT')
+
+
+def _bind(mesh, armature):
+    """Deform the mesh with the armature, keeping where it is."""
+    world = mesh.matrix_world.copy()
+    mesh.parent = armature
+    mesh.matrix_world = world
+    modifiers = [m for m in mesh.modifiers if m.type == 'ARMATURE']
+    if not modifiers:
+        modifiers = [mesh.modifiers.new("Armature", 'ARMATURE')]
+    for modifier in modifiers:
+        modifier.object = armature
+
+
+def _import_usd(path):
+    """The objects a .usda adds, without the USD import's container empties (their
+    transforms kept), or None if there is no such file."""
+    if not os.path.isfile(path):
+        return None
+    before = set(bpy.data.objects)
+    utilities.import_usd(path, import_skeletons=True, import_meshes=True, import_materials=True,
+                         import_usd_preview=True)
+    new = [o for o in bpy.data.objects if o not in before]
+    worlds = {o: o.matrix_world.copy() for o in new if o.type != 'EMPTY'}
+    kept = utilities.cleanup_usd_import(new)
+    for obj in kept:
+        obj.matrix_world = worlds[obj]
+    return kept
+
+
+def _move_to(obj, collection):
+    for other in list(obj.users_collection):
+        other.objects.unlink(obj)
+    collection.objects.link(obj)
+
+
+def _usd_path(basedir, game_path):
+    return os.path.normpath(os.path.join(basedir, os.path.splitext(game_path)[0] + ".usda"))
+
+
+def _read_xml(basedir, game_path):
+    path = os.path.join(basedir, game_path)
+    if not os.path.isfile(path):
+        return None
+    root = CryXmlSerializer().read_file(path)
+    return root.getroot() if hasattr(root, "getroot") else root

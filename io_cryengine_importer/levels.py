@@ -24,7 +24,7 @@ import os
 import bpy
 import numpy as np
 
-from . import converter as cry_converter, instancing, level_pak, mission, terrain, terrain_dat
+from . import conversion, converter as cry_converter, instancing, level_pak, mission, terrain, terrain_dat
 from .collections import _find_layer_collection
 from .placements import flatten, in_region, placements_from_terrain, region_square, use_instances
 from .prefabs import _make_light, override_mtl_path
@@ -137,9 +137,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
 
 def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report):
     """Convert the placed models whose .usda is missing or outdated, in one converter
-    run, first unpacking the level's own models from the pak. Without a converter,
-    one warning says how many need it. Failures are one warning; they import with
-    their old .usda, or as boxes if they have none."""
+    run, first unpacking the level's own models from the pak (see
+    conversion.convert_models). Failures import with their old .usda, or as boxes."""
     sources = {}
     for placement in placements:
         sources.setdefault(model_path(placement), placement.mesh.replace("\\", "/"))
@@ -153,29 +152,7 @@ def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, 
             return not os.path.isfile(usda)  # Still in the pak (only unpacked with a converter)
         return cry_converter.conversion_reason(path, usda) is not None
 
-    todo = [path for path in sources if needs_converting(path)]
-    if not todo:
-        return
-    if not converter:
-        report.add_warning(f"{len(todo)} models need converting (no .usda, or one from an older converter); "
-                           f"set up Cryengine Converter {'.'.join(map(str, cry_converter.MINIMUM_VERSION))} "
-                           f"or newer in the add-on preferences to convert them on import")
-        return
-    window_manager = bpy.context.window_manager
-    window_manager.progress_begin(0, len(todo))
-    try:
-        converted, failed = cry_converter.run_converter(converter, todo, basedir, progress=window_manager.progress_update)
-    except OSError as e:
-        report.add_warning(f"Cryengine Converter could not be started: {e}")
-        return
-    finally:
-        window_manager.progress_end()
-    print(f"Converted {len(converted)} of {len(todo)} models")
-    if failed:
-        listed = ", ".join(os.path.relpath(path, basedir) for path in failed[:10])
-        more = f" and {len(failed) - 10} more" if len(failed) > 10 else ""
-        report.add_warning(f"Cryengine Converter could not convert {len(failed)} model"
-                           f"{'s' if len(failed) != 1 else ''}: {listed}{more}")
+    conversion.convert_models([path for path in sources if needs_converting(path)], basedir, converter, report)
 
 
 def _terrain_grids(data, tables, header, spacing, square):

@@ -37,15 +37,20 @@ def instance_record(index, quat, position, scale, tail=b"\0" * 8):
             + struct.pack("<8d", *quat, *position, scale) + tail)
 
 
-def soc_file(models, records, materials=(), palettes=()):
-    """A CrCh .soc holding one IncludedObjects chunk (0x10)."""
+def soc_file(models, records, materials=(), palettes=(), entities=None):
+    """A CrCh .soc holding an IncludedObjects chunk (0x10), and an entity chunk (0x4) if entities
+    (its XML, as bytes) is given."""
     body = b"".join(records)
     chunk = (struct.pack("<II", 0, len(models)) + name_slots(models)
              + struct.pack("<HH", len(materials), len(palettes)) + name_slots(materials) + name_slots(palettes)
              + bytes(28) + struct.pack("<I", len(body)) + body)
-    offset = 16 + 16
-    return (struct.pack("<4sIII", b"CrCh", 0x746, 1, 16)
-            + struct.pack("<HHIII", 0x10, 1, 1, len(chunk), offset) + chunk)
+    chunks = [(0x10, chunk)] + ([(0x4, entities)] if entities is not None else [])
+    offset = 16 + 16 * len(chunks)
+    table, body = b"", b""
+    for i, (kind, data) in enumerate(chunks):
+        table += struct.pack("<HHIII", kind, 1, i + 1, len(data), offset + len(body))
+        body += data
+    return struct.pack("<4sIII", b"CrCh", 0x746, len(chunks), 16) + table + body
 
 
 IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)

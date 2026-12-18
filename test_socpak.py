@@ -3,21 +3,32 @@
 Run: python test_socpak.py
 Fixtures are small zips written to a temp folder; no game data needed.
 """
-import importlib.util
 import math
 import os
 import struct
+import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import MagicMock
 
-# Loaded by path: the add-on folder on sys.path would shadow the standard library's collections.
-_spec = importlib.util.spec_from_file_location(
-    "socpak", os.path.join(os.path.dirname(os.path.abspath(__file__)), "io_cryengine_importer", "socpak.py"))
-socpak = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(socpak)
-read_socpak = socpak.read_socpak
-soc_brushes = socpak.soc_brushes
+# Mock Blender modules so the package imports without Blender
+bpy_mock = MagicMock()
+bpy_mock.types.Operator = type("Operator", (), {})
+bpy_mock.types.Panel = type("Panel", (), {})
+sys.modules["bpy"] = bpy_mock
+sys.modules["bpy.types"] = bpy_mock.types
+sys.modules["bpy.utils"] = bpy_mock.utils
+sys.modules["bpy.props"] = MagicMock()
+bpy_extras_mock = MagicMock()
+bpy_extras_mock.io_utils.ImportHelper = type("ImportHelper", (), {})
+bpy_extras_mock.io_utils.orientation_helper = lambda **kw: lambda cls: cls
+sys.modules["bpy_extras"] = bpy_extras_mock
+sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
+sys.modules["mathutils"] = MagicMock()
+sys.modules["rna_prop_ui"] = MagicMock()
+
+from io_cryengine_importer.socpak import SocEntity, read_socpak, soc_brushes, soc_entities
 
 from socpak_fixtures import IDENTITY, brush_record, instance_record, soc_file, write_socpak
 
@@ -75,6 +86,58 @@ class SocBrushesTests(unittest.TestCase):
     def test_a_soc_without_brushes_has_none(self):
         data = struct.pack("<4sIII", b"CrCh", 0x746, 0, 16)
         self.assertEqual([], soc_brushes(data))
+
+
+GEOM_ENTITY = """<Entity Name="notebook-002" Pos="1,2,3" Rotate="0.70710678,0,0,0.70710678" Scale="2,2,2"
+    EntityClass="GeomEntity" EntityClassGUID="01817445-e0c4-49a1-821d-e17740b5ffcc">
+  <PropertiesDataCore>
+    <EntityGeometryResource __type="SGeometryResourceParams">
+      <Geometry __type="SGeometryNodeParams">
+        <Geometry __type="SGeometryDataParams" Wear="0.0">
+          <Geometry __type="GlobalResourceGeometry" path="objects/props/notebook.cgf"/>
+          <Material __type="GlobalResourceMaterial" path=""/>
+        </Geometry>
+      </Geometry>
+    </EntityGeometryResource>
+  </PropertiesDataCore>
+</Entity>"""
+DOOR = """<Entity Name="door-001" Pos="0,5,0" EntityClass="Door_RN" EntityClassGUID="3c0fe485-6142-47b9-914f-8ceeca7395a8"
+    Material="Objects/Ships/Carrack/carrack_interior"><PropertiesDataCore/></Entity>"""
+AREA = """<Entity Name="shape" Pos="0,0,0" EntityClass="GenericShape" EntityClassGUID="11111111-6142-47b9-914f-8ceeca7395a8">
+  <AreaComponent><Entities><Entity EntityCryGUID="47558633-2831-d652-67e1-0614a9c8f787"/></Entities></AreaComponent>
+</Entity>"""
+
+
+def entities(*xml):
+    return ("<Entities>" + "".join(xml) + "</Entities>").encode()
+
+
+class SocEntitiesTests(unittest.TestCase):
+    def test_an_entitys_class_and_placement(self):
+        door, = soc_entities(soc_file([], [], entities=entities(DOOR)))
+        self.assertEqual(SocEntity("door-001", "Door_RN", "3c0fe485-6142-47b9-914f-8ceeca7395a8", "",
+                                   "Objects/Ships/Carrack/carrack_interior", (1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1, 0)), door)
+
+    def test_a_geom_entity_names_its_own_model_and_is_turned_and_scaled(self):
+        notebook, = soc_entities(soc_file([], [], entities=entities(GEOM_ENTITY)))
+        self.assertEqual("objects/props/notebook.cgf", notebook.geometry)
+        for got, want in zip(notebook.matrix, (0, -2, 0, 1, 2, 0, 0, 2, 0, 0, 2, 3)):  # 90 degrees about Z
+            self.assertAlmostEqual(want, got)
+
+    def test_paths_written_from_the_sc_root_are_made_game_relative(self):
+        # The Carrack's captain's monitor is "data/data/objects/...": a typo, but the game finds it
+        xml = GEOM_ENTITY.replace("objects/props/notebook.cgf", "data/Data/objects/props/notebook.cgf")
+        notebook, = soc_entities(soc_file([], [], entities=entities(xml)))
+        self.assertEqual("objects/props/notebook.cgf", notebook.geometry)
+        brush, = soc_brushes(soc_file(["Data/objects/a.cgf"], [brush_record(0, IDENTITY)]))
+        self.assertEqual("objects/a.cgf", brush.model)
+
+    def test_only_top_level_entities_count(self):
+        # An area shape lists the entities inside it by id
+        self.assertEqual(["shape"], [e.name for e in soc_entities(soc_file([], [], entities=entities(AREA)))])
+
+    def test_a_soc_without_entities_has_none(self):
+        self.assertEqual([], soc_entities(soc_file(["a.cgf"], [brush_record(0, IDENTITY)])))
 
 
 if __name__ == "__main__":

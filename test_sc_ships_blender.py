@@ -15,7 +15,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sc_fixtures import gladius_builder
+from sc_fixtures import GATLING_ID, NO_REF, Ref, gladius_builder
 from socpak_fixtures import IDENTITY, brush_record, soc_file, write_socpak
 from io_cryengine_importer.dataforge import open_dataforge
 from io_cryengine_importer import constants
@@ -136,7 +136,7 @@ class ShipTestCase(unittest.TestCase):
         constants.basedir = self.game  # as import_sc_ship sets it
         self.report = ImportReport()
         with open(os.path.join(self.game, "Game2.dcb"), "wb") as f:
-            f.write(gladius_builder(self.containers).b.build())
+            f.write(self.game_data().b.build())
         # The Gladius has no hardpoint_gun_right_wing bone: that gimbal can't be placed.
         self.model(GLADIUS, rig_usda("AEGS_Gladius", [
             ("AEGS_Gladius", I), ("AEGS_Gladius/Body", I), ("AEGS_Gladius/Body/hardpoint_gun_nose", NOSE),
@@ -155,6 +155,10 @@ class ShipTestCase(unittest.TestCase):
     def tearDown(self):
         self.dcb.close()
         self.folder.cleanup()
+
+    def game_data(self):
+        """The Game2.dcb to write, as an sc_fixtures.Game."""
+        return gladius_builder(self.containers)
 
     def model_file(self, path, text):
         with open(os.path.join(self.game, path), "w", encoding="utf-8") as f:
@@ -227,6 +231,17 @@ class TestLoadout(ShipTestCase):
         [gun] = self.on_port("hardpoint_class_2")
         self.assertEqual((gimbal, 'BONE', "hardpoint_weapon"), (gun.parent, gun.parent_type, gun.parent_bone))
         self.assertAlmostEqual((gun.matrix_world.translation - Vector((0, 5, 0.3))).length, 0, places=4)
+
+    def test_a_helper_name_the_converter_had_to_clean_is_still_found(self):
+        # USD names can't hold "$": the converter writes the gimbal's $hardpoint_weapon as _hardpoint_weapon
+        self.dcb.close()
+        with open(os.path.join(self.game, "Game2.dcb"), "wb") as f:
+            f.write(gladius_builder(gimbal_helper="$hardpoint_weapon").b.build())
+        self.dcb = open_dataforge(os.path.join(self.game, "Game2.dcb"))
+        self.model(GIMBAL, rig_usda("mount_gimbal_s2", [("mount", I), ("mount/_hardpoint_weapon", T((0, 0, 0.3)))]))
+        self.run_import()
+        self.assertEqual(["_hardpoint_weapon"], [o.parent_bone for o in self.on_port("hardpoint_class_2")
+                                                 if o.parent.name == "Mount_Gimbal_S3"][:1])
 
     def test_items_are_named_after_what_they_are(self):
         self.run_import()
@@ -317,6 +332,7 @@ TURNED = (0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0)  # 90 degrees about Z
 class TestInterior(ShipTestCase):
     """The Gladius with one object container, on its animated_interior bone 2 m forward."""
     containers = ((INTERIOR.lower(), (0, 0, 0), (0, 2, 0), "animated_interior"),)
+    entities = None  # The container's entity XML (bytes)
 
     def setUp(self):
         super().setUp()
@@ -328,7 +344,7 @@ class TestInterior(ShipTestCase):
         moved = (1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0)
         write_socpak(os.path.join(self.game, INTERIOR), {"interior.soc": soc_file(
             [SEAT.lower() + ".cgf", PANEL.lower() + ".cgf"],
-            [brush_record(0, IDENTITY), brush_record(0, moved), brush_record(1, TURNED)])})
+            [brush_record(0, IDENTITY), brush_record(0, moved), brush_record(1, TURNED)], entities=self.entities)})
 
     def interior(self):
         return bpy.data.collections.get("AEGS_Gladius interior")
@@ -380,6 +396,92 @@ class TestInterior(ShipTestCase):
             f.write(FAKE_CONVERTER)
         self.run_import(converter=[sys.executable, script])
         self.assertEqual(2, len(self.interior().objects))
+
+
+DOOR = "Objects/Doors/door_double_a"
+NOTEBOOK = "Objects/Props/notebook"
+DOOR_ID = "d0000000-0000-0000-0000-000000000001"
+CABINET_ID = "c0000000-0000-0000-0000-000000000002"
+SOC_ENTITIES = f"""<Entities>
+  <Entity Name="door-001" Pos="0,1,0" EntityClass="Door_RN" EntityClassGUID="{DOOR_ID}" Material="Objects/Doors/door_red"/>
+  <Entity Name="notebook-002" Pos="0.5,0,0" EntityClass="GeomEntity" EntityClassGUID="01817445-e0c4-49a1-821d-e17740b5ffcc">
+    <PropertiesDataCore><EntityGeometryResource>
+      <Geometry __type="GlobalResourceGeometry" path="{NOTEBOOK.lower()}.cgf"/>
+    </EntityGeometryResource></PropertiesDataCore>
+  </Entity>
+  <Entity Name="cabinet-003" Pos="-1,0,0" EntityClass="Cabinet" EntityClassGUID="{CABINET_ID}"/>
+  <Entity Name="sound-004" Pos="0,0,0" EntityClass="AudioTriggerSpot" EntityClassGUID="a0000000-0000-0000-0000-000000000003"/>
+</Entities>""".encode()
+
+
+class TestInteriorEntities(TestInterior):
+    """The container also places a door (its class's model), a notebook (its own model), a
+    cabinet whose class holds a gatling on its own hardpoint, and a sound (no model)."""
+    entities = SOC_ENTITIES
+
+    def game_data(self):
+        g = super().game_data()
+        g.entity("Door_RN", DOOR_ID, g.model(DOOR + ".cga"))
+        g.entity("Cabinet", CABINET_ID, g.model(GIMBAL + ".cga"),
+                 g.item_ports(g.port("hardpoint_class_2", "hardpoint_weapon", 2, 3, ("WeaponGun", ("Gun",)))),
+                 g.default(g.loadout(("hardpoint_class_2", "", Ref(GATLING_ID), None))))
+        return g
+
+    def setUp(self):
+        super().setUp()
+        # Converted with its own .mtl, as real models are (an override replaces only those materials)
+        self.model(DOOR, model_usda("door_double_a").replace(
+            'uniform string cryengine:submaterialName = "material0"',
+            'uniform string cryengine:mtl = "Objects/Doors/door_double_a.mtl"\n'
+            '            uniform string cryengine:submaterialName = "paint"'))
+        self.model(NOTEBOOK, model_usda("notebook"))
+        os.replace(os.path.join(self.game, NOTEBOOK) + ".cga", os.path.join(self.game, NOTEBOOK) + ".cgf")
+
+    def entities_collection(self):
+        return bpy.data.collections.get("AEGS_Gladius interior Entities")
+
+    def test_entity_models_are_instances_in_the_containers_entities_collection(self):
+        self.run_import()
+        self.assertIn(self.entities_collection(), list(self.interior().children))
+        instanced = sorted(o.name for o in self.entities_collection().objects
+                           if o.modifiers and o.modifiers[0].type == 'NODES')
+        self.assertEqual(["door-001 instances", "notebook-002 instances"], instanced)
+
+    def test_entities_move_with_the_containers_bone(self):
+        self.run_import()
+        on_ship = [o for o in self.entities_collection().objects if o.parent.name == "AEGS_Gladius"]
+        self.assertEqual(3, len(on_ship))  # door and notebook instances, the cabinet's armature
+        for obj in on_ship:
+            self.assertEqual(('BONE', "animated_interior"), (obj.parent_type, obj.parent_bone))
+
+    def test_an_entity_with_items_comes_in_as_an_object_carrying_them(self):
+        self.run_import()
+        cabinet = bpy.data.objects["cabinet-003"]
+        self.assertEqual(('ARMATURE', "animated_interior"), (cabinet.type, cabinet.parent_bone))
+        self.assertEqual((-1, 2, 0), cabinet.matrix_world.translation.to_tuple(4))
+        gun, = [o for o in self.on_port("hardpoint_class_2") if o.parent == cabinet]
+        self.assertIn(gun.users_collection[0], (self.entities_collection(),))
+
+    def test_an_entitys_material_override_is_its_mtl_without_the_extension(self):
+        self.model_file("Objects/Doors/door_red.mtl",
+                        '<Material><SubMaterials><Material Name="paint" Shader="Illum"/></SubMaterials></Material>')
+        self.run_import()
+        self.assertIn("door_red_mtl_paint", bpy.data.materials)
+        self.assertFalse([w for w in self.report.warnings if "door_red" in w], self.report.warnings)
+
+    def test_entities_without_a_model_are_left_out_quietly(self):
+        self.run_import()
+        self.assertFalse([w for w in self.report.warnings if "sound" in w or "AudioTriggerSpot" in w])
+        self.assertNotIn("sound-004", [o.name for o in bpy.data.objects])
+
+    def test_entity_models_are_converted_in_the_ships_run(self):
+        door = os.path.join(self.game, DOOR)
+        os.replace(door + ".usda", door + ".fixture")
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        self.assertIn("door-001 instances", [o.name for o in self.entities_collection().objects])
 
 
 FAKE_CONVERTER = """

@@ -48,11 +48,19 @@ def move_to(obj, collection):
 
 
 def find_bone(armature, name):
-    """The armature's bone called name, in any case (the engine ignores it), or None."""
+    """The armature's bone called name, in any case (the engine ignores it), or as the converter
+    had to write it in USD (usd_name: Star Citizen's $slot_seat_01 is _slot_seat_01); None if none."""
     if not name:
         return None
-    return armature.data.bones.get(name) or next(
-        (b for b in armature.data.bones if b.name.lower() == name.lower()), None)
+    wanted = {name.lower(), usd_name(name).lower()}
+    return armature.data.bones.get(name) or next((b for b in armature.data.bones if b.name.lower() in wanted), None)
+
+
+def usd_name(name):
+    """name as the converter writes it as a USD prim name (its CleanPathString): characters other
+    than letters, digits and _ become _, and a leading digit gets a _ before it."""
+    cleaned = "".join(c if c.isalnum() or c == "_" else "_" for c in name) or "_"
+    return "_" + cleaned if cleaned[0].isdigit() else cleaned
 
 
 def bind(mesh, armature):

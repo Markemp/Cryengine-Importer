@@ -145,7 +145,7 @@ def object_containers(dcb, name_or_id):
     vehicle = _component(_components(dcb, record), "VehicleComponentParams") if record else None
     if vehicle is None:
         return []
-    return [ObjectContainer(_path(c["fileName"]), _xyz(c["Offset"]["Position"]), _xyz(c["Offset"]["Rotation"]),
+    return [ObjectContainer(game_path(c["fileName"]), _xyz(c["Offset"]["Position"]), _xyz(c["Offset"]["Rotation"]),
                             c["boneName"])
             for c in vehicle["objectContainers"] if c["fileName"]]
 
@@ -167,11 +167,11 @@ def _model(dcb, components):
     if resource is None:
         return None
     data = resource["Geometry"]["Geometry"]
-    geometry = _path(data["Geometry"]["path"])
+    geometry = game_path(data["Geometry"]["path"])
     if not geometry:
         return None
     palette = dcb.find_id(data["Palette"]["RootRecord"].record_id)
-    return EntityModel(geometry, _path(data["Material"]["path"]), palette.name if palette else "", data["Wear"])
+    return EntityModel(geometry, game_path(data["Material"]["path"]), palette.name if palette else "", data["Wear"])
 
 
 def _port(port):
@@ -206,10 +206,13 @@ def _entries(dcb, loadout, items):
     return result
 
 
-def _path(path):
-    """Game-relative with forward slashes; a few records write paths from the SC root (Data/...)."""
+def game_path(path):
+    """Game-relative with forward slashes. A few records write paths from the SC root (Data/...),
+    one .soc even data/data/... (the Carrack's captain's monitor)."""
     path = path.replace("\\", "/")
-    return path[5:] if path.lower().startswith("data/") else path
+    while path.lower().startswith("data/"):
+        path = path[5:]
+    return path
 
 
 def _tint_entry(entry):

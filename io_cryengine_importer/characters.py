@@ -110,3 +110,12 @@ def parse_poses(root):
 def pose_label(name):
     """The pose's name without KCD2's FA_POSE_ prefix, for its shape key."""
     return name[len(POSE_PREFIX):] if name.startswith(POSE_PREFIX) else name
+
+
+def without_material_overrides(character):
+    """The character with its attachments' Material overrides dropped, nested
+    characters included, so each part keeps its own materials. The model's own
+    material stays: it says whether the .chr's mesh is only a placeholder."""
+    return replace(character, attachments=tuple(
+        replace(a, material=None, child=a.child and without_material_overrides(a.child))
+        for a in character.attachments))

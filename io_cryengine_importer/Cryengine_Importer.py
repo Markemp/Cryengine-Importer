@@ -809,7 +809,7 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
 
 def import_character(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                     convert_models=True, facial_poses=True, path):
+                     convert_models=True, facial_poses=True, material_overrides=True, path):
     """Import a character (.cdf), or a lone .skin or .chr, onto one armature."""
     report = ImportReport()
     basedir = get_base_dir(path)
@@ -821,7 +821,7 @@ def import_character(context, *, use_dds=True, use_tif=False, auto_save_file=Tru
     constants.texture_extension = ".tif" if use_tif else ".dds"
     name = character_import.import_character(
         path, basedir, report, converter=converter_command(context, report) if convert_models else None,
-        facial_poses=facial_poses)
+        facial_poses=facial_poses, material_overrides=material_overrides)
     if auto_save_file and name is not None and not bpy.path.abspath("//"):
         blend_path = os.path.join(os.path.dirname(path), name + ".blend")
         print("Saving " + blend_path)

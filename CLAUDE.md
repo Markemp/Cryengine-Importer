@@ -157,6 +157,10 @@ What the importer relies on from the converter's USD output. Change both sides t
 - KCD2's `terrain.dat` (v29) body isn't decoded yet.
 - Known converter crash: `rivercity_blocks_plateauzone_03_lot_b.cgf` fails with a UTF-8 "output char buffer is too small" error.
 
+### Binary XML
+
+- `CryXmlB` strings are NUL-terminated UTF-8: `read_c_string` reads the bytes, then decodes them whole (bytes that aren't UTF-8 become U+FFFD). Star Citizen's vehicle XML has non-ASCII text, even inside numbers: the Gladius' has `51501.51` followed by an invisible U+202C, which `float()` rejects, so strip it before converting.
+
 ### Paths
 
 Everything assumes an extracted game for now, but importing straight from `.pak`s is the long-term goal. So: keep paths game-relative (the same in a pak or on disk), never bake absolute OS paths into converter output, and read game files through one resolver so a pak-backed one can replace it later. The game root is found by `get_base_dir()` walking up from the input file.

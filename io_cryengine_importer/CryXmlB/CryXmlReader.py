@@ -130,12 +130,12 @@ class CryXmlSerializer:
             return xml_doc
     
     def read_c_string(self, binary_reader):
-        chars = []
-        while True:
-            c = binary_reader.read(1).decode("utf-8")
-            if c == chr(0):
-                return "".join(chars)
-            chars.append(c)
+        """The NUL-terminated UTF-8 string at the reader's position (or up to the end of the file).
+        Decoded whole: a character can be several bytes. Bytes that aren't UTF-8 become U+FFFD."""
+        data = bytearray()
+        while (b := binary_reader.read(1)) not in (b"\0", b""):
+            data += b
+        return data.decode("utf-8", errors="replace")
     
     def read_int32(self, binary_reader):
         val = struct.unpack('<i', binary_reader.read(4))[0]

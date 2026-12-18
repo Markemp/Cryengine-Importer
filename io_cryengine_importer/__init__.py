@@ -383,7 +383,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
     bl_label = "Import Cryengine Level"
     bl_options = {'PRESET', 'UNDO'}
     filename_ext = ".pak"
-    filter_glob: StringProperty(default="level.pak", options={'HIDDEN'})
+    filter_glob: StringProperty(default="*.pak", options={'HIDDEN'})  # A bare name never matches in the browser
     texture_type: EnumProperty(
         name="Texture Type",
         description="Identify the type of texture file imported into the Texture nodes.",

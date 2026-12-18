@@ -183,12 +183,12 @@ class TestRunConverter(TempDirTestCase):
         self.assertEqual(progress, [1, 2])
         self.assertTrue(all(os.path.isfile(os.path.splitext(s)[0] + ".usda") for s in self.sources))
 
-    def test_passes_a_list_file_usd_and_the_game_directory(self):
+    def test_passes_a_list_file_usd_unsplit_textures_and_the_game_directory(self):
         run_converter(self.command, self.sources[:1], self.dir)
         with open(os.path.join(self.dir, "args.txt")) as f:
             args = f.read().split("\n")
         self.assertTrue(args[0].startswith("@"))
-        self.assertEqual(args[1:], ["-usd", "-gamedir", self.dir])
+        self.assertEqual(args[1:], ["-usd", "-ut", "-gamedir", self.dir])  # -ut: combine split .dds (KCD2) in place
 
     def test_a_failed_file_does_not_stop_the_rest(self):
         broken = self.write("objects/broken.cgf", "x")

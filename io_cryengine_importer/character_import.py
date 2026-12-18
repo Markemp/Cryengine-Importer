@@ -8,7 +8,7 @@ import re
 import bpy
 from mathutils import Euler, Matrix, Quaternion
 
-from . import characters, constants, conversion, converter as cry_converter, materials, utilities
+from . import animations, characters, constants, conversion, converter as cry_converter, materials, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 NODRAW = "nodraw"  # A .chr whose model material is nodraw only carries the skeleton
@@ -16,6 +16,7 @@ PLACEHOLDER_VERTICES = 3  # A .chr's lone triangle: the engine's stand-in for "n
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")  # What Blender adds to a second material of the same name
 POSES_SUFFIX = "_poses.xml"  # Next to a head skin (KCD2): its facial poses
 MOVED = 1e-6  # Metres a vertex must move for a pose to give a mesh a shape key
+CHR_PROPERTY = "cryengine_chr"  # On a character's armature: its .chr, whose .chrparams lists its animations
 
 
 def import_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True):
@@ -46,6 +47,59 @@ def import_character(path, basedir, report, converter=None, facial_poses=True, m
         return None
     _share_materials(root)
     return name
+
+
+def import_animations(armature, databases, basedir, converter, report, in_place=False):
+    """Convert the chosen animation databases (game-relative .dba paths) for the
+    armature's .chr and add each clip as an action, kept with a fake user for the NLA."""
+    try:
+        clips = cry_converter.convert_animations(converter, armature[CHR_PROPERTY], databases, basedir)
+    except OSError as e:
+        report.add_warning(f"Couldn't run Cryengine Converter: {e}")
+        return
+    if not clips:
+        report.add_warning(f"The converter wrote no clips for {', '.join(databases)}")
+        return
+    for clip in clips:
+        name = os.path.basename(clip)
+        with open(clip, encoding="utf-8") as f:
+            weights = characters.facial_weights(f.read())
+        if weights:
+            if _facial_action(os.path.splitext(name)[0], armature, weights):
+                report.add_imported(name)
+            else:
+                report.add_skipped(name, "a facial clip, but the character has no facial pose shape keys: "
+                                         "import it with Facial Poses on")
+        elif animations.import_animation(clip, armature, in_place=in_place):
+            report.add_imported(name)
+        else:
+            report.add_skipped(name, "no animation in the converted file")
+
+
+def _facial_action(name, armature, weights):
+    """An action keying the shape keys of the armature's meshes with a facial clip's
+    pose weights (one slot per mesh), kept with a fake user; None if no mesh has
+    a key for any of its poses."""
+    targets = [(key, [label for label in weights if label in key.key_blocks])
+               for key in {o.data.shape_keys for o in armature.children if o.type == 'MESH' and o.data.shape_keys}]
+    targets = [(key, labels) for key, labels in targets if labels]
+    if not targets:
+        return None
+    action = bpy.data.actions.new(name)
+    action.use_fake_user = True
+    for key, labels in targets:
+        animation = key.animation_data or key.animation_data_create()
+        previous = animation.action
+        animation.action = action  # Blender only adds curves for a data-block the action is assigned to
+        for label in labels:
+            curve = action.fcurve_ensure_for_datablock(key, f'key_blocks["{label}"].value')
+            curve.keyframe_points.add(len(weights[label]))
+            curve.keyframe_points.foreach_set("co", [v for point in weights[label] for v in point])
+            curve.update()
+        animation.action = previous
+    action.use_frame_range = True
+    action.frame_start, action.frame_end = action.frame_range
+    return action
 
 
 def _share_materials(root):
@@ -104,6 +158,7 @@ def _build(character, name, root, basedir, report, facial_poses=True):
             _move_to(mesh, root)
     armature.name = armature.data.name = name  # After the .chr's own mesh, which has the same name, is gone
     armature.data.display_type = 'STICK'  # Octahedra at the USD import's 1 m default length swamp the model
+    armature[CHR_PROPERTY] = os.path.normpath(os.path.join(basedir, character.model))  # For its animations
 
     for attachment in character.attachments:
         if attachment.group == "skin":

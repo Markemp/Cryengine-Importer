@@ -4,6 +4,7 @@ The converter is passed around as a command list ([exe]) so it can be swapped
 for a stand-in in tests.
 """
 
+import glob
 import os
 import re
 import shutil
@@ -16,6 +17,7 @@ import urllib.request
 
 EXE_NAME = "cgf-converter.exe" if os.name == "nt" else "cgf-converter"
 MINIMUM_VERSION = (2, 1, 2)  # The first converter that stamps its version into .usda files
+ANIMATION_MINIMUM_VERSION = (2, 2, 0)  # -animdb: converting all of a character's databases at once can run out of memory
 INSTALL_FOLDER = os.path.join("Programs", "Cryengine Converter")  # Under %LOCALAPPDATA%: the installer's per-user default
 _UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{267AC84D-FD30-4860-A971-393139539822}_is1"
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
@@ -125,6 +127,20 @@ def run_converter(command, sources, gamedir, progress=None):
         fresh = os.path.isfile(usda) and os.path.getmtime(usda) >= started
         (converted if fresh else failed).append(source)
     return converted, failed
+
+
+def convert_animations(command, model, databases, gamedir):
+    """Convert the clips in the chosen animation databases (game-relative .dba paths)
+    for a .chr, writing <model>_anim_<clip>.usda next to it. Returns the clips this
+    run wrote, sorted. Raises OSError if the converter can't be started."""
+    if not databases:
+        return []
+    started = time.time() - 2  # Allow for coarse file-system timestamps
+    chosen = [arg for database in databases for arg in ("-animdb", database)]
+    subprocess.run([*command, model, "-usd", "-gamedir", gamedir, *chosen],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stem = glob.escape(os.path.splitext(model)[0])
+    return sorted(c for c in glob.glob(stem + "_anim_*.usda") if os.path.getmtime(c) >= started)
 
 
 def installer_asset(release):

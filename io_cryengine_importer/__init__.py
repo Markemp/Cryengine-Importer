@@ -26,6 +26,7 @@ import bpy.types
 import bpy.utils
 from bpy.props import (
         BoolProperty,
+        CollectionProperty,
         FloatProperty,
         IntProperty,
         StringProperty,
@@ -525,6 +526,64 @@ class CharacterImporter(bpy.types.Operator, ImportHelper):
         layout.prop(self, "auto_save_file")
 
 
+class CryengineAnimationDatabase(bpy.types.PropertyGroup):
+    """One of a character's animation databases: name is its game-relative .dba path"""
+    chosen: BoolProperty(name="Import", default=False)
+
+
+class CRYENGINE_UL_animation_databases(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        layout.prop(item, "chosen", text=os.path.splitext(os.path.basename(item.name))[0])
+
+
+class CharacterAnimationImporter(bpy.types.Operator):
+    """Convert the chosen animation databases of the selected character and add their clips as actions"""
+    bl_idname = "import_scene.cryengine_character_animations"
+    bl_label = "Import Cryengine Character Animations"
+    bl_options = {'UNDO'}
+
+    databases: CollectionProperty(type=CryengineAnimationDatabase, options={'SKIP_SAVE'})
+    active_database: IntProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    in_place: BoolProperty(
+        name="In Place",
+        description="Strip root motion so clips play on the spot",
+        default=False)
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        if obj is not None and obj.type == 'ARMATURE' and Cryengine_Importer.character_import.CHR_PROPERTY in obj:
+            return True
+        cls.poll_message_set("Select a character's armature, imported with Import Cryengine Character")
+        return False
+
+    def invoke(self, context, event):
+        self.databases.clear()
+        for path in Cryengine_Importer.character_animation_databases(context.active_object):
+            self.databases.add().name = path
+        if not self.databases:
+            self.report({'WARNING'}, "The character's .chrparams lists no animation databases")
+            return {'CANCELLED'}
+        return context.window_manager.invoke_props_dialog(self, width=450)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text=f"{len(self.databases)} databases: tick the ones to convert and import")
+        layout.template_list("CRYENGINE_UL_animation_databases", "", self, "databases",
+                             self, "active_database", rows=12)
+        layout.prop(self, "in_place")
+
+    def execute(self, context):
+        chosen = [d.name for d in self.databases if d.chosen]
+        if not chosen:
+            self.report({'WARNING'}, "No animation databases ticked")
+            return {'CANCELLED'}
+        report = Cryengine_Importer.import_character_animations(
+            context, context.active_object, chosen, in_place=self.in_place)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
 class AnimationImportModal(bpy.types.Operator):
     """Import animations one at a time with progress feedback."""
     bl_idname = "import_scene.cryassets_anims"
@@ -682,6 +741,7 @@ def menu_func_prefab_import(self, context):
 
 def menu_func_character_import(self, context):
     self.layout.operator(CharacterImporter.bl_idname, text="Import Cryengine Character")
+    self.layout.operator(CharacterAnimationImporter.bl_idname, text="Import Cryengine Character Animations")
 
 def menu_func_level_import(self, context):
     self.layout.operator(LevelImporter.bl_idname, text="Import Cryengine Level")
@@ -694,6 +754,9 @@ classes = (
      PrefabImporter,
      LevelImporter,
      CharacterImporter,
+     CryengineAnimationDatabase,
+     CRYENGINE_UL_animation_databases,
+     CharacterAnimationImporter,
      AnimationImportModal,
      SnapIkToFk,
      BakePathSpeed,

@@ -459,6 +459,7 @@ def import_animation(anim_file, main_armature, in_place=False):
     return action
 
 
+SAME_REST = 1e-9  # |w| this close to 1: the rest orientations match and the keys need no rewriting
 _BONE_PATH = re.compile(r'^pose\.bones\["(.+)"\]\.(location|rotation_quaternion)$')
 
 
@@ -507,19 +508,21 @@ def hold_keys(comps, keys):
 def retarget_action(action, anim_armature, main_armature):
     """Rewrite the action's location and quaternion keys from anim_armature's
     rest space into main_armature's, in place. Both armatures must share joint
-    positions. Bones that only one armature has are left alone."""
+    positions. Bones that only one armature has, or whose rest orientation is the
+    same in both (every bone of a character), are left alone."""
     for (bone, prop), by_index in _bone_curves(action).items():
         if bone not in anim_armature.data.bones or bone not in main_armature.data.bones:
+            continue
+        rest_a = anim_armature.data.bones[bone].matrix_local.to_3x3()
+        rest_m = main_armature.data.bones[bone].matrix_local.to_3x3()
+        c = tuple((rest_a.inverted() @ rest_m).to_quaternion())
+        if abs(abs(c[0]) - 1.0) < SAME_REST:
             continue
         together = _keys_together(by_index, 4 if prop == 'rotation_quaternion' else 3)
         if together is None:
             print(f"  Skipping {bone}.{prop}: components not keyed on the same frames")
             continue
         comps, keys = together
-
-        rest_a = anim_armature.data.bones[bone].matrix_local.to_3x3()
-        rest_m = main_armature.data.bones[bone].matrix_local.to_3x3()
-        c = tuple((rest_a.inverted() @ rest_m).to_quaternion())
         convert = retarget_rotation if prop == 'rotation_quaternion' else retarget_location
         _map_keys(comps, keys, lambda values: convert(c, values))
 

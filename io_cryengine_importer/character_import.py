@@ -7,7 +7,7 @@ import os
 import bpy
 from mathutils import Euler, Matrix, Quaternion
 
-from . import characters, constants, materials, utilities
+from . import characters, constants, conversion, converter as cry_converter, materials, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 NODRAW = "nodraw"  # A .chr whose model material is nodraw only carries the skeleton
@@ -16,27 +16,54 @@ POSES_SUFFIX = "_poses.xml"  # Next to a head skin (KCD2): its facial poses
 MOVED = 1e-6  # Metres a vertex must move for a pose to give a mesh a shape key
 
 
-def import_character(cdf_path, basedir, report):
-    """Import the .cdf at cdf_path (under the game folder basedir) into a collection
-    named after it. Returns that name, or None after report.fail()."""
-    name = os.path.splitext(os.path.basename(cdf_path))[0]
-    relative = os.path.relpath(cdf_path, basedir).replace("\\", "/")
-    character, problems = characters.load_character(relative, lambda path: _read_xml(basedir, path))
-    for problem in problems:
-        report.add_warning(problem)
+def import_character(path, basedir, report, converter=None, facial_poses=True):
+    """Import the .cdf, .skin or .chr at path (under the game folder basedir) into a
+    collection named after it. converter (a command list) first converts its models
+    whose .usda is missing or outdated; facial_poses adds a head's poses as shape
+    keys. Returns the name, or None after report.fail()."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    relative = os.path.relpath(path, basedir).replace("\\", "/")
+    if relative.lower().endswith(".cdf"):
+        character, problems = characters.load_character(relative, lambda game_path: _read_xml(basedir, game_path))
+        for problem in problems:
+            report.add_warning(problem)
+    else:
+        character = _lone_character(relative, name)
     if character is None or not character.model:
         report.fail(f"{relative}: no character model (.chr) to import")
         return None
+    conversion.convert_models(_needs_converting(character, basedir), basedir, converter, report)
     root = bpy.data.collections.new(name)
     bpy.context.scene.collection.children.link(root)
-    if _build(character, name, root, basedir, report) is None:
+    if _build(character, name, root, basedir, report, facial_poses) is None:
         report.fail(f"{character.model}: no skeleton in {_usd_path(basedir, character.model)}; convert it first")
         bpy.data.collections.remove(root)
         return None
     return name
 
 
-def _build(character, name, root, basedir, report):
+def _lone_character(relative, name):
+    """A .chr on its own is its skeleton; a .skin brings its own skeleton too, so it
+    is both the model (its mesh dropped, as if nodraw) and its one skin."""
+    if relative.lower().endswith(".skin"):
+        return characters.Character(model=relative, material=NODRAW, attachments=(
+            characters.Attachment(name=f"{name}_mesh", kind="CA_SKIN", binding=relative),))
+    return characters.Character(model=relative, material=None, attachments=())
+
+
+def _needs_converting(character, basedir):
+    """Source paths of the character's models (nested characters included) whose
+    .usda is missing or outdated. Sources not on disk are left to the import's report."""
+    sources = {character.model} | {a.binding for a in character.attachments if a.group and not a.is_character}
+    todo = [os.path.normpath(os.path.join(basedir, s)) for s in sorted(sources)]
+    todo = [s for s in todo if cry_converter.conversion_reason(s, os.path.splitext(s)[0] + ".usda")]
+    for attachment in character.attachments:
+        if attachment.child:
+            todo += [s for s in _needs_converting(attachment.child, basedir) if s not in todo]
+    return todo
+
+
+def _build(character, name, root, basedir, report, facial_poses=True):
     """The character's armature, named name, with its skins and attachments, in root;
     None (nothing left behind) if its .chr has no skeleton."""
     imported = _import_usd(_usd_path(basedir, character.model)) if character.model else None
@@ -59,12 +86,12 @@ def _build(character, name, root, basedir, report):
         if attachment.group == "skin":
             _add_skin(attachment, armature, root, basedir, report)
         elif attachment.group == "bone":
-            _add_bone_attachment(attachment, armature, root, root, basedir, report)
+            _add_bone_attachment(attachment, armature, root, root, basedir, report, facial_poses)
         elif attachment.group == "physics":
-            _add_bone_attachment(attachment, armature, _physics_collection(root), root, basedir, report)
+            _add_bone_attachment(attachment, armature, _physics_collection(root), root, basedir, report, facial_poses)
         elif attachment.kind == "CA_FACE" and attachment.binding:
             report.add_skipped(attachment.name, "CA_FACE (pinned to the skin's surface) isn't supported")
-    for attachment in character.attachments:
+    for attachment in character.attachments if facial_poses else ():
         if attachment.group == "skin":
             poses = _read_xml(basedir, os.path.splitext(attachment.binding)[0] + POSES_SUFFIX)
             if poses is not None:
@@ -108,10 +135,10 @@ def _deformed(mesh):
     return positions
 
 
-def _add_bone_attachment(attachment, armature, collection, root, basedir, report):
+def _add_bone_attachment(attachment, armature, collection, root, basedir, report, facial_poses):
     """A model, or a nested character, carried by one of the armature's bones."""
     if attachment.is_character:
-        child = attachment.child and _build(attachment.child, attachment.name, root, basedir, report)
+        child = attachment.child and _build(attachment.child, attachment.name, root, basedir, report, facial_poses)
         if child is None:
             report.add_skipped(attachment.name, f"{attachment.binding} could not be imported")
             return

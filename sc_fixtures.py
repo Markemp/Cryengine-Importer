@@ -1,0 +1,110 @@
+"""DataForge files with Star Citizen entity records shaped like SC 4.6's (EntityClassDefinition.AEGS_Gladius,
+Mount_Gimbal_S3, ...), for the sc_entities and ship import tests. No bpy."""
+
+import uuid
+
+from dataforge_fixtures import CLASS, INT32, REFERENCE, STRING, STRONG_POINTER, Arr, DataForgeBuilder, Prop, Ptr, Ref
+from io_cryengine_importer.dataforge import DataForge
+
+NO_REF = Ref("00000000-0000-0000-0000-000000000000")
+PALETTE_ID = "6048f4e2-cccb-c978-e90a-674923548f91"
+
+
+class Game:
+    """A DataForge file with entity records shaped like SC's."""
+
+    def __init__(self):
+        b = self.b = DataForgeBuilder()
+        self.palette = b.struct("TintPaletteTree", Prop("name", STRING))
+        path = b.struct("GlobalResourceGeometry", Prop("path", STRING))
+        material = b.struct("GlobalResourceMaterial", Prop("path", STRING))
+        palette_ref = b.struct("TintPaletteRef", Prop("RootRecord", REFERENCE))
+        data = b.struct("SGeometryDataParams", Prop("Geometry", CLASS, path), Prop("Material", CLASS, material),
+                        Prop("Palette", CLASS, palette_ref))
+        node = b.struct("SGeometryNodeParams", Prop("Geometry", CLASS, data))
+        self.geometry = b.struct("SGeometryResourceParams", Prop("Geometry", CLASS, node))
+
+        self.entry = b.struct("SItemPortLoadoutEntryParams", Prop("itemPortName", STRING),
+                              Prop("entityClassName", STRING), Prop("entityClassReference", REFERENCE),
+                              Prop("loadout", STRONG_POINTER))
+        self.manual = b.struct("SItemPortLoadoutManualParams", Prop("entries", CLASS, self.entry, array=True))
+        self.default_loadout = b.struct("SEntityComponentDefaultLoadoutParams", Prop("loadout", STRONG_POINTER))
+
+        types = b.struct("SItemPortDefTypes", Prop("Type", STRING), Prop("SubTypes", STRING, array=True))
+        helper = b.struct("SItemPortDefHelper", Prop("Name", STRING))
+        helper_node = b.struct("SItemPortDefHelperNode", Prop("Helper", CLASS, helper))
+        attachment = b.struct("SItemPortDefAttachmentImplementationEntity", Prop("Helper", CLASS, helper_node))
+        self.port_def = b.struct("SItemPortDef", Prop("Name", STRING), Prop("MinSize", INT32), Prop("MaxSize", INT32),
+                             Prop("Types", CLASS, types, array=True),
+                             Prop("AttachmentImplementation", STRONG_POINTER))
+        self.attachment = attachment
+        self.ports = b.struct("SItemPortContainerComponentParams", Prop("Ports", CLASS, self.port_def, array=True))
+
+        item_def = b.struct("SItemDefinition", Prop("Type", STRING), Prop("SubType", STRING))
+        self.attachable = b.struct("SAttachableComponentParams", Prop("AttachDef", CLASS, item_def))
+
+        self.entity_def = b.struct("EntityClassDefinition", Prop("Components", STRONG_POINTER, array=True))
+
+    def item_type(self, attach_type, sub_type="UNDEFINED"):
+        return Ptr(self.attachable, self.b.instance(self.attachable, (attach_type, sub_type)))
+
+    def model(self, geometry, material="", palette=NO_REF):
+        return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,)),)))
+
+    def loadout(self, *entries):
+        """entries: (port, class name, Ref or NO_REF, child loadout Ptr or None)."""
+        return Ptr(self.manual, self.b.instance(self.manual, Arr(tuple(entries))))
+
+    def port(self, name, helper, min_size, max_size, *types):
+        """types: (type, (subtypes...))."""
+        impl = Ptr(self.attachment, self.b.instance(self.attachment, ((helper,),)))
+        return (name, min_size, max_size, Arr(tuple((t, Arr(tuple(subs))) for t, subs in types)), impl)
+
+    def entity(self, name, record_id=None, *components, folder="entities/scitem/ships"):
+        self.b.record(f"EntityClassDefinition.{name}", self.entity_def, record_id or str(uuid.uuid4()), Arr(components),
+                      file_name=f"libs/foundry/records/{folder}/{name.lower()}.xml")
+
+    def default(self, loadout):
+        return Ptr(self.default_loadout, self.b.instance(self.default_loadout, loadout))
+
+    def item_ports(self, *ports):
+        return Ptr(self.ports, self.b.instance(self.ports, Arr(ports)))
+
+    def open(self):
+        return DataForge(self.b.build())
+
+
+GIMBAL_ID = "11111111-2222-3333-4444-555555555555"
+GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def gladius_game():
+    g = Game()
+    g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID, "aegs_gladius")
+    g.entity("GATS_BallisticGatling_S3", GATLING_ID, g.model("Objects\\Spaceships\\Weapons\\GATS\\gats_s3.cga"),
+             g.item_type("WeaponGun", "Gun"))
+    g.entity("Mount_Gimbal_S3", GIMBAL_ID, g.model("Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga"),
+             g.item_ports(g.port("hardpoint_class_2", "hardpoint_weapon", 2, 3, ("WeaponGun", ("Gun",)))),
+             g.item_type("Turret", "GunTurret"))
+    g.entity("POWR_AEGS_S01_Charger", None, g.item_type("PowerPlant", "Power"))  # no model
+    g.entity("COOL_AEGS_S01_Bracer", None, g.model("Objects/Spaceships/Coolers/cool_aegs_s01.cga"), g.item_type("Cooler"))
+    g.entity("MISL_S02_IR_FSKI_Ignite", None, g.model("Objects/Spaceships/Missiles/misl_s02.cga"),
+             g.item_type("Missile", "Missile"))
+    g.entity("MRCK_S03_BEHR_Dual_S02", None, g.model("Objects/Spaceships/Missile_Racks/mrck_s03_dual.cga"),
+             g.item_type("MissileLauncher", "MissileRack"))
+    gun = g.loadout(("hardpoint_class_2", "", Ref(GATLING_ID), None))
+    missiles = g.loadout(("missile_01_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None),
+                         ("missile_02_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None))
+    g.entity("AEGS_Gladius", None,
+             g.model("Objects\\Spaceships\\Ships\\AEGS\\Gladius\\AEGS_Gladius.cga", "", Ref(PALETTE_ID)),
+             g.default(g.loadout(("hardpoint_gun_nose", "", Ref(GIMBAL_ID), gun),
+                                 ("hardpoint_powerplant", "POWR_AEGS_S01_Charger", NO_REF, None),
+                                 ("hardpoint_missilerack_left_wing_outer", "MRCK_S03_BEHR_Dual_S02", NO_REF, missiles),
+                                 ("hardpoint_paint", "", NO_REF, None),
+                                 ("Hardpoint_cooler_left", "COOL_AEGS_S01_Bracer", NO_REF, None),
+                                 ("hardpoint_gun_right_wing", "", Ref(GIMBAL_ID), gun))),
+             folder="entities/spaceships")
+    g.entity("AEGS_Gladius_PU_AI_Derelict", None, folder="entities/spaceships")
+    g.entity("AEGS_Gladius_Template", None, folder="entities/spaceships")
+    g.entity("ANVL_Arrow", None, folder="entities/spaceships")
+    return g.open()

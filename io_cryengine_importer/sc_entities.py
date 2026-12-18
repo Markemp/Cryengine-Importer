@@ -54,10 +54,13 @@ def find_entity(dcb, name_or_id):
     return dcb.find(full)
 
 
+VEHICLE_FOLDERS = ("/entities/spaceships/", "/entities/groundvehicles/")
+
+
 def ship_names(dcb):
-    """Short names of the ships in the database, sorted; templates left out."""
+    """Short names of the ships and ground vehicles in the database, sorted; templates left out."""
     return sorted(r.name[len(ENTITY_PREFIX):] for r in dcb.records
-                  if r.type_name == "EntityClassDefinition" and "/entities/spaceships/" in r.file_name.lower()
+                  if r.type_name == "EntityClassDefinition" and any(f in r.file_name.lower() for f in VEHICLE_FOLDERS)
                   and not r.name.lower().endswith("_template"))
 
 

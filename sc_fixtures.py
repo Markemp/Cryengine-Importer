@@ -108,6 +108,7 @@ def gladius_builder():
     g.entity("AEGS_Gladius_PU_AI_Derelict", None, folder="entities/spaceships")
     g.entity("AEGS_Gladius_Template", None, folder="entities/spaceships")
     g.entity("ANVL_Arrow", None, folder="entities/spaceships")
+    g.entity("TMBL_Cyclone", None, folder="entities/groundvehicles")
     return g
 
 

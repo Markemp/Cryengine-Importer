@@ -123,8 +123,9 @@ class HullInternalTests(unittest.TestCase):
 
 class ShipNameTests(unittest.TestCase):
 
-    def test_ships_are_listed_by_short_name_sorted_with_variants_but_no_templates(self):
-        self.assertEqual(["AEGS_Gladius", "AEGS_Gladius_PU_AI_Derelict", "ANVL_Arrow"], ship_names(gladius_game()))
+    def test_ships_and_ground_vehicles_are_listed_by_short_name_sorted_with_variants_but_no_templates(self):
+        self.assertEqual(["AEGS_Gladius", "AEGS_Gladius_PU_AI_Derelict", "ANVL_Arrow", "TMBL_Cyclone"],
+                         ship_names(gladius_game()))
 
 
 class ModelsTests(unittest.TestCase):

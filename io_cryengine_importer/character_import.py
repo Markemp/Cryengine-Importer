@@ -1,14 +1,17 @@
 """Import a character (.cdf) into Blender: one armature, the .chr skeleton plus the
-extra bones its skins bring (KCD2 faces), with every skin bound to it."""
+extra bones its skins bring (KCD2 faces), with every skin bound to it, models and
+nested characters carried by bones, and physics proxies set aside."""
 
 import os
 
 import bpy
+from mathutils import Matrix, Quaternion
 
 from . import characters, constants, materials, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 NODRAW = "nodraw"  # A .chr whose model material is nodraw only carries the skeleton
+PLACEHOLDER_VERTICES = 3  # A .chr's lone triangle: the engine's stand-in for "no mesh"
 
 
 def import_character(cdf_path, basedir, report):
@@ -22,20 +25,27 @@ def import_character(cdf_path, basedir, report):
     if character is None or not character.model:
         report.fail(f"{relative}: no character model (.chr) to import")
         return None
-    chr_usda = _usd_path(basedir, character.model)
-    imported = _import_usd(chr_usda)
+    root = bpy.data.collections.new(name)
+    bpy.context.scene.collection.children.link(root)
+    if _build(character, name, root, basedir, report) is None:
+        report.fail(f"{character.model}: no skeleton in {_usd_path(basedir, character.model)}; convert it first")
+        bpy.data.collections.remove(root)
+        return None
+    return name
+
+
+def _build(character, name, root, basedir, report):
+    """The character's armature, named name, with its skins and attachments, in root;
+    None (nothing left behind) if its .chr has no skeleton."""
+    imported = _import_usd(_usd_path(basedir, character.model)) if character.model else None
     armature = next((o for o in imported or () if o.type == 'ARMATURE'), None)
     if armature is None:
-        report.fail(f"{character.model}: no skeleton in {chr_usda}; convert it first")
         for obj in imported or ():
             bpy.data.objects.remove(obj, do_unlink=True)
         return None
-
-    root = bpy.data.collections.new(name)
-    bpy.context.scene.collection.children.link(root)
     _move_to(armature, root)
     for mesh in (o for o in imported if o.type == 'MESH'):
-        if NODRAW in os.path.basename(character.material or "").lower():
+        if NODRAW in os.path.basename(character.material or "").lower() or len(mesh.data.vertices) <= PLACEHOLDER_VERTICES:
             bpy.data.objects.remove(mesh, do_unlink=True)
         else:
             mesh.name = f"{name}_mesh"
@@ -46,7 +56,89 @@ def import_character(cdf_path, basedir, report):
     for attachment in character.attachments:
         if attachment.group == "skin":
             _add_skin(attachment, armature, root, basedir, report)
-    return name
+        elif attachment.group == "bone":
+            _add_bone_attachment(attachment, armature, root, root, basedir, report)
+        elif attachment.group == "physics":
+            _add_bone_attachment(attachment, armature, _physics_collection(root), root, basedir, report)
+        elif attachment.kind == "CA_FACE" and attachment.binding:
+            report.add_skipped(attachment.name, "CA_FACE (pinned to the skin's surface) isn't supported")
+    return armature
+
+
+def _add_bone_attachment(attachment, armature, collection, root, basedir, report):
+    """A model, or a nested character, carried by one of the armature's bones."""
+    if attachment.is_character:
+        child = attachment.child and _build(attachment.child, attachment.name, root, basedir, report)
+        if child is None:
+            report.add_skipped(attachment.name, f"{attachment.binding} could not be imported")
+            return
+        placed = [child]
+    else:
+        usda = _usd_path(basedir, attachment.binding)
+        imported = _import_usd(usda)
+        if imported is None:
+            report.add_skipped(attachment.name, f"no .usda for {attachment.binding}")
+            return
+        for skeleton in [o for o in imported if o.type == 'ARMATURE']:
+            imported.remove(skeleton)
+            bpy.data.objects.remove(skeleton, do_unlink=True)
+        for obj in imported:
+            obj.name = attachment.name if len(imported) == 1 else f"{attachment.name}_{obj.name}"
+            _move_to(obj, collection)
+        materials.rebuild_usd_materials(usda, imported, constants.texture_extension)
+        if attachment.material:
+            materials.apply_mtl_override(usda, imported, os.path.join(basedir, attachment.material),
+                                         constants.texture_extension)
+        placed = [o for o in imported if o.parent is None]
+    bone = _find_bone(armature, attachment.bone)
+    if attachment.bone and bone is None:
+        report.add_warning(f"{attachment.name}: {armature.name} has no bone {attachment.bone}")
+    where = _attachment_matrix(attachment, armature, bone)
+    for obj in placed:
+        file_space = obj.matrix_world.copy()
+        obj.parent = armature
+        if bone is not None:
+            obj.parent_type, obj.parent_bone = 'BONE', bone.name
+        obj.matrix_world = where @ file_space
+    report.add_imported(attachment.name)
+
+
+def _find_bone(armature, name):
+    """The armature's bone called name, in any case (the engine ignores it), or None."""
+    if not name:
+        return None
+    return armature.data.bones.get(name) or next(
+        (b for b in armature.data.bones if b.name.lower() == name.lower()), None)
+
+
+def _attachment_matrix(attachment, armature, bone):
+    """Where the attachment goes: its own character-space transform (MWO, Crysis), or
+    else its bone's rest transform (KCD2 slots give none)."""
+    if attachment.position or attachment.rotation:
+        local = Matrix.Translation(attachment.position or (0, 0, 0)) @ \
+            Quaternion(attachment.rotation or (1, 0, 0, 0)).to_matrix().to_4x4()
+    else:
+        local = bone.matrix_local if bone is not None else Matrix.Identity(4)
+    return armature.matrix_world @ local
+
+
+def _physics_collection(root):
+    """root's "<root> Physics" collection, excluded from the view layer."""
+    name = f"{root.name} Physics"
+    collection = root.children.get(name)
+    if collection is None:
+        collection = bpy.data.collections.new(name)
+        root.children.link(collection)
+        layer = _layer_collection(bpy.context.view_layer.layer_collection, collection)
+        if layer is not None:
+            layer.exclude = True
+    return collection
+
+
+def _layer_collection(layer, collection):
+    if layer.collection == collection:
+        return layer
+    return next((found for child in layer.children if (found := _layer_collection(child, collection))), None)
 
 
 def _add_skin(attachment, armature, root, basedir, report):

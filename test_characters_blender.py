@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 import bpy
+from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from io_cryengine_importer.character_import import import_character
@@ -21,7 +22,7 @@ def matrix(t):
     return f"( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), ({x}, {y}, {z}, 1) )"
 
 
-def skeleton_usda(name, joints, weighted=None):
+def skeleton_usda(name, joints, weighted=None, quad=False):
     """A skinned model like the converter writes. joints: [(path, world (x, y, z))],
     parents before children; a triangle is weighted fully to joint `weighted`."""
     paths = [path for path, _ in joints]
@@ -32,6 +33,7 @@ def skeleton_usda(name, joints, weighted=None):
         origin = world[parent] if parent else (0, 0, 0)
         local.append(tuple(p - o for p, o in zip(position, origin)))
     index = paths.index(weighted or paths[0])
+    corners = 4 if quad else 3
     tokens = ", ".join(f'"{p}"' for p in paths)
     return f"""#usda 1.0
 (
@@ -57,19 +59,45 @@ def Xform "{name}"
             prepend apiSchemas = ["SkelBindingAPI"]
         )
         {{
-            int[] faceVertexCounts = [3]
-            int[] faceVertexIndices = [0, 1, 2]
-            point3f[] points = [(0, 0, 1), (0.1, 0, 1), (0, 0.1, 1)]
+            int[] faceVertexCounts = [{corners}]
+            int[] faceVertexIndices = [{", ".join(map(str, range(corners)))}]
+            point3f[] points = [{"(0, 0, 1), (0.1, 0, 1), (0.1, 0.1, 1), (0, 0.1, 1)" if quad else "(0, 0, 1), (0.1, 0, 1), (0, 0.1, 1)"}]
             matrix4d primvars:skel:geomBindTransform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
-            int[] primvars:skel:jointIndices = [{index}, {index}, {index}] (
+            int[] primvars:skel:jointIndices = [{", ".join([str(index)] * corners)}] (
                 elementSize = 1
                 interpolation = "vertex"
             )
-            float[] primvars:skel:jointWeights = [1, 1, 1] (
+            float[] primvars:skel:jointWeights = [{", ".join(["1"] * corners)}] (
                 elementSize = 1
                 interpolation = "vertex"
             )
             rel skel:skeleton = </{name}/Armature/Skeleton>
+        }}
+    }}
+}}
+"""
+
+
+def model_usda(name, offset=(0, 0, 0)):
+    """A static model (.cgf) like the converter writes: root Xform, a node holding its mesh."""
+    return f"""#usda 1.0
+(
+    defaultPrim = "root"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "root"
+{{
+    def Xform "{name}_node"
+    {{
+        double3 xformOp:translate = {offset}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        def Mesh "{name}"
+        {{
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)]
         }}
     }}
 }}
@@ -153,8 +181,13 @@ class TestImportCharacter(CharacterTestCase):
         self.assertIn("jaw", head.vertex_groups)
 
     def test_a_kept_chr_mesh_when_the_model_is_drawn(self):
+        self.write("objects/man/man.usda", skeleton_usda("man", BODY_JOINTS, weighted="Root/Hips", quad=True))
         self.run_import(cdf(model_material="objects/man/man.mtl", skins=()))
         self.assertEqual([m.name for m in self.meshes()], ["man_mesh"])  # Renamed off the armature's name
+
+    def test_a_chr_placeholder_triangle_is_dropped_whatever_its_material(self):
+        self.run_import(cdf(model_material="objects/man/whitebox.mtl", skins=()))
+        self.assertEqual(self.meshes(), [])
 
     def test_character_collection(self):
         self.run_import()
@@ -171,6 +204,90 @@ class TestImportCharacter(CharacterTestCase):
         os.remove(os.path.join(self.game, "objects/man/man.usda"))
         self.assertIsNone(self.run_import())
         self.assertIn("man.chr", self.report.error)
+
+
+def bone_cdf(*attachments, skins=("body",)):
+    skin_xml = "".join(f'<Attachment Type="CA_SKIN" AName="{s}" Binding="objects/man/{s}.skin"/>' for s in skins)
+    return (f'<CharacterDefinition><Model File="objects/man/man.chr" Material="objects/man/skeleton_nodraw.mtl"/>'
+            f'<AttachmentList>{skin_xml}{"".join(attachments)}</AttachmentList></CharacterDefinition>')
+
+
+class TestAttachments(CharacterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.write("objects/gear/helmet.cgf", "cgf")
+        self.write("objects/gear/helmet.usda", model_usda("helmet"))
+
+    def helmet(self, extra='', bone="Head"):
+        return f'<Attachment Type="CA_BONE" AName="helmet" BoneName="{bone}" Binding="objects/gear/helmet.cgf" {extra}/>'
+
+    def test_without_a_transform_it_sits_on_its_bone(self):
+        self.run_import(bone_cdf(self.helmet()))
+        helmet = bpy.data.objects["helmet"]
+        self.assertEqual((helmet.parent.name, helmet.parent_type, helmet.parent_bone), ("man", 'BONE', "Head"))
+        self.assertAlmostEqual((helmet.matrix_world.translation - bpy.data.objects["man"].data.bones["Head"].head_local).length, 0, places=4)
+
+    def test_a_given_transform_is_character_space(self):
+        self.run_import(bone_cdf(self.helmet('Position="0.5,0,1.7" Rotation="1,0,0,0"')))
+        self.assertAlmostEqual((bpy.data.objects["helmet"].matrix_world.translation - Vector((0.5, 0, 1.7))).length, 0, places=4)
+
+    def test_it_follows_the_bone(self):
+        self.run_import(bone_cdf(self.helmet()))
+        armature, helmet = bpy.data.objects["man"], bpy.data.objects["helmet"]
+        before = helmet.matrix_world.translation.copy()
+        armature.pose.bones["Hips"].location = (0, 0, 0.5)  # Lifts Head and what hangs on it
+        bpy.context.view_layer.update()
+        self.assertGreater((helmet.matrix_world.translation - before).length, 0.1)
+
+    def test_bone_names_match_in_any_case(self):
+        self.run_import(bone_cdf(self.helmet(bone="head")))
+        self.assertEqual(bpy.data.objects["helmet"].parent_bone, "Head")
+        self.assertEqual(self.report.warnings, [])
+
+    def test_an_unknown_bone_is_a_warning_and_it_stays_with_the_character(self):
+        self.run_import(bone_cdf(self.helmet(bone="Tail")))
+        helmet = bpy.data.objects["helmet"]
+        self.assertEqual((helmet.parent.name, helmet.parent_type), ("man", 'OBJECT'))
+        self.assertTrue(any("Tail" in w for w in self.report.warnings))
+
+    def test_nested_character_hangs_on_its_bone(self):
+        self.write("objects/gear/bow.cdf", '<CharacterDefinition><Model File="objects/gear/bow.chr"/>'
+                   '<AttachmentList><Attachment Type="CA_SKIN" AName="string" Binding="objects/gear/string.skin"/>'
+                   '</AttachmentList></CharacterDefinition>')
+        self.write("objects/gear/bow.chr", "chr")
+        self.write("objects/gear/bow.usda", skeleton_usda("bow", [("BowRoot", (0, 0, 0))]))
+        self.write("objects/gear/string.skin", "skin")
+        self.write("objects/gear/string.usda", skeleton_usda("string", [("BowRoot", (0, 0, 0))]))
+        self.run_import(bone_cdf('<Attachment Type="CA_BONE" AName="weapon_bow" BoneName="Head" Binding="objects/gear/bow.cdf"/>'))
+        bow = bpy.data.objects["weapon_bow"]
+        self.assertEqual((bow.type, bow.parent.name, bow.parent_bone), ('ARMATURE', "man", "Head"))
+        self.assertIs(bpy.data.objects["string"].modifiers[0].object, bow)
+        self.assertIn(bpy.data.objects["string"], list(bpy.data.collections["man"].all_objects))
+
+    def test_physics_goes_in_an_excluded_collection(self):
+        self.write("objects/gear/proxy.cgf", "cgf")
+        self.write("objects/gear/proxy.usda", model_usda("proxy"))
+        self.run_import(bone_cdf('<Attachment Type="CA_PROX" AName="hips_proxy" BoneName="Hips" Binding="objects/gear/proxy.cgf"/>'))
+        physics = bpy.data.collections["man Physics"]
+        self.assertEqual([o.name for o in physics.objects], ["hips_proxy"])
+        layer = bpy.context.view_layer.layer_collection.children["man"].children["man Physics"]
+        self.assertTrue(layer.exclude)
+
+    def test_face_attachments_are_reported_not_imported(self):
+        self.run_import(bone_cdf('<Attachment Type="CA_FACE" AName="pouch" Position="0,0,1" Rotation="1,0,0,0" '
+                                 'BoneName="" Binding="objects/gear/helmet.cgf"/>'))
+        self.assertNotIn("pouch", bpy.data.objects)
+        self.assertNotIn("helmet", bpy.data.objects)
+        self.assertIn("pouch", dict(self.report.skipped))
+
+    def test_sockets_are_silent(self):
+        self.run_import(bone_cdf('<Attachment Type="CA_BONE" AName="hand_left" BoneName="Hips" Binding=""/>'))
+        self.assertNotIn("hand_left", dict(self.report.skipped))
+
+    def test_missing_attachment_model_is_skipped(self):
+        os.remove(os.path.join(self.game, "objects/gear/helmet.usda"))
+        self.run_import(bone_cdf(self.helmet()))
+        self.assertIn("helmet", dict(self.report.skipped))
 
 
 if __name__ == "__main__":

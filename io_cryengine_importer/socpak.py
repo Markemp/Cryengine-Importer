@@ -8,7 +8,7 @@ import zlib
 from dataclasses import dataclass
 
 from .CryXmlB.CryXmlReader import CryXmlSerializer
-from .placements import trs_matrix
+from .placements import multiply, trs_matrix
 from .sc_entities import game_path
 
 LOCAL_HEADER_SIZE = 30
@@ -57,6 +57,31 @@ class SocEntity:
     matrix: tuple
 
 
+@dataclass(frozen=True)
+class LightState:
+    """One of a light's states: intensity, colour, and its colour temperature (K) if it uses that instead."""
+    intensity: float
+    color: tuple
+    temperature: float
+
+
+@dataclass(frozen=True)
+class SocLight:
+    """A light placed in a container: kind (Omni, SoftOmni, Projector, Planar), 3x4 matrix, whether
+    it's on, range, bulb radius, plane size (Planar), cone (Projector), and its default and emergency states."""
+    name: str
+    kind: str
+    matrix: tuple
+    active: bool
+    radius: float
+    bulb_radius: float
+    width: float
+    height: float
+    fov: float
+    default: LightState
+    emergency: LightState
+
+
 def soc_brushes(data):
     """The brushes and instances in a .soc's IncludedObjects chunk. Records carry a tail whose
     length varies and isn't decoded, so after each one the walk moves on to the next valid record."""
@@ -67,13 +92,66 @@ def soc_brushes(data):
 def soc_entities(data):
     """The entities a .soc places (its CryXmlB entity chunk), in file order. Only the top level
     counts: entities nested deeper are an area's references to them by id."""
+    return [_entity(e) for e in _entity_elements(data)]
+
+
+def soc_lights(data):
+    """The lights a .soc places: standalone Light entities, and the lights baked into LightGroups
+    (placed relative to their group). Lights dark in both their default and emergency states are left out."""
+    lights = []
+    for e in _entity_elements(data):
+        if e.get("EntityClass") == "Light":
+            found = [(e.get("Name", ""), _entity_matrix(e), e.find("PropertiesDataCore/EntityComponentLight"))]
+        elif e.get("EntityClass") == "LightGroup":
+            group = _entity_matrix(e)
+            found = [(f'{e.get("Name", "")}_{i}', multiply(group, _relative(light)), light.find("EntityComponentLight"))
+                     for i, light in enumerate(e.findall("EntityComponentLightGroup/BakedInLights/Light"), 1)]
+        else:
+            continue
+        lights += [light for light in (_light(*f) for f in found if f[2] is not None)
+                   if light.default.intensity > 0 or light.emergency.intensity > 0]
+    return lights
+
+
+def _entity_elements(data):
+    """The top-level <Entity> elements of a .soc's entity chunk."""
     chunk = _chunk(data, ENTITIES)
     if chunk is None:
         return []
     offset, size = chunk
     root = CryXmlSerializer().read_bytes(data[offset:offset + size])
     root = root.getroot() if hasattr(root, "getroot") else root
-    return [_entity(e) for e in root if e.tag == "Entity"]
+    return [e for e in root if e.tag == "Entity"]
+
+
+def _entity_matrix(e):
+    return trs_matrix(_floats(e.get("Pos")), _floats(e.get("Rotate")), _floats(e.get("Scale")))
+
+
+def _relative(light):
+    xform = light.find("RelativeXForm")
+    return trs_matrix(_floats(xform.get("translation")), _floats(xform.get("rotation")), None) if xform is not None \
+        else trs_matrix(None, None, None)
+
+
+def _light(name, matrix, params):
+    size = params.find("sizeParams")
+    projector = params.find("projectorParams")
+    use_temperature = params.get("useTemperature") == "1"
+
+    def state(tag):
+        s = params.find(tag)
+        color = s.find("color")
+        return LightState(float(s.get("intensity", 0)), tuple(float(color.get(c, 1)) for c in "rgb"),
+                          float(s.get("temperature", 6600)) if use_temperature else None)
+
+    def number(element, key, default):
+        return float(element.get(key, default)) if element is not None else default
+
+    return SocLight(name, params.get("lightType", "Omni"), matrix, params.get("active") == "1",
+                    number(size, "lightRadius", 1.0), number(size, "bulbRadius", 0.01), number(size, "planeWidth", 1.0),
+                    number(size, "planeHeight", 1.0), number(projector, "FOV", 90.0),
+                    state("defaultState"), state("emergencyState"))
 
 
 def _chunk(data, wanted):
@@ -96,8 +174,7 @@ def _entity(e):
             elif node.get("__type") == "GlobalResourceMaterial":
                 material = node.get("path", "")
     return SocEntity(e.get("Name", ""), e.get("EntityClass", ""), e.get("EntityClassGUID", ""), game_path(geometry),
-                     e.get("Material") or material,
-                     trs_matrix(_floats(e.get("Pos")), _floats(e.get("Rotate")), _floats(e.get("Scale"))))
+                     e.get("Material") or material, _entity_matrix(e))
 
 
 def _floats(text):

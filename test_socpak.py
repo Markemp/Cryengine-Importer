@@ -28,7 +28,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.socpak import SocEntity, read_socpak, soc_brushes, soc_entities
+from io_cryengine_importer.socpak import LightState, SocEntity, read_socpak, soc_brushes, soc_entities, soc_lights
 
 from socpak_fixtures import IDENTITY, brush_record, instance_record, soc_file, write_socpak
 
@@ -138,6 +138,66 @@ class SocEntitiesTests(unittest.TestCase):
 
     def test_a_soc_without_entities_has_none(self):
         self.assertEqual([], soc_entities(soc_file(["a.cgf"], [brush_record(0, IDENTITY)])))
+
+
+def light_xml(kind, default, emergency, temperature=False, active=True, fov=90.0):
+    """A light's EntityComponentLight; default/emergency: (intensity, (r, g, b), temperature)."""
+    def state(tag, values):
+        return (f'<{tag} intensity="{values[0]}" temperature="{values[2]}">'
+                f'<color r="{values[1][0]}" g="{values[1][1]}" b="{values[1][2]}"/></{tag}>')
+    return (f'<EntityComponentLight __type="LightComponentParams" active="{int(active)}" lightType="{kind}" '
+            f'useTemperature="{int(temperature)}">'
+            '<sizeParams lightRadius="4.0" bulbRadius="0.05" planeWidth="0.5" planeHeight="2.0"/>'
+            + state("defaultState", default) + state("auxiliaryState", (9, (1, 1, 1), 6600))
+            + state("emergencyState", emergency)
+            + f'<projectorParams texture="textures/lights/a.dds" FOV="{fov}"/></EntityComponentLight>')
+
+
+OFF = (0.0, (1, 1, 1), 6600)
+LIGHT_GROUP = ('<Entity Name="LightGroup_Bridge" Pos="10,0,0" EntityClass="LightGroup"><PropertiesDataCore/>'
+               '<EntityComponentLightGroup><BakedInLights>'
+               '<Light EntityCryGUID="1">' + light_xml("Projector", (0.5, (0.1, 0.2, 0.5), 15000), OFF, fov=140.0)
+               + '<RelativeXForm rotation="0.70710678,0.70710678,0,0" translation="0,2,3"/></Light>'
+               '<Light EntityCryGUID="2">' + light_xml("Planar", OFF, OFF)
+               + '<RelativeXForm rotation="1,0,0,0" translation="0,0,0"/></Light>'
+               '<Light EntityCryGUID="3">' + light_xml("Planar", OFF, (2.0, (0.9, 0.3, 0.1), 6600))
+               + '<RelativeXForm rotation="1,0,0,0" translation="1,0,0"/></Light>'
+               '</BakedInLights></EntityComponentLightGroup></Entity>')
+LONE_LIGHT = ('<Entity Name="Light-626" Pos="3,0,1" EntityClass="Light"><PropertiesDataCore>'
+              + light_xml("SoftOmni", (0.01, (0.2, 0.2, 0.1), 2000), OFF, temperature=True, active=False)
+              + '</PropertiesDataCore></Entity>')
+
+
+class SocLightsTests(unittest.TestCase):
+    def lights(self, *xml):
+        return soc_lights(soc_file([], [], entities=entities(*xml)))
+
+    def test_a_light_groups_lights_are_placed_relative_to_the_group(self):
+        spot = self.lights(LIGHT_GROUP)[0]
+        self.assertEqual(("LightGroup_Bridge_1", "Projector", True), (spot.name, spot.kind, spot.active))
+        for got, want in zip(spot.matrix, (1, 0, 0, 10, 0, 0, -1, 2, 0, 1, 0, 3)):  # 90 degrees about X
+            self.assertAlmostEqual(want, got)
+
+    def test_a_light_keeps_its_size_and_cone(self):
+        spot = self.lights(LIGHT_GROUP)[0]
+        self.assertEqual((4.0, 0.05, 0.5, 2.0, 140.0), (spot.radius, spot.bulb_radius, spot.width, spot.height, spot.fov))
+
+    def test_a_light_keeps_its_default_and_emergency_states(self):
+        spot, strip = self.lights(LIGHT_GROUP)
+        self.assertEqual(LightState(0.5, (0.1, 0.2, 0.5), None), spot.default)
+        self.assertEqual(("LightGroup_Bridge_3", LightState(2.0, (0.9, 0.3, 0.1), None)), (strip.name, strip.emergency))
+
+    def test_lights_dark_in_both_states_are_left_out(self):
+        self.assertEqual(["LightGroup_Bridge_1", "LightGroup_Bridge_3"], [l.name for l in self.lights(LIGHT_GROUP)])
+
+    def test_a_standalone_light_says_whether_it_is_on_and_may_use_its_colour_temperature(self):
+        lone, = self.lights(LONE_LIGHT, DOOR)
+        self.assertEqual(("Light-626", "SoftOmni", False), (lone.name, lone.kind, lone.active))
+        self.assertEqual((1, 0, 0, 3, 0, 1, 0, 0, 0, 0, 1, 1), lone.matrix)
+        self.assertEqual(LightState(0.01, (0.2, 0.2, 0.1), 2000.0), lone.default)
+
+    def test_a_soc_without_entities_has_no_lights(self):
+        self.assertEqual([], soc_lights(soc_file(["a.cgf"], [brush_record(0, IDENTITY)])))
 
 
 if __name__ == "__main__":

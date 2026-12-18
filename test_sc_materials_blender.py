@@ -55,9 +55,10 @@ SHIP_MTL = """<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/Tint
 </Material>"""
 
 
-def layer_mtl(stem, slots=(("TexSlot1", "diff"), ("TexSlot2", "ddna"), ("TexSlot8", "blend"))):
+def layer_mtl(stem, slots=(("TexSlot1", "diff"), ("TexSlot2", "ddna"), ("TexSlot8", "blend")), diffuse="1,1,1"):
     textures = "".join(f'<Texture Map="{slot}" File="Textures/layers/{stem}_{suffix}.tif"/>' for slot, suffix in slots)
-    return f'<Material Shader="Layer"><Textures>{textures}</Textures><PublicParams LayerTiling="1"/></Material>'
+    return (f'<Material Shader="Layer" Diffuse="{diffuse}"><Textures>{textures}</Textures>'
+            '<PublicParams LayerTiling="1"/></Material>')
 
 
 GLADIUS_PALETTE = TintPalette("aegs_gladius_default",
@@ -76,7 +77,7 @@ class HardSurfaceTestCase(unittest.TestCase):
         self.write("Objects/ship/ship.mtl", SHIP_MTL)
         self.write("Materials/layers/painted_base.mtl", layer_mtl("painted_base"))
         self.write("Materials/layers/painted_wear.mtl", layer_mtl("painted_wear"))
-        self.write("Materials/layers/steel.mtl", layer_mtl("steel", (("TexSlot2", "ddna"), ("TexSlot6", "spec"))))
+        self.write("Materials/layers/steel.mtl", layer_mtl("steel", (("TexSlot2", "ddna"), ("TexSlot6", "spec")), "0,0,0"))
         for stem in ("painted_base", "painted_wear", "steel"):
             for suffix in ("diff", "ddna", "blend", "spec"):
                 self.write(f"Textures/layers/{stem}_{suffix}.dds", "dds")
@@ -131,6 +132,15 @@ class TestHardSurface(HardSurfaceTestCase):
         self.assertEqual(["steel_ddna.dds", "steel_spec.dds"], self.images(material))
         self.assertFalse(any(link.from_node.type == 'GROUP' and link.from_node.node_tree.name.startswith("SC Palette")
                              and link.from_socket.name.startswith("Tint") for link in material.node_tree.links))
+
+
+class TestBareMetal(HardSurfaceTestCase):
+    def test_a_layer_without_a_diffuse_map_takes_its_mtls_diffuse(self):
+        # The Gladius's intake fins: raw steel is black, its look is in its spec map.
+        material = self.build("metal_steel")
+        colors = [n.inputs[6].default_value[:3] for n in self.nodes(material, 'MIX')
+                  if n.data_type == 'RGBA' and not n.inputs[6].links]
+        self.assertEqual([(0.0, 0.0, 0.0)], [tuple(round(c, 5) for c in color) for color in colors])
 
 
 class TestGloss(HardSurfaceTestCase):

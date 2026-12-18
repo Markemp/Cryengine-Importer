@@ -21,6 +21,7 @@ class Layer:
     tiling: float = 1.0  # UVTiling times the layer's own LayerTiling
     height_bias: float = 0.0
     height_scale: float = 1.0
+    diffuse: tuple = (1.0, 1.0, 1.0)  # The layer .mtl's Diffuse: its colour where it has no diffuse map
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,8 @@ def _layer(layer, read_mtl):
                  gloss_mult=float(layer.get("GlossMult", 1)),
                  tiling=float(layer.get("UVTiling", 1)) * layer_tiling,
                  height_bias=float(layer.get("HeightBias", 0)),
-                 height_scale=float(layer.get("HeightScale", 1)))
+                 height_scale=float(layer.get("HeightScale", 1)),
+                 diffuse=_color(mtl.get("Diffuse", "1,1,1")) if mtl is not None else (1.0, 1.0, 1.0))
 
 
 def _textures(material_xml):

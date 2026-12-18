@@ -51,6 +51,9 @@ LAYERS = {
       </Textures>
       <PublicParams LayerTiling="4"/>
      </Material>""",
+    "materials/vehicles/layers/raw_steel.mtl": """<Material Shader="Layer" Diffuse="0,0,0">
+      <Textures><Texture Map="TexSlot6" File="Textures/vehicles/raw_steel_spec.tif"/></Textures>
+     </Material>""",
 }
 
 
@@ -71,6 +74,14 @@ class ReadHardSurfaceTests(unittest.TestCase):
                                                          "TexSlot8": "Textures/vehicles/painted_base_blend.tif"},
                                tint=(0.75, 0.75, 0.75), palette_tint=1, gloss_mult=1.0, tiling=8.0,
                                height_bias=0.0, height_scale=1.0), primary)
+
+    def test_a_layers_colour_is_its_mtls_diffuse(self):
+        # Bare metal layers have no diffuse map: their Diffuse is black, their look is in the spec map.
+        material = ET.fromstring('<Material Shader="HardSurface"><MatLayers>'
+                                 '<Layer Name="Primary" Path="Materials/vehicles/layers/raw_steel.mtl"/>'
+                                 '</MatLayers></Material>')
+        self.assertEqual((0.0, 0.0, 0.0), read_hard_surface(material, read_layer).layers[0].diffuse)
+        self.assertEqual((1.0, 1.0, 1.0), read_hard_surface(hard_surface(), read_layer).layers[0].diffuse)
 
     def test_a_layer_whose_mtl_is_missing_keeps_its_tint_without_textures(self):
         wear = read_hard_surface(hard_surface(), read_layer).layers[1]

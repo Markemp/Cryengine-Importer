@@ -547,7 +547,9 @@ def _sc_layer(tree, layer, uv, palette, file_extension, y):
         return node
 
     diffuse = image("TexSlot1", 'sRGB', -1400)
-    color = _multiply(tree, diffuse.outputs['Color'], layer.tint, (-1100, y)) if diffuse else layer.tint + (1.0,)
+    # Without a diffuse map the layer's colour is its Diffuse: black for bare metals, whose look is their spec map.
+    color = (_multiply(tree, diffuse.outputs['Color'], layer.tint, (-1100, y)) if diffuse
+             else tuple(d * t for d, t in zip(layer.diffuse, layer.tint)) + (1.0,))
     entry = "ABC"[layer.palette_tint - 1] if palette and 1 <= layer.palette_tint <= 3 else None
     if entry:
         color = _node(tree, 'ShaderNodeMix', {0: 1.0, 6: color, 7: palette.outputs[f"Tint {entry}"]},

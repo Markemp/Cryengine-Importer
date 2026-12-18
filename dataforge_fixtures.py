@@ -4,12 +4,12 @@ Star Citizen's 300 MB Game2.dcb."""
 import struct
 from dataclasses import dataclass, field
 
-BOOLEAN, INT32, STRING, SINGLE, GUID = 0x01, 0x04, 0x0A, 0x0B, 0x0E
+BOOLEAN, INT32, BYTE, STRING, SINGLE, GUID = 0x01, 0x04, 0x06, 0x0A, 0x0B, 0x0E
 CLASS, STRONG_POINTER, REFERENCE = 0x10, 0x110, 0x310
 
 POOLS = ("bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "guid",
          "string", "locale", "enum", "strong", "weak", "reference", "enumoption")
-_POOL_OF = {BOOLEAN: "bool", INT32: "i32", STRING: "string", SINGLE: "f32", GUID: "guid",
+_POOL_OF = {BOOLEAN: "bool", INT32: "i32", BYTE: "u8", STRING: "string", SINGLE: "f32", GUID: "guid",
             STRONG_POINTER: "strong", REFERENCE: "reference"}
 
 
@@ -83,7 +83,7 @@ class DataForgeBuilder:
         return (self._props(parent) if parent >= 0 else ()) + tuple(props)
 
     def _size(self, s):
-        sizes = {BOOLEAN: 1, INT32: 4, STRING: 4, SINGLE: 4, GUID: 16, STRONG_POINTER: 8, REFERENCE: 20}
+        sizes = {BOOLEAN: 1, INT32: 4, BYTE: 1, STRING: 4, SINGLE: 4, GUID: 16, STRONG_POINTER: 8, REFERENCE: 20}
         return sum(8 if p.array else self._size(p.struct) if p.data_type == CLASS else sizes[p.data_type]
                    for p in self._props(s))
 
@@ -156,6 +156,8 @@ def _value(data_type, value, values):
         return struct.pack("<?", value)
     if data_type == INT32:
         return struct.pack("<i", value)
+    if data_type == BYTE:
+        return struct.pack("<B", value)
     if data_type == STRING:
         return struct.pack("<I", values.offset(value))
     if data_type == SINGLE:

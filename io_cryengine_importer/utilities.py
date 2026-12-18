@@ -26,12 +26,13 @@ def cleanup_usd_import(new_objects):
 
 def import_usd_objects(path):
     """The objects a .usda adds, without the USD import's container empties (their
-    transforms kept), or None if there is no such file."""
+    transforms kept), or None if there is no such file. A material already in the file is
+    reused: the converter names materials after their .mtl, and only the first copy gets rebuilt."""
     if not os.path.isfile(path):
         return None
     before = set(bpy.data.objects)
     import_usd(path, import_skeletons=True, import_meshes=True, import_materials=True,
-               import_usd_preview=True)
+               import_usd_preview=True, mtl_name_collision_mode='REFERENCE_EXISTING')
     new = [o for o in bpy.data.objects if o not in before]
     worlds = {o: o.matrix_world.copy() for o in new if o.type != 'EMPTY'}
     kept = cleanup_usd_import(new)

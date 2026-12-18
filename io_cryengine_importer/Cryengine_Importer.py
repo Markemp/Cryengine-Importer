@@ -856,8 +856,9 @@ def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     constants.basedir = basedir
     constants.texture_extension = ".tif" if use_tif else ".dds"
     with dcb:
-        name = sc_ship_import.import_ship(dcb, ship, basedir, report,
-                                          converter=converter_command(context, report) if convert_models else None)
+        converter = (converter_command(context, report, minimum=cry_converter.SC_MINIMUM_VERSION,
+                                       purpose="convert Star Citizen models") if convert_models else None)
+        name = sc_ship_import.import_ship(dcb, ship, basedir, report, converter=converter)
         model = sc_entities.entity_model(dcb, ship) if name else None
     if auto_save_file and model and not bpy.path.abspath("//"):
         blend_path = os.path.join(basedir, os.path.dirname(model.geometry), name + ".blend")

@@ -24,13 +24,14 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from sc_fixtures import GATLING_ID, NO_REF, Game, gladius_game
 from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, default_loadout, entity_model,
-                                               is_hull_internal, item_ports, ship_models, ship_names)
+                                               is_hull_internal, item_ports, ship_models, ship_names,
+                                               TintEntry, tint_palette)
 
 class EntityModelTests(unittest.TestCase):
 
-    def test_a_ship_gives_its_model_with_forward_slashes_and_its_tint_palette(self):
+    def test_a_ship_gives_its_model_with_forward_slashes_its_tint_palette_and_wear(self):
         self.assertEqual(EntityModel("Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.cga", "",
-                                     "TintPaletteTree.aegs_gladius"),
+                                     "TintPaletteTree.aegs_gladius", wear=0.25),
                          entity_model(gladius_game(), "AEGS_Gladius"))
 
     def test_an_entity_is_found_by_full_record_name_or_id(self):
@@ -76,13 +77,14 @@ class ItemPortTests(unittest.TestCase):
 
 class DefaultLoadoutTests(unittest.TestCase):
 
-    def test_a_ships_loadout_is_a_tree_of_items_with_their_types_and_models(self):
+    def test_a_ships_loadout_is_a_tree_of_items_with_their_types_models_and_materials(self):
         loadout = default_loadout(gladius_game(), "AEGS_Gladius")
 
         self.assertEqual(LoadoutEntry("hardpoint_gun_nose", "Mount_Gimbal_S3", "Turret",
                                       "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga",
                                       (LoadoutEntry("hardpoint_class_2", "GATS_BallisticGatling_S3", "WeaponGun",
-                                                    "Objects/Spaceships/Weapons/GATS/gats_s3.cga", ()),)),
+                                                    "Objects/Spaceships/Weapons/GATS/gats_s3.cga", (),
+                                                    "Objects/Spaceships/Weapons/GATS/gats.mtl"),)),
                          loadout[0])
 
     def test_items_named_rather_than_referenced_are_found_by_name(self):
@@ -119,6 +121,22 @@ class HullInternalTests(unittest.TestCase):
         self.assertTrue(internal["hardpoint_powerplant"])
         self.assertFalse(internal["hardpoint_gun_nose"])
         self.assertFalse(internal["hardpoint_missilerack_left_wing_outer"])
+
+
+class TintPaletteTests(unittest.TestCase):
+
+    def test_a_palette_by_name_with_its_three_entries_and_glass_in_0_to_1(self):
+        palette = tint_palette(gladius_game(), "AEGS_Gladius")
+        self.assertEqual("aegs_gladius", palette.name)
+        self.assertEqual(TintEntry((124 / 255, 134 / 255, 112 / 255), (59 / 255,) * 3, 195 / 255), palette.entries[0])
+        self.assertEqual([72 / 255, 163 / 255], [e.tint[0] for e in palette.entries[1:]])
+        self.assertEqual((234 / 255, 195 / 255, 136 / 255), palette.glass)
+
+    def test_the_full_record_name_works_too(self):
+        self.assertEqual("aegs_gladius", tint_palette(gladius_game(), "TintPaletteTree.aegs_gladius").name)
+
+    def test_an_unknown_palette(self):
+        self.assertIsNone(tint_palette(gladius_game(), "nope"))
 
 
 class ShipNameTests(unittest.TestCase):

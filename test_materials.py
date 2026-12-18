@@ -21,7 +21,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.materials import (
-    read_material, read_material_sources, MaterialSource, material_source_file, find_submaterial, is_hidden_material, override_targets, slot_sources_info, blender_material_name,
+    read_material, read_material_sources, placeholder_sources, MaterialSource, material_source_file, find_submaterial, is_hidden_material, override_targets, slot_sources_info, blender_material_name,
     DEFAULT_SKIN_COLOR)
 import struct
 import zlib
@@ -68,6 +68,14 @@ class TestReadMaterial(unittest.TestCase):
         self.assertEqual(textures["Diffuse"], "objects/mechs/raven/body/raven_body_dif.tif")
         self.assertEqual(textures["SubSurface"], "objects/mechs/raven/body/raven_body_rgb.tif")
         self.assertEqual(textures["Custom"], "textures/mechs/defaults/mech_damage_gdf.tif")
+
+    def test_star_citizen_slot_names_are_also_read_as_the_classic_maps(self):
+        textures = self.read('<Material Shader="Illum"><Textures>'
+                             '<Texture Map="TexSlot1" File="d.tif"/><Texture Map="TexSlot2" File="n.tif"/>'
+                             '<Texture Map="TexSlot4" File="s.tif"/><Texture Map="TexSlot9" File="d2.tif"/>'
+                             '</Textures></Material>').textures
+        self.assertEqual(("d.tif", "n.tif", "s.tif"), (textures["Diffuse"], textures["Bumpmap"], textures["Specular"]))
+        self.assertEqual(("d.tif", "n.tif"), (textures["TexSlot1"], textures["TexSlot2"]))
 
     def test_skin_colors_primary_secondary_tertiary(self):
         primary, secondary, tertiary = self.read(MECH_BODY).skin_colors
@@ -116,6 +124,18 @@ GLASS_ATTRIBUTES = '''
             uniform string cryengine:mtl = "D:/depot/MWO/Objects/mechs/raven/cockpit_standard/raven_a_cockpit_standard.mtl"
             uniform int cryengine:submaterialIndex = 11
             uniform string cryengine:submaterialName = "glass"'''
+
+
+class TestPlaceholderSources(unittest.TestCase):
+    def test_materials_made_up_for_a_missing_mtl_take_their_index_in_the_given_one(self):
+        # Star Citizen's KLWE repeater asks for KLWE_las_rep_s1_3.mtl; DataForge names KLWE_las_rep_s1-3.mtl.
+        usda = (usd_material("KLWE_las_rep_s1_3_mtl_material2", '''
+            uniform int cryengine:submaterialIndex = 2
+            uniform string cryengine:submaterialName = "material2"''')
+                + usd_material("raven_a_cockpit_standard_mtl_glass", GLASS_ATTRIBUTES)
+                + usd_material("crate_mtl_crate"))
+        self.assertEqual({"KLWE_las_rep_s1_3_mtl_material2": MaterialSource("weapons/klwe.mtl", 2, None)},
+                         placeholder_sources(usda, "weapons/klwe.mtl"))
 
 
 class TestReadMaterialSources(unittest.TestCase):

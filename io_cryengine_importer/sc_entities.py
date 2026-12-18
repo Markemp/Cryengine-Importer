@@ -24,6 +24,7 @@ class EntityModel:
     geometry: str
     material: str
     tint_palette: str  # TintPaletteTree record name, or ""
+    wear: float = 0.0  # how far its paint is worn (0 new, 1 worn through)
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,33 @@ class LoadoutEntry:
     item_type: str  # AttachDef.Type ("WeaponGun", "Cooler", ...), "" if unknown
     geometry: str  # "" for items without a model (power plants, coolers...)
     entries: tuple  # the item's own loadout
+    material: str = ""  # the .mtl DataForge names for the model, or ""
+
+
+PALETTE_PREFIX = "TintPaletteTree."
+
+
+@dataclass(frozen=True)
+class TintEntry:
+    tint: tuple  # sRGB, 0-1
+    spec: tuple  # sRGB, 0-1
+    gloss: float  # 0-1
+
+
+@dataclass(frozen=True)
+class TintPalette:
+    name: str
+    entries: tuple  # TintEntry A, B and C: a layer's PaletteTint 1-3
+    glass: tuple  # sRGB, 0-1
+
+
+def tint_palette(dcb, name):
+    """The tint palette record called name ("aegs_gladius_default" or its full record name), or None."""
+    record = dcb.find(name if name.startswith(PALETTE_PREFIX) else PALETTE_PREFIX + name)
+    if record is None:
+        return None
+    root = dcb.read(record)["root"]
+    return TintPalette(root["name"], tuple(_tint_entry(root[f"entry{x}"]) for x in "ABC"), _srgb(root["glassColor"]))
 
 
 def find_entity(dcb, name_or_id):
@@ -119,7 +147,7 @@ def _model(dcb, components):
     if not geometry:
         return None
     palette = dcb.find_id(data["Palette"]["RootRecord"].record_id)
-    return EntityModel(geometry, _path(data["Material"]["path"]), palette.name if palette else "")
+    return EntityModel(geometry, _path(data["Material"]["path"]), palette.name if palette else "", data["Wear"])
 
 
 def _port(port):
@@ -146,10 +174,11 @@ def _entries(dcb, loadout, items):
             components = _components(dcb, record)
             model = _model(dcb, components)
             attachable = _component(components, "SAttachableComponentParams")
-            items[record.id] = (attachable["AttachDef"]["Type"] if attachable else "", model.geometry if model else "")
-        item_type, geometry = items[record.id] if record else ("", "")
+            items[record.id] = (attachable["AttachDef"]["Type"] if attachable else "",
+                                model.geometry if model else "", model.material if model else "")
+        item_type, geometry, material = items[record.id] if record else ("", "", "")
         result.append(LoadoutEntry(entry["itemPortName"], item, item_type, geometry,
-                                   tuple(_entries(dcb, entry["loadout"], items))))
+                                   tuple(_entries(dcb, entry["loadout"], items)), material))
     return result
 
 
@@ -157,3 +186,11 @@ def _path(path):
     """Game-relative with forward slashes; a few records write paths from the SC root (Data/...)."""
     path = path.replace("\\", "/")
     return path[5:] if path.lower().startswith("data/") else path
+
+
+def _tint_entry(entry):
+    return TintEntry(_srgb(entry["tintColor"]), _srgb(entry["specColor"]), entry["glossiness"] / 255)
+
+
+def _srgb(color):
+    return (color["r"] / 255, color["g"] / 255, color["b"] / 255)

@@ -29,8 +29,9 @@ def import_ship(dcb, name, basedir, report, converter=None):
     name = record.name[len(sc_entities.ENTITY_PREFIX):]
     loadout = sc_entities.default_loadout(dcb, name)
     sources = [os.path.normpath(os.path.join(basedir, p)) for p in sc_entities.ship_models(model, loadout)]
-    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, _usda(s))],
-                              basedir, converter, report)
+    minimum = cry_converter.SC_MINIMUM_VERSION
+    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, _usda(s), minimum)],
+                              basedir, converter, report, minimum)
 
     root = bpy.data.collections.new(name)
     bpy.context.scene.collection.children.link(root)
@@ -43,6 +44,10 @@ def import_ship(dcb, name, basedir, report, converter=None):
         report.fail(f"{model.geometry}: no skeleton in its .usda (or no .usda); convert it first")
         return None
     _attach(dcb, loadout, ship, name, basedir, root, lambda: _components(root), report)
+    palette = sc_entities.tint_palette(dcb, model.tint_palette) if model.tint_palette else None
+    if palette is not None:
+        # The ship's materials share this group by the palette's name (their .mtl's DefaultPalette).
+        materials.set_sc_palette(materials.sc_palette_group(palette.name.lower()), palette, model.wear)
     return name
 
 
@@ -59,7 +64,7 @@ def _attach(dcb, entries, host, entity, basedir, collection, components, report)
             report.add_warning(f"{entry.item}: {host.name} has no hardpoint {entry.port}")
             continue
         target = components() if sc_entities.is_hull_internal(entry) else collection
-        placed = _import_model(basedir, entry.geometry, entry.item, target)
+        placed = _import_model(basedir, entry.geometry, entry.item, target, entry.material)
         if placed is None:
             report.add_skipped(entry.item, f"no .usda for {entry.geometry}")
             continue
@@ -77,9 +82,10 @@ def _attach(dcb, entries, host, entity, basedir, collection, components, report)
             report.add_warning(f"{entry.item}: no hardpoints to hang its own items on")
 
 
-def _import_model(basedir, game_path, name, collection):
+def _import_model(basedir, game_path, name, collection, material=""):
     """The model's objects, named after name, in collection: its meshes bound to its skeleton
-    if it has one. None if it has no .usda."""
+    if it has one. material (DataForge's .mtl) stands in for a .mtl the converter couldn't find.
+    None if it has no .usda."""
     usda = _usda(os.path.join(basedir, game_path))
     imported = utilities.import_usd_objects(usda)
     if imported is None:
@@ -96,6 +102,8 @@ def _import_model(basedir, game_path, name, collection):
     for obj in imported:
         utilities.move_to(obj, collection)
     materials.rebuild_usd_materials(usda, meshes, constants.texture_extension)
+    if material:
+        materials.apply_mtl_to_placeholders(usda, meshes, material, constants.texture_extension)
     return imported
 
 

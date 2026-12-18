@@ -525,6 +525,47 @@ def Xform "male"
 """
 
 
+def body_clip_usda():
+    """A clip like the converter's <model>_anim_<clip>.usda: the skeleton plus its animation, named
+    after the .chr (male), not the character."""
+    paths = [path for path, _ in BODY_JOINTS]
+    tokens = ", ".join(f'"{p}"' for p in paths)
+    world = dict(BODY_JOINTS)
+    local = [matrix(tuple(p - o for p, o in zip(world[path], world.get(path.rpartition("/")[0], (0, 0, 0)))))
+             for path in paths]
+    return f"""#usda 1.0
+(
+    timeCodesPerSecond = 30
+    upAxis = "Z"
+)
+
+def Xform "male"
+{{
+    def SkelRoot "Armature"
+    {{
+        def Skeleton "Skeleton" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {{
+            uniform token[] joints = [{tokens}]
+            uniform matrix4d[] bindTransforms = [{", ".join(matrix(world[p]) for p in paths)}]
+            uniform matrix4d[] restTransforms = [{", ".join(local)}]
+            rel skel:animationSource = </male/Armature/Skeleton/walk>
+
+            def SkelAnimation "walk"
+            {{
+                uniform token[] joints = ["Root/Hips"]
+                quatf[] rotations.timeSamples = {{
+                    0: [(1, 0, 0, 0)],
+                    10: [(0.7071, 0.7071, 0, 0)],
+                }}
+            }}
+        }}
+    }}
+}}
+"""
+
+
 class AnimationTestCase(CharacterTestCase):
     def setUp(self):
         super().setUp()
@@ -569,6 +610,14 @@ class TestCharacterAnimations(AnimationTestCase):
         with mock.patch.object(animations, "_map_keys") as rewrite:  # Python per key: 3.6 s a KCD2 clip
             animations.retarget_action(armature.animation_data.action, armature, armature)
         rewrite.assert_not_called()
+
+    def test_a_clip_plays_when_picked_for_the_armature(self):  # Blender 5 binds an action by its slot's name
+        from io_cryengine_importer import animations
+        armature = self.armature()
+        action = animations.import_animation(self.write("objects/man/man_anim_walk.usda", body_clip_usda()), armature)
+        armature.animation_data_create()
+        armature.animation_data.action = action  # What picking it in the Action Editor does
+        self.assertIsNotNone(armature.animation_data.action_slot)
 
     def facial_clip(self):
         path = os.path.join(self.game, "objects/man/man_anim_cheer.usda")

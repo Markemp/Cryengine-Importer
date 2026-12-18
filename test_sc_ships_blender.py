@@ -84,7 +84,8 @@ def Xform "{name}"
 
 
 def model_usda(name):
-    """A static model like the converter writes a .cgf: root Xform, a node holding its mesh."""
+    """A static model like the converter writes a .cgf: root Xform, a node holding its mesh,
+    and the mesh's material."""
     return f"""#usda 1.0
 (
     defaultPrim = "root"
@@ -97,11 +98,20 @@ def Xform "root"
 {{
     def Xform "{name}_node"
     {{
-        def Mesh "{name}"
+        def Mesh "{name}" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
         {{
             int[] faceVertexCounts = [3]
             int[] faceVertexIndices = [0, 1, 2]
             point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)]
+            rel material:binding = </root/_materials/{name}_mtl_body>
+        }}
+    }}
+    def Scope "_materials"
+    {{
+        def Material "{name}_mtl_body"
+        {{
         }}
     }}
 }}
@@ -171,6 +181,11 @@ class TestShip(ShipTestCase):
         self.run_import()
         wear = bpy.data.node_groups["SC Palette aegs_gladius"].nodes["Wear"].outputs[0].default_value
         self.assertAlmostEqual(0.25, wear, places=5)
+
+    def test_copies_of_a_model_share_its_materials(self):
+        # The rack holds two of the same missile; a second set of materials wouldn't be rebuilt.
+        self.run_import()
+        self.assertEqual(["misl_s02_mtl_body"], sorted(m.name for m in bpy.data.materials if m.name.startswith("misl")))
 
     def test_an_unknown_ship_fails(self):
         self.assertIsNone(import_ship(self.dcb, "AEGS_Nonexistent", self.game, self.report))

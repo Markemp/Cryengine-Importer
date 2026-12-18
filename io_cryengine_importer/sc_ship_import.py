@@ -46,7 +46,7 @@ def import_ship(dcb, name, basedir, report, converter=None):
     palette = sc_entities.tint_palette(dcb, model.tint_palette) if model.tint_palette else None
     if palette is not None:
         # The ship's materials share this group by the palette's name (their .mtl's DefaultPalette).
-        materials.set_sc_palette(materials.sc_palette_group(palette.name.lower()), palette)
+        materials.set_sc_palette(materials.sc_palette_group(palette.name.lower()), palette, model.wear)
     return name
 
 

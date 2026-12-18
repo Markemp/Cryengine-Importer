@@ -24,6 +24,7 @@ class EntityModel:
     geometry: str
     material: str
     tint_palette: str  # TintPaletteTree record name, or ""
+    wear: float = 0.0  # how far its paint is worn (0 new, 1 worn through)
 
 
 @dataclass(frozen=True)
@@ -145,7 +146,7 @@ def _model(dcb, components):
     if not geometry:
         return None
     palette = dcb.find_id(data["Palette"]["RootRecord"].record_id)
-    return EntityModel(geometry, _path(data["Material"]["path"]), palette.name if palette else "")
+    return EntityModel(geometry, _path(data["Material"]["path"]), palette.name if palette else "", data["Wear"])
 
 
 def _port(port):

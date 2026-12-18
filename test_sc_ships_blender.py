@@ -167,6 +167,11 @@ class TestShip(ShipTestCase):
         tint_a = bpy.data.node_groups["SC Palette aegs_gladius"].nodes["Tint A"].outputs[0].default_value
         self.assertAlmostEqual(0.2016, tint_a[0], places=3)  # sRGB 124 in linear
 
+    def test_the_ships_wear_sets_its_palette_groups_wear(self):
+        self.run_import()
+        wear = bpy.data.node_groups["SC Palette aegs_gladius"].nodes["Wear"].outputs[0].default_value
+        self.assertAlmostEqual(0.25, wear, places=5)
+
     def test_an_unknown_ship_fails(self):
         self.assertIsNone(import_ship(self.dcb, "AEGS_Nonexistent", self.game, self.report))
         self.assertIn("AEGS_Nonexistent", self.report.error)

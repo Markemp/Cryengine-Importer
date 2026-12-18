@@ -3,7 +3,7 @@ Mount_Gimbal_S3, ...), for the sc_entities and ship import tests. No bpy."""
 
 import uuid
 
-from dataforge_fixtures import BYTE, CLASS, INT32, REFERENCE, STRING, STRONG_POINTER, Arr, DataForgeBuilder, Prop, Ptr, Ref
+from dataforge_fixtures import BYTE, CLASS, INT32, SINGLE, REFERENCE, STRING, STRONG_POINTER, Arr, DataForgeBuilder, Prop, Ptr, Ref
 from io_cryengine_importer.dataforge import DataForge
 
 NO_REF = Ref("00000000-0000-0000-0000-000000000000")
@@ -26,7 +26,7 @@ class Game:
         material = b.struct("GlobalResourceMaterial", Prop("path", STRING))
         palette_ref = b.struct("TintPaletteRef", Prop("RootRecord", REFERENCE))
         data = b.struct("SGeometryDataParams", Prop("Geometry", CLASS, path), Prop("Material", CLASS, material),
-                        Prop("Palette", CLASS, palette_ref))
+                        Prop("Palette", CLASS, palette_ref), Prop("Wear", SINGLE))
         node = b.struct("SGeometryNodeParams", Prop("Geometry", CLASS, data))
         self.geometry = b.struct("SGeometryResourceParams", Prop("Geometry", CLASS, node))
 
@@ -54,8 +54,8 @@ class Game:
     def item_type(self, attach_type, sub_type="UNDEFINED"):
         return Ptr(self.attachable, self.b.instance(self.attachable, (attach_type, sub_type)))
 
-    def model(self, geometry, material="", palette=NO_REF):
-        return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,)),)))
+    def model(self, geometry, material="", palette=NO_REF, wear=0.0):
+        return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,), wear),)))
 
     def loadout(self, *entries):
         """entries: (port, class name, Ref or NO_REF, child loadout Ptr or None)."""
@@ -105,7 +105,7 @@ def gladius_builder():
     missiles = g.loadout(("missile_01_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None),
                          ("missile_02_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None))
     g.entity("AEGS_Gladius", None,
-             g.model("Objects\\Spaceships\\Ships\\AEGS\\Gladius\\AEGS_Gladius.cga", "", Ref(PALETTE_ID)),
+             g.model("Objects\\Spaceships\\Ships\\AEGS\\Gladius\\AEGS_Gladius.cga", "", Ref(PALETTE_ID), 0.25),
              g.default(g.loadout(("hardpoint_gun_nose", "", Ref(GIMBAL_ID), gun),
                                  ("hardpoint_powerplant", "POWR_AEGS_S01_Charger", NO_REF, None),
                                  ("hardpoint_missilerack_left_wing_outer", "MRCK_S03_BEHR_Dual_S02", NO_REF, missiles),

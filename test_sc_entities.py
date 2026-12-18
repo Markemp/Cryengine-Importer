@@ -24,14 +24,14 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from sc_fixtures import GATLING_ID, NO_REF, Game, gladius_game
 from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, default_loadout, entity_model,
-                                               is_hull_internal, item_ports, ship_models, ship_names,
+                                               is_hull_internal, item_ports, ship_models, ship_names,
                                                TintEntry, tint_palette)
 
 class EntityModelTests(unittest.TestCase):
 
-    def test_a_ship_gives_its_model_with_forward_slashes_and_its_tint_palette(self):
+    def test_a_ship_gives_its_model_with_forward_slashes_its_tint_palette_and_wear(self):
         self.assertEqual(EntityModel("Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.cga", "",
-                                     "TintPaletteTree.aegs_gladius"),
+                                     "TintPaletteTree.aegs_gladius", wear=0.25),
                          entity_model(gladius_game(), "AEGS_Gladius"))
 
     def test_an_entity_is_found_by_full_record_name_or_id(self):

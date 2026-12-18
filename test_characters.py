@@ -22,7 +22,8 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
-                                              pose_label, without_material_overrides, animation_databases)
+                                              pose_label, without_material_overrides, animation_databases,
+                                              facial_weights)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -184,6 +185,49 @@ class TestAnimationDatabases(unittest.TestCase):
 
     def test_none_without_an_animation_list(self):
         self.assertEqual(animation_databases(ET.fromstring("<Params/>"), self.folder.name), [])
+
+
+def clip_usda(joints, frames):
+    """A converted clip's text as the converter writes it: one SkelAnimation, translations per frame."""
+    samples = "\n".join(f"                {f}: [{', '.join(f'({x}, 0, 0)' for x in xs)}]," for f, xs in enumerate(frames))
+    names = ", ".join(f'"Human_Male/{j}"' for j in joints)
+    return f"""#usda 1.0
+(
+    timeCodesPerSecond = 30
+)
+
+def Xform "male"
+{{
+    def SkelRoot "Armature"
+    {{
+        def Skeleton "Skeleton"
+        {{
+            uniform token[] joints = ["Human_Male", "Human_Male/Hips"]
+        }}
+
+        def SkelAnimation "clip"
+        {{
+            uniform token[] joints = [{names}]
+            float3[] translations.timeSamples = {{
+{samples}
+            }}
+            quatf[] rotations.timeSamples = {{
+                0: [{', '.join('(1, 0, 0, 0)' for _ in joints)}],
+            }}
+        }}
+    }}
+}}
+"""
+
+
+class TestFacialWeights(unittest.TestCase):
+    def test_each_pose_weight_by_frame_from_its_track_x(self):
+        text = clip_usda(["FA_POSE_C_jawDrop", "blend_control_01", "FA_POSE_L_smile"],
+                         [(0, 0.3, 0.25), (0.5, 0.1, 1)])
+        self.assertEqual(facial_weights(text), {"C_jawDrop": [(0, 0.0), (1, 0.5)], "L_smile": [(0, 0.25), (1, 1.0)]})
+
+    def test_a_clip_of_bones_has_none(self):
+        self.assertEqual(facial_weights(clip_usda(["Hips", "Hips/Spine"], [(0.1, 0.2)])), {})
 
 
 class TestPoses(unittest.TestCase):

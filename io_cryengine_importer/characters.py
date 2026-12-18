@@ -6,6 +6,7 @@ Paths stay game-relative with forward slashes; the caller's read() resolves them
 from dataclasses import dataclass, replace
 import glob
 import os
+import re
 
 MODEL_EXTENSIONS = (".skin", ".cgf", ".cga", ".chr")
 _GROUPS = {"CA_SKIN": "skin", "CA_VCLOTH": "skin", "CA_BONE": "bone",
@@ -136,3 +137,33 @@ def animation_databases(chrparams, basedir):
             if path.lower().endswith(".dba") and os.path.isfile(path):
                 found.add(os.path.relpath(path, basedir).replace(os.sep, "/"))
     return sorted(found)
+
+
+_CLIP_JOINTS = re.compile(r'def SkelAnimation[^{]*\{\s*uniform token\[\] joints = \[([^\]]*)\]')
+_CLIP_SAMPLE = re.compile(r'^\s*([\d.]+): \[(.*)\],?$')
+_TRACK_X = re.compile(r'\(([^,]+),')
+
+
+def facial_weights(usda):
+    """{pose label: [(frame, weight)]} from a converted clip's FA_POSE_ tracks, or {}
+    if it has none. KCD2's facial clips animate pose weights, not bones: the
+    converter writes each as a joint whose translation x is the weight (0-1)."""
+    if POSE_PREFIX not in usda:
+        return {}
+    joints = _CLIP_JOINTS.search(usda)
+    if not joints:
+        return {}
+    leaves = [j.strip().strip('"').rsplit("/", 1)[-1] for j in joints.group(1).split(",")]
+    poses = {i: pose_label(leaf) for i, leaf in enumerate(leaves) if leaf.startswith(POSE_PREFIX)}
+    start = usda.find("translations.timeSamples = {", joints.end())
+    if not poses or start < 0:
+        return {}
+    weights = {label: [] for label in poses.values()}
+    for line in usda[start:].splitlines()[1:]:
+        sample = _CLIP_SAMPLE.match(line)
+        if not sample:
+            break  # The block's closing brace
+        frame, xs = float(sample.group(1)), _TRACK_X.findall(sample.group(2))
+        for i, label in poses.items():
+            weights[label].append((frame, float(xs[i])))
+    return weights

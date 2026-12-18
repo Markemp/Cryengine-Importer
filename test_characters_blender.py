@@ -503,6 +503,27 @@ CHRPARAMS = """<Params><AnimationList>
     <Animation name="$TracksDatabase" path="Animations/man/*.dba"/>
 </AnimationList></Params>"""
 
+FACIAL_CLIP = """#usda 1.0
+(
+    timeCodesPerSecond = 30
+)
+
+def Xform "male"
+{
+    def SkelRoot "Armature"
+    {
+        def SkelAnimation "cheer"
+        {
+            uniform token[] joints = ["Human_Male/FA_POSE_C_jawDrop", "Human_Male/blend_control_01"]
+            float3[] translations.timeSamples = {
+                0: [(0, 0, 0), (0.3, 0, 0)],
+                1: [(0.5, 0, 0), (0.1, 0, 0)],
+            }
+        }
+    }
+}
+"""
+
 
 class AnimationTestCase(CharacterTestCase):
     def setUp(self):
@@ -528,7 +549,7 @@ class TestCharacterAnimations(AnimationTestCase):
 
     def test_converts_the_chosen_databases_and_imports_each_clip(self):
         armature = self.armature()
-        clips = [os.path.join(self.game, "objects/man", f"man_anim_{c}.usda") for c in ("in", "loop")]
+        clips = [self.write(f"objects/man/man_anim_{c}.usda", "#usda 1.0\n") for c in ("in", "loop")]
         with mock.patch("io_cryengine_importer.converter.convert_animations", return_value=clips) as convert, \
                 mock.patch("io_cryengine_importer.animations.import_animation",
                            side_effect=lambda clip, arm, in_place: bpy.data.actions.new(os.path.basename(clip))) as add:
@@ -548,6 +569,38 @@ class TestCharacterAnimations(AnimationTestCase):
         with mock.patch.object(animations, "_map_keys") as rewrite:  # Python per key: 3.6 s a KCD2 clip
             animations.retarget_action(armature.animation_data.action, armature, armature)
         rewrite.assert_not_called()
+
+    def facial_clip(self):
+        path = os.path.join(self.game, "objects/man/man_anim_cheer.usda")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(FACIAL_CLIP)
+        return path
+
+    def import_clip(self, armature, clip):
+        with mock.patch("io_cryengine_importer.converter.convert_animations", return_value=[clip]), \
+                mock.patch("io_cryengine_importer.animations.import_animation") as bones:
+            import_animations(armature, ["Animations/man/facials.dba"], self.game, ["conv"], self.report)
+        return bones
+
+    def test_a_facial_clip_keys_the_head_shape_keys(self):
+        armature = self.armature()
+        head = bpy.data.objects["head"]
+        head.shape_key_add(name="Basis")
+        head.shape_key_add(name="C_jawDrop").value = 0.0
+        bones = self.import_clip(armature, self.facial_clip())
+        bones.assert_not_called()  # Its tracks are pose weights, not bones
+        action = bpy.data.actions["man_anim_cheer"]
+        [curve] = [c for bag in action.layers[0].strips[0].channelbags for c in bag.fcurves]
+        self.assertEqual(curve.data_path, 'key_blocks["C_jawDrop"].value')
+        self.assertEqual([tuple(k.co) for k in curve.keyframe_points], [(0, 0), (1, 0.5)])
+        self.assertTrue(action.use_fake_user)
+        self.assertIsNone(head.data.shape_keys.animation_data.action)  # Kept for the NLA, like bone clips
+        self.assertEqual(self.report.imported, ["man_anim_cheer.usda"])
+
+    def test_a_facial_clip_without_facial_poses_is_skipped(self):
+        bones = self.import_clip(self.armature(), self.facial_clip())
+        bones.assert_not_called()
+        self.assertIn("Facial Poses", dict(self.report.skipped)["man_anim_cheer.usda"])
 
     def test_no_clips_is_reported(self):
         with mock.patch("io_cryengine_importer.converter.convert_animations", return_value=[]):

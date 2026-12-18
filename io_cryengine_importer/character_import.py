@@ -61,10 +61,45 @@ def import_animations(armature, databases, basedir, converter, report, in_place=
         report.add_warning(f"The converter wrote no clips for {', '.join(databases)}")
         return
     for clip in clips:
-        if animations.import_animation(clip, armature, in_place=in_place):
-            report.add_imported(os.path.basename(clip))
+        name = os.path.basename(clip)
+        with open(clip, encoding="utf-8") as f:
+            weights = characters.facial_weights(f.read())
+        if weights:
+            if _facial_action(os.path.splitext(name)[0], armature, weights):
+                report.add_imported(name)
+            else:
+                report.add_skipped(name, "a facial clip, but the character has no facial pose shape keys: "
+                                         "import it with Facial Poses on")
+        elif animations.import_animation(clip, armature, in_place=in_place):
+            report.add_imported(name)
         else:
-            report.add_skipped(os.path.basename(clip), "no animation in the converted file")
+            report.add_skipped(name, "no animation in the converted file")
+
+
+def _facial_action(name, armature, weights):
+    """An action keying the shape keys of the armature's meshes with a facial clip's
+    pose weights (one slot per mesh), kept with a fake user; None if no mesh has
+    a key for any of its poses."""
+    targets = [(key, [label for label in weights if label in key.key_blocks])
+               for key in {o.data.shape_keys for o in armature.children if o.type == 'MESH' and o.data.shape_keys}]
+    targets = [(key, labels) for key, labels in targets if labels]
+    if not targets:
+        return None
+    action = bpy.data.actions.new(name)
+    action.use_fake_user = True
+    for key, labels in targets:
+        animation = key.animation_data or key.animation_data_create()
+        previous = animation.action
+        animation.action = action  # Blender only adds curves for a data-block the action is assigned to
+        for label in labels:
+            curve = action.fcurve_ensure_for_datablock(key, f'key_blocks["{label}"].value')
+            curve.keyframe_points.add(len(weights[label]))
+            curve.keyframe_points.foreach_set("co", [v for point in weights[label] for v in point])
+            curve.update()
+        animation.action = previous
+    action.use_frame_range = True
+    action.frame_start, action.frame_end = action.frame_range
+    return action
 
 
 def _share_materials(root):

@@ -1,0 +1,123 @@
+"""Star Citizen entities from DataForge: an entity's model, its item ports and its default
+loadout. No bpy.
+
+Entities are `EntityClassDefinition` records; what they are is spread over their
+`Components`. Names may be given short ("AEGS_Gladius"), as the full record name, or as the
+class id .soc files use. Model paths come back game-relative with forward slashes.
+
+Ships' own weapon ports are defined in their vehicle XML (`vehicleDefinition`), not here;
+`item_ports` reads the ports DataForge defines, which is where items (mounts, racks) keep theirs.
+"""
+
+import uuid
+from dataclasses import dataclass
+
+ENTITY_PREFIX = "EntityClassDefinition."
+
+
+@dataclass(frozen=True)
+class EntityModel:
+    geometry: str
+    material: str
+    tint_palette: str  # TintPaletteTree record name, or ""
+
+
+@dataclass(frozen=True)
+class ItemPort:
+    name: str
+    helper: str  # the node the item attaches to
+    min_size: int
+    max_size: int
+    types: tuple  # "WeaponGun.Gun", or "WeaponGun" when any subtype fits
+
+
+@dataclass(frozen=True)
+class LoadoutEntry:
+    port: str
+    item: str  # short entity name
+    geometry: str  # "" for items without a model (power plants, coolers...)
+    entries: tuple  # the item's own loadout
+
+
+def find_entity(dcb, name_or_id):
+    """The EntityClassDefinition record for a short name, full record name or class id."""
+    try:
+        return dcb.find_id(uuid.UUID(name_or_id))
+    except ValueError:
+        pass
+    full = name_or_id if name_or_id.startswith(ENTITY_PREFIX) else ENTITY_PREFIX + name_or_id
+    return dcb.find(full)
+
+
+def entity_model(dcb, name_or_id):
+    """The entity's model, or None if it has none (or isn't in the database)."""
+    record = find_entity(dcb, name_or_id)
+    return _model(dcb, _components(dcb, record)) if record else None
+
+
+def item_ports(dcb, name_or_id):
+    """The item ports DataForge defines for the entity."""
+    record = find_entity(dcb, name_or_id)
+    container = _component(_components(dcb, record), "SItemPortContainerComponentParams") if record else None
+    return [_port(p) for p in container["Ports"]] if container else []
+
+
+def default_loadout(dcb, name_or_id):
+    """The entity's default loadout: a list of LoadoutEntry trees, empty ports left out."""
+    record = find_entity(dcb, name_or_id)
+    component = _component(_components(dcb, record), "SEntityComponentDefaultLoadoutParams") if record else None
+    return _entries(dcb, component["loadout"], {}) if component else []
+
+
+def _components(dcb, record):
+    return [c for c in dcb.read(record).get("Components", []) if c is not None]
+
+
+def _component(components, type_name):
+    return next((c for c in components if c.type_name == type_name), None)
+
+
+def _model(dcb, components):
+    resource = _component(components, "SGeometryResourceParams")
+    if resource is None:
+        return None
+    data = resource["Geometry"]["Geometry"]
+    geometry = _path(data["Geometry"]["path"])
+    if not geometry:
+        return None
+    palette = dcb.find_id(data["Palette"]["RootRecord"].record_id)
+    return EntityModel(geometry, _path(data["Material"]["path"]), palette.name if palette else "")
+
+
+def _port(port):
+    helper = port["AttachmentImplementation"]["Helper"]["Helper"]["Name"] if port["AttachmentImplementation"] else ""
+    types = []
+    for t in port["Types"]:
+        subtypes = t["SubTypes"]
+        types += [f"{t['Type']}.{s}" for s in subtypes] if subtypes else [t["Type"]]
+    return ItemPort(port["Name"], helper or port["Name"], port["MinSize"], port["MaxSize"], tuple(types))
+
+
+def _entries(dcb, loadout, models):
+    if loadout is None:
+        return []
+    result = []
+    for entry in loadout.get("entries", []):
+        record = dcb.find_id(entry["entityClassReference"].record_id)
+        if record is None and entry["entityClassName"]:
+            record = find_entity(dcb, entry["entityClassName"])
+        if record is None and not entry["entityClassName"]:
+            continue  # an empty port
+        item = record.name[len(ENTITY_PREFIX):] if record else entry["entityClassName"]
+        if record and record.id not in models:
+            model = _model(dcb, _components(dcb, record))
+            models[record.id] = model.geometry if model else ""
+        result.append(LoadoutEntry(entry["itemPortName"], item, models[record.id] if record else "",
+                                   tuple(_entries(dcb, entry["loadout"], models))))
+    return result
+
+
+def _path(path):
+    """Game-relative with forward slashes; a few records write paths from the SC root (Data/...)."""
+    path = path.replace("\\", "/")
+    return path[5:] if path.lower().startswith("data/") else path

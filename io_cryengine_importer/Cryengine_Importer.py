@@ -28,7 +28,7 @@ import bpy.types
 import bpy.utils
 import mathutils
 
-from . import animations, character_import, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
+from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -747,20 +747,19 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         save_file(path)
     return report
 
-def converter_command(context, report):
-    """[exe] for a Cryengine Converter new enough to convert on import, or None
-    (with a warning if one was found but is too old). The add-on preference wins;
-    otherwise it is looked for in the usual places."""
+def converter_command(context, report, minimum=cry_converter.MINIMUM_VERSION, purpose="convert models on import"):
+    """[exe] for a Cryengine Converter at least minimum, or None (with a warning if
+    one was found but is too old). The add-on preference wins; otherwise it is looked
+    for in the usual places."""
     addon = context.preferences.addons.get(__package__)
     path = cry_converter.find_converter(addon.preferences.converter_path if addon else "")
     if path is None:
         return None
     version = cry_converter.converter_version([path])
-    minimum = ".".join(map(str, cry_converter.MINIMUM_VERSION))
-    if version is None or version < cry_converter.MINIMUM_VERSION:
+    if version is None or version < minimum:
         found = ".".join(map(str, version)) if version else "of unknown version"
-        report.add_warning(f"Cryengine Converter {found} at {path} is older than {minimum}; "
-                           f"update it to convert models on import")
+        report.add_warning(f"Cryengine Converter {found} at {path} is older than {'.'.join(map(str, minimum))}; "
+                           f"update it to {purpose}")
         return None
     return [path]
 
@@ -826,6 +825,37 @@ def import_character(context, *, use_dds=True, use_tif=False, auto_save_file=Tru
         blend_path = os.path.join(os.path.dirname(path), name + ".blend")
         print("Saving " + blend_path)
         bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=True)
+    return report
+
+
+def character_animation_databases(armature):
+    """The game-relative .dba files the .chrparams next to the armature's .chr lists."""
+    chr_path = armature[character_import.CHR_PROPERTY]
+    chrparams = os.path.splitext(chr_path)[0] + ".chrparams"
+    basedir = get_base_dir(chr_path)
+    if basedir is None or not os.path.isfile(chrparams):
+        return []
+    tree = CryXmlSerializer().read_file(chrparams)
+    root = tree.getroot() if hasattr(tree, "getroot") else tree
+    return characters.animation_databases(root, basedir)
+
+
+def import_character_animations(context, armature, databases, in_place=False):
+    """Convert the chosen databases and add their clips to the character's armature."""
+    report = ImportReport()
+    basedir = get_base_dir(armature[character_import.CHR_PROPERTY])
+    converter = converter_command(context, report, minimum=cry_converter.ANIMATION_MINIMUM_VERSION,
+                                  purpose="convert character animations")
+    if converter is None:
+        report.fail("Character animations need Cryengine Converter "
+                    f"{'.'.join(map(str, cry_converter.ANIMATION_MINIMUM_VERSION))} or newer: "
+                    "set it up in the add-on preferences")
+        return report
+    context.window_manager.progress_begin(0, 1)
+    try:
+        character_import.import_animations(armature, databases, basedir, converter, report, in_place=in_place)
+    finally:
+        context.window_manager.progress_end()
     return report
 
 

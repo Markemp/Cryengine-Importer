@@ -430,5 +430,46 @@ class TestCharacterOperator(CharacterTestCase):
         self.assertEqual([a.name for a in self.armatures()], ["head"])
 
 
+def material_model_usda(name, material):
+    """A static model whose mesh is bound to a USD material, as the converter writes it."""
+    return f"""#usda 1.0
+(
+    defaultPrim = "root"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "root"
+{{
+    def Mesh "{name}" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)]
+        rel material:binding = </root/_materials/{material}>
+    }}
+    def Scope "_materials"
+    {{
+        def Material "{material}"
+        {{
+        }}
+    }}
+}}
+"""
+
+
+class TestSharedMaterials(CharacterTestCase):
+    def test_parts_with_the_same_material_share_it(self):
+        for part in ("sword", "axe"):
+            self.write(f"objects/gear/{part}.cgf", "cgf")
+            self.write(f"objects/gear/{part}.usda", material_model_usda(part, "whitebox_mtl_white"))
+        self.run_import(bone_cdf(*(f'<Attachment Type="CA_BONE" AName="{p}" BoneName="Hips" Binding="objects/gear/{p}.cgf"/>'
+                                   for p in ("sword", "axe"))))
+        self.assertIs(bpy.data.objects["sword"].material_slots[0].material, bpy.data.objects["axe"].material_slots[0].material)
+        self.assertEqual([m.name for m in bpy.data.materials if m.name.startswith("whitebox")], ["whitebox_mtl_white"])
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

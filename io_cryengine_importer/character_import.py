@@ -3,6 +3,7 @@ extra bones its skins bring (KCD2 faces), with every skin bound to it, models an
 nested characters carried by bones, and physics proxies set aside."""
 
 import os
+import re
 
 import bpy
 from mathutils import Euler, Matrix, Quaternion
@@ -12,6 +13,7 @@ from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 NODRAW = "nodraw"  # A .chr whose model material is nodraw only carries the skeleton
 PLACEHOLDER_VERTICES = 3  # A .chr's lone triangle: the engine's stand-in for "no mesh"
+_BLENDER_SUFFIX = re.compile(r"\.\d{3}$")  # What Blender adds to a second material of the same name
 POSES_SUFFIX = "_poses.xml"  # Next to a head skin (KCD2): its facial poses
 MOVED = 1e-6  # Metres a vertex must move for a pose to give a mesh a shape key
 
@@ -39,7 +41,24 @@ def import_character(path, basedir, report, converter=None, facial_poses=True):
         report.fail(f"{character.model}: no skeleton in {_usd_path(basedir, character.model)}; convert it first")
         bpy.data.collections.remove(root)
         return None
+    _share_materials(root)
     return name
+
+
+def _share_materials(root):
+    """Parts converted separately each bring their own copy of a material they share
+    (whitebox.001, .002, ...): point them all at the first and drop the copies."""
+    copies = set()
+    for obj in root.all_objects:
+        for slot in obj.material_slots:
+            material = slot.material
+            original = material and bpy.data.materials.get(_BLENDER_SUFFIX.sub("", material.name))
+            if original is not None and original is not material:
+                slot.material = original
+                copies.add(material)
+    for material in copies:
+        if material.users == 0:
+            bpy.data.materials.remove(material)
 
 
 def _lone_character(relative, name):

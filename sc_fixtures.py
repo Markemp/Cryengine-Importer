@@ -3,7 +3,7 @@ Mount_Gimbal_S3, ...), for the sc_entities and ship import tests. No bpy."""
 
 import uuid
 
-from dataforge_fixtures import CLASS, INT32, REFERENCE, STRING, STRONG_POINTER, Arr, DataForgeBuilder, Prop, Ptr, Ref
+from dataforge_fixtures import BYTE, CLASS, INT32, REFERENCE, STRING, STRONG_POINTER, Arr, DataForgeBuilder, Prop, Ptr, Ref
 from io_cryengine_importer.dataforge import DataForge
 
 NO_REF = Ref("00000000-0000-0000-0000-000000000000")
@@ -15,7 +15,13 @@ class Game:
 
     def __init__(self):
         b = self.b = DataForgeBuilder()
-        self.palette = b.struct("TintPaletteTree", Prop("name", STRING))
+        srgb = b.struct("SRGB8", Prop("r", BYTE), Prop("g", BYTE), Prop("b", BYTE))
+        tint_entry = b.struct("TintEntry", Prop("tintColor", CLASS, srgb), Prop("specColor", CLASS, srgb),
+                              Prop("glossiness", BYTE))
+        tint_palette = b.struct("TintPalette", Prop("name", STRING), Prop("entryA", CLASS, tint_entry),
+                                Prop("entryB", CLASS, tint_entry), Prop("entryC", CLASS, tint_entry),
+                                Prop("glassColor", CLASS, srgb))
+        self.palette = b.struct("TintPaletteTree", Prop("root", CLASS, tint_palette))
         path = b.struct("GlobalResourceGeometry", Prop("path", STRING))
         material = b.struct("GlobalResourceMaterial", Prop("path", STRING))
         palette_ref = b.struct("TintPaletteRef", Prop("RootRecord", REFERENCE))
@@ -81,7 +87,9 @@ GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 def gladius_builder():
     """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb)."""
     g = Game()
-    g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID, "aegs_gladius")
+    g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID,
+               ("aegs_gladius", ((124, 134, 112), (59, 59, 59), 195), ((72, 76, 66), (59, 59, 59), 131),
+                ((163, 135, 83), (59, 59, 59), 178), (234, 195, 136)))
     g.entity("GATS_BallisticGatling_S3", GATLING_ID, g.model("Objects\\Spaceships\\Weapons\\GATS\\gats_s3.cga"),
              g.item_type("WeaponGun", "Gun"))
     g.entity("Mount_Gimbal_S3", GIMBAL_ID, g.model("Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga"),

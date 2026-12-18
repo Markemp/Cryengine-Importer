@@ -18,6 +18,10 @@ def _color(text):
     return tuple(float(v) for v in text.split(","))
 
 
+# Star Citizen names Illum's maps by slot (as the converter reads them).
+SLOT_MAPS = {"TexSlot1": "Diffuse", "TexSlot2": "Bumpmap", "TexSlot4": "Specular"}
+
+
 def read_material(material_xml):
     """What a .mtl <Material> asks for: shader (lowercased; the files mix
     MechCockpit/Mechcockpit/mechcockpit), StringGenMask flags, the first file
@@ -28,6 +32,8 @@ def read_material(material_xml):
     textures = {}
     for texture in material_xml.iter("Texture"):
         textures.setdefault(texture.get("Map"), texture.get("File"))
+        if texture.get("Map") in SLOT_MAPS:
+            textures.setdefault(SLOT_MAPS[texture.get("Map")], texture.get("File"))
     params = material_xml.find("PublicParams")
     params = params.attrib if params is not None else {}
     skin_colors = tuple(_color(params[p]) if p in params else DEFAULT_SKIN_COLOR for p in SKIN_COLOR_PARAMS)

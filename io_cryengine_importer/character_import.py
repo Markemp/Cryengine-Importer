@@ -100,6 +100,7 @@ def _build(character, name, root, basedir, report, facial_poses=True):
             _bind(mesh, armature)
             _move_to(mesh, root)
     armature.name = armature.data.name = name  # After the .chr's own mesh, which has the same name, is gone
+    armature.data.display_type = 'STICK'  # Octahedra at the USD import's 1 m default length swamp the model
 
     for attachment in character.attachments:
         if attachment.group == "skin":

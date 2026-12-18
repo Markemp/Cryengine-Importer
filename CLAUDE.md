@@ -42,7 +42,6 @@ KCD2 outfit chain: soul (`Libs/Tables/rpg/soul__*.xml`, `soul_name`) → Storm r
 - Ships' weapon ports are defined in their vehicle XML (`VehicleComponentParams.vehicleDefinition`); DataForge's `SItemPortContainerComponentParams` holds items' ports (a gimbal's `hardpoint_class_2`) and a ship's utility ports. `SubTypes` is an array of strings. Loadout entries name items by `entityClassReference`, by `entityClassName`, or both (empty = no item); the 7 XML-kind loadouts all have empty paths. Model paths vary in case (`objects/` vs `Objects/`) and a few start with `Data/` (from the SC root): `sc_entities` strips that; resolve files case-insensitively.
 - Ship and item hardpoints are skeleton joints in the converted `.usda`, so they come in as bones and items are bone-parented (Blender keeps the joint's orientation as the bone's). A loadout port attaches to the helper its host's `SItemPortDef` names (`AttachmentImplementation.Helper.Helper.Name`), else to the bone of the port's own name. Some ports name no bone at all (the Gladius' `hardpoint_fuel_port`): reported and left out. The ship list filters `EntityClassDefinition` records by file path (`/entities/spaceships/`, templates dropped); reading every ship record takes 7 s, so the list never reads records.
 - Ship paints are sibling `.mtl` files (`aegs_gladius_procyon.mtl`): the material-set switcher covers them.
-- `CryXmlB/CryXmlReader.py` decodes strings byte by byte and breaks on multi-byte UTF-8 (SC's vehicle XML has some): fix before relying on it for SC.
 
 After 4.0 (don't start without asking): terrain materials, decals/roads/water volumes, fitting a lone head onto a body, Star Citizen/Crysis morph targets, importing straight from unextracted `.pak`s (see *Paths* below), renaming the converter's `-objectdir` to `-gamedir` everywhere.
 
@@ -156,6 +155,10 @@ What the importer relies on from the converter's USD output. Change both sides t
 - `_occlusion_*` and `_physics_proxy_*` meshes are real geometry the game never draws: filtered by name. Collision proxies, HiddenInGame and editor/nodraw entities go to excluded *Hidden In Game*; destroyed models to excluded *Destroyed*; ambient lights are skipped.
 - KCD2's `terrain.dat` (v29) body isn't decoded yet.
 - Known converter crash: `rivercity_blocks_plateauzone_03_lot_b.cgf` fails with a UTF-8 "output char buffer is too small" error.
+
+### Binary XML
+
+- `CryXmlB` strings are NUL-terminated UTF-8: `read_c_string` reads the bytes, then decodes them whole (bytes that aren't UTF-8 become U+FFFD). Star Citizen's vehicle XML has non-ASCII text, even inside numbers: the Gladius' has `51501.51` followed by an invisible U+202C, which `float()` rejects, so strip it before converting.
 
 ### Paths
 

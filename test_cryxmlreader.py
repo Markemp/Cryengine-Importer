@@ -72,6 +72,11 @@ class CryXmlReaderTests(unittest.TestCase):
         tree = self.read('<PrefabsLibrary Name="hangar"><Prefab Name="pad"/></PrefabsLibrary>'.encode("utf-8"))
         self.assertEqual(["pad"], [p.get("Name") for p in tree.getroot()])
 
+    def test_xml_in_memory_reads_like_a_file(self):  # a .soc's entity chunk
+        data = cryxmlb([("Entities", {}, -1), ("Entity", {"Name": "door"}, 0)])
+        root = CryXmlSerializer().read_bytes(data)
+        self.assertEqual(["door"], [e.get("Name") for e in root])
+
 
 if __name__ == "__main__":
     unittest.main()

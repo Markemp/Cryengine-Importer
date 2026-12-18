@@ -7,8 +7,12 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 
+from .CryXmlB.CryXmlReader import CryXmlSerializer
+from .placements import trs_matrix
+
 LOCAL_HEADER_SIZE = 30
 INCLUDED_OBJECTS = 0x10
+ENTITIES = 0x4
 NAME_SLOT = 256
 BRUSH, INSTANCE = 1, 16
 # A record's fixed part; a tail of varying, undecoded length follows it.
@@ -40,15 +44,63 @@ class Brush:
     matrix: tuple
 
 
+@dataclass(frozen=True)
+class SocEntity:
+    """An entity placed in a container: its class (DataForge EntityClassDefinition id), its own
+    model if it names one (a GeomEntity), its Material override, and its 3x4 matrix."""
+    name: str
+    entity_class: str
+    class_id: str
+    geometry: str
+    material: str
+    matrix: tuple
+
+
 def soc_brushes(data):
     """The brushes and instances in a .soc's IncludedObjects chunk. Records carry a tail whose
     length varies and isn't decoded, so after each one the walk moves on to the next valid record."""
+    chunk = _chunk(data, INCLUDED_OBJECTS)
+    return _included_objects(data, chunk[0]) if chunk else []
+
+
+def soc_entities(data):
+    """The entities a .soc places (its CryXmlB entity chunk), in file order. Only the top level
+    counts: entities nested deeper are an area's references to them by id."""
+    chunk = _chunk(data, ENTITIES)
+    if chunk is None:
+        return []
+    offset, size = chunk
+    root = CryXmlSerializer().read_bytes(data[offset:offset + size])
+    root = root.getroot() if hasattr(root, "getroot") else root
+    return [_entity(e) for e in root if e.tag == "Entity"]
+
+
+def _chunk(data, wanted):
+    """(offset, size) of the first chunk of that type, or None."""
     count, table = struct.unpack_from("<II", data, 8)
     for i in range(count):
         kind, _, _, size, offset = struct.unpack_from("<HHIII", data, table + i * 16)
-        if kind == INCLUDED_OBJECTS:
-            return _included_objects(data, offset)
-    return []
+        if kind == wanted:
+            return offset, size
+    return None
+
+
+def _entity(e):
+    geometry = material = ""
+    resource = e.find("PropertiesDataCore/EntityGeometryResource")
+    if resource is not None:
+        for node in resource.iter():
+            if node.get("__type") == "GlobalResourceGeometry":
+                geometry = node.get("path", "")
+            elif node.get("__type") == "GlobalResourceMaterial":
+                material = node.get("path", "")
+    return SocEntity(e.get("Name", ""), e.get("EntityClass", ""), e.get("EntityClassGUID", ""), geometry,
+                     e.get("Material") or material,
+                     trs_matrix(_floats(e.get("Pos")), _floats(e.get("Rotate")), _floats(e.get("Scale"))))
+
+
+def _floats(text):
+    return tuple(float(v) for v in text.split(",")) if text else None
 
 
 def _names(data, at, count):

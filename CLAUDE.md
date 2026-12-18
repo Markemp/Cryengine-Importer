@@ -31,7 +31,15 @@ Mechs, characters and SC ships share one model: a **host** (armature or object) 
 
 KCD2 outfit chain: soul (`Libs/Tables/rpg/soul__*.xml`, `soul_name`) → Storm rule in `Libs/Storm/equipment/**` (`hasName` → `setInventory`) → `Libs/Tables/item/InventoryPreset__*.xml` (`ClothingPresetRef Name`) → `clothing_preset.xml` (item GUIDs) → `item*.xml` (`Clothing="Coat05_m05"`) → `Libs/Tables/Character/CharacterComponent.xml`: the base `<Clothing>` (`Coat05_m01`) has `SkinElement Model=… .skin Material=… .mtl`, relative to `objects/characters/humans/<sex>/clothing/`; `_mNN` variants (in `DerivedComponents`) only override per-feature `ClothingMaterial.xml` tints. Those `.mtl`s are `%CLOTHING_SYSTEM%`: an `_id` texture marks regions named by `FeatureSlots`, each tinted per variant (`TextureId` target still unknown). Heads/hair/beards/bodies come from `Libs/Storm/appearance/**` (`setHead m_head_040` → `objects/characters/humans/male/head/m_head_040/m_head_040.skin`).
 
-⑥ notes (`D:\depot\SC4.6\Data`): `Prefabs/*.xml` (per ship, e.g. `AEGS_Gladius.xml`; untested with our Prefab importer), `ObjectContainers/**/*.socpak` (9,329 zips holding a `.soc`, an entity `.xml`, `entdata/*.entxml`), and `Game2.dcb` (~300 MB DataForge records: loadouts and paints, no reader yet). Start with a research spike reported to Geoff.
+⑥ decisions (2026-12-18): 4.0 covers object containers (`.socpak`: ship interiors, stations, hangars), ships with their default loadouts and paints, and the legacy `Prefabs/*.xml` as a bonus; PU levels/planets come after. We write our own DataForge reader, in the add-on (`dataforge.py`): the converter converts geometry and animations, the importer brings assets into Blender. (A C# reader was written first and left on the converter's unpushed `feature/dataforge` branch.)
+
+⑥ findings (SC 4.6, `D:\depot\SC4.6\Data` is the game dir):
+- `Game2.dcb` (DataForge v6, ~300 MB, unencrypted) holds what files don't: item class → model (`SGeometryResourceParams` → `Geometry.Geometry.Geometry.path`), ships' default loadouts (`SEntityComponentDefaultLoadoutParams.loadout.entries`: `itemPortName`, `entityClassName` or `entityClassReference`, nested `loadout`), item ports (`SItemPortContainerComponentParams`), tint palettes, and the class ids `.soc` entities use (`EntityClassGUID`). The class name can be empty with only the reference set: the reference is authoritative. Loadout port names match helpers in the converted ship `.usda` (`hardpoint_gun_nose`).
+- `Scripts/Loadouts/**` XML loadouts aren't reliable (the Gladius Survival one uses ports the model doesn't have); use DataForge's.
+- `.socpak` is a zip with backslashes in its local headers (Python's `zipfile` refuses it). Its `.xml` lists layers, tags and item ports; the `.soc` (CrCh 0x746) holds the content: chunk 0x10 = geometry/material names in 256-byte slots, then brush records (marker `08 30 b8 a0`, u16 geometry index, 3×4 float64 matrix); chunk 0x4 = CryXmlB entities with `EntityClassGUID`.
+- `Prefabs/*.xml` are CryXmlB `PrefabsLibrary` like MWO's, mostly old Arena Commander/Crusader content (~38% of sampled brush `.cgf`s are gone). They use nested `Type="Prefab"` (`PrefabGUID`/`PrefabName`), `Designer` (inline mesh data) and `EntityArchetype` (`PrototypeName` → DataForge), none handled yet.
+- Ship paints are sibling `.mtl` files (`aegs_gladius_procyon.mtl`): the material-set switcher covers them.
+- `CryXmlB/CryXmlReader.py` decodes strings byte by byte and breaks on multi-byte UTF-8 (SC's vehicle XML has some): fix before relying on it for SC.
 
 After 4.0 (don't start without asking): terrain materials, decals/roads/water volumes, fitting a lone head onto a body, Star Citizen/Crysis morph targets, importing straight from unextracted `.pak`s (see *Paths* below), renaming the converter's `-objectdir` to `-gamedir` everywhere.
 
@@ -95,6 +103,7 @@ Modules marked *no bpy* are pure Python and unit-tested without Blender; keep lo
 | `levels.py` | level import orchestration (collection layout in its docstring) |
 | `level_pak.py`, `terrain_dat.py`, `mission.py`, `terrain.py` | read `level.pak` in place; decode `terrain.dat`; mission entities; heightmap grid (numpy allowed only in `terrain.py`) |
 | `characters.py` | *no bpy.* `.cdf` parsing, facial poses, animation-database lists, facial clip weights |
+| `dataforge.py` | *no bpy.* Star Citizen's DataForge database (`Game2.dcb`): records by name or id, read by seeking |
 | `character_import.py` | character → one armature; physics collection; animation and facial-clip import |
 | `import_report.py` | per-item outcomes shown after an import |
 | `utilities.py` | `import_usd` (never touches the scene frame range), `cleanup_usd_import`, bone tail maths, transforms, submaterial assignment |

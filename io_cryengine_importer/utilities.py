@@ -24,6 +24,48 @@ def cleanup_usd_import(new_objects):
         bpy.data.objects.remove(obj, do_unlink=True)
     return [obj for obj in new_objects if obj not in empties]
 
+def import_usd_objects(path):
+    """The objects a .usda adds, without the USD import's container empties (their
+    transforms kept), or None if there is no such file."""
+    if not os.path.isfile(path):
+        return None
+    before = set(bpy.data.objects)
+    import_usd(path, import_skeletons=True, import_meshes=True, import_materials=True,
+               import_usd_preview=True)
+    new = [o for o in bpy.data.objects if o not in before]
+    worlds = {o: o.matrix_world.copy() for o in new if o.type != 'EMPTY'}
+    kept = cleanup_usd_import(new)
+    for obj in kept:
+        obj.matrix_world = worlds[obj]
+    return kept
+
+
+def move_to(obj, collection):
+    for other in list(obj.users_collection):
+        other.objects.unlink(obj)
+    collection.objects.link(obj)
+
+
+def find_bone(armature, name):
+    """The armature's bone called name, in any case (the engine ignores it), or None."""
+    if not name:
+        return None
+    return armature.data.bones.get(name) or next(
+        (b for b in armature.data.bones if b.name.lower() == name.lower()), None)
+
+
+def bind(mesh, armature):
+    """Deform the mesh with the armature, keeping where it is."""
+    world = mesh.matrix_world.copy()
+    mesh.parent = armature
+    mesh.matrix_world = world
+    modifiers = [m for m in mesh.modifiers if m.type == 'ARMATURE']
+    if not modifiers:
+        modifiers = [mesh.modifiers.new("Armature", 'ARMATURE')]
+    for modifier in modifiers:
+        modifier.object = armature
+
+
 def normalize_part_name(name):
     """Comparable form of an object/part name: drops Blender's `.NNN` duplicate
     suffix and maps characters the converter can't put in a USD prim name to '_'."""

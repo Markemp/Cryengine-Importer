@@ -142,20 +142,20 @@ def _needs_converting(character, basedir):
 def _build(character, name, root, basedir, report, facial_poses=True):
     """The character's armature, named name, with its skins and attachments, in root;
     None (nothing left behind) if its .chr has no skeleton."""
-    imported = _import_usd(_usd_path(basedir, character.model)) if character.model else None
+    imported = utilities.import_usd_objects(_usd_path(basedir, character.model)) if character.model else None
     armature = next((o for o in imported or () if o.type == 'ARMATURE'), None)
     if armature is None:
         for obj in imported or ():
             bpy.data.objects.remove(obj, do_unlink=True)
         return None
-    _move_to(armature, root)
+    utilities.move_to(armature, root)
     for mesh in (o for o in imported if o.type == 'MESH'):
         if NODRAW in os.path.basename(character.material or "").lower() or len(mesh.data.vertices) <= PLACEHOLDER_VERTICES:
             bpy.data.objects.remove(mesh, do_unlink=True)
         else:
             mesh.name = f"{name}_mesh"
-            _bind(mesh, armature)
-            _move_to(mesh, root)
+            utilities.bind(mesh, armature)
+            utilities.move_to(mesh, root)
     armature.name = armature.data.name = name  # After the .chr's own mesh, which has the same name, is gone
     armature.data.display_type = 'STICK'  # Octahedra at the USD import's 1 m default length swamp the model
     armature[CHR_PROPERTY] = os.path.normpath(os.path.join(basedir, character.model))  # For its animations
@@ -184,7 +184,7 @@ def _bake_poses(poses, armature):
     meshes = [o for o in armature.children if o.type == 'MESH' and any(g.name in joints for g in o.vertex_groups)]
     rest = {mesh: _deformed(mesh) for mesh in meshes}
     for name, deltas in poses.items():
-        posed = [(armature.pose.bones[bone.name], t, r) for joint, t, r in deltas if (bone := _find_bone(armature, joint))]
+        posed = [(armature.pose.bones[bone.name], t, r) for joint, t, r in deltas if (bone := utilities.find_bone(armature, joint))]
         if not posed:
             continue
         for pose_bone, t, r in posed:
@@ -223,7 +223,7 @@ def _add_bone_attachment(attachment, armature, collection, root, basedir, report
         placed = [child]
     else:
         usda = _usd_path(basedir, attachment.binding)
-        imported = _import_usd(usda)
+        imported = utilities.import_usd_objects(usda)
         if imported is None:
             report.add_skipped(attachment.name, f"no .usda for {attachment.binding}")
             return
@@ -232,13 +232,13 @@ def _add_bone_attachment(attachment, armature, collection, root, basedir, report
             bpy.data.objects.remove(skeleton, do_unlink=True)
         for obj in imported:
             obj.name = attachment.name if len(imported) == 1 else f"{attachment.name}_{obj.name}"
-            _move_to(obj, collection)
+            utilities.move_to(obj, collection)
         materials.rebuild_usd_materials(usda, imported, constants.texture_extension)
         if attachment.material:
             materials.apply_mtl_override(usda, imported, os.path.join(basedir, attachment.material),
                                          constants.texture_extension)
         placed = [o for o in imported if o.parent is None]
-    bone = _find_bone(armature, attachment.bone)
+    bone = utilities.find_bone(armature, attachment.bone)
     if attachment.bone and bone is None:
         report.add_warning(f"{attachment.name}: {armature.name} has no bone {attachment.bone}")
     where = _attachment_matrix(attachment, armature, bone)
@@ -249,14 +249,6 @@ def _add_bone_attachment(attachment, armature, collection, root, basedir, report
             obj.parent_type, obj.parent_bone = 'BONE', bone.name
         obj.matrix_world = where @ file_space
     report.add_imported(attachment.name)
-
-
-def _find_bone(armature, name):
-    """The armature's bone called name, in any case (the engine ignores it), or None."""
-    if not name:
-        return None
-    return armature.data.bones.get(name) or next(
-        (b for b in armature.data.bones if b.name.lower() == name.lower()), None)
 
 
 def _attachment_matrix(attachment, armature, bone):
@@ -291,7 +283,7 @@ def _layer_collection(layer, collection):
 
 def _add_skin(attachment, armature, root, basedir, report):
     usda = _usd_path(basedir, attachment.binding)
-    imported = _import_usd(usda)
+    imported = utilities.import_usd_objects(usda)
     if imported is None:
         report.add_skipped(attachment.name, f"no .usda for {attachment.binding}")
         return
@@ -301,8 +293,8 @@ def _add_skin(attachment, armature, root, basedir, report):
         bpy.data.objects.remove(skeleton, do_unlink=True)
     for mesh in meshes:
         mesh.name = attachment.name if len(meshes) == 1 else f"{attachment.name}_{mesh.name}"
-        _bind(mesh, armature)
-        _move_to(mesh, root)
+        utilities.bind(mesh, armature)
+        utilities.move_to(mesh, root)
     materials.rebuild_usd_materials(usda, meshes, constants.texture_extension)
     if attachment.material:
         materials.apply_mtl_override(usda, meshes, os.path.join(basedir, attachment.material),
@@ -327,40 +319,6 @@ def _merge_bones(armature, skeleton):
         if bone.parent:
             edit_bone.parent = edit_bones.get(bone.parent.name)
     bpy.ops.object.mode_set(mode='OBJECT')
-
-
-def _bind(mesh, armature):
-    """Deform the mesh with the armature, keeping where it is."""
-    world = mesh.matrix_world.copy()
-    mesh.parent = armature
-    mesh.matrix_world = world
-    modifiers = [m for m in mesh.modifiers if m.type == 'ARMATURE']
-    if not modifiers:
-        modifiers = [mesh.modifiers.new("Armature", 'ARMATURE')]
-    for modifier in modifiers:
-        modifier.object = armature
-
-
-def _import_usd(path):
-    """The objects a .usda adds, without the USD import's container empties (their
-    transforms kept), or None if there is no such file."""
-    if not os.path.isfile(path):
-        return None
-    before = set(bpy.data.objects)
-    utilities.import_usd(path, import_skeletons=True, import_meshes=True, import_materials=True,
-                         import_usd_preview=True)
-    new = [o for o in bpy.data.objects if o not in before]
-    worlds = {o: o.matrix_world.copy() for o in new if o.type != 'EMPTY'}
-    kept = utilities.cleanup_usd_import(new)
-    for obj in kept:
-        obj.matrix_world = worlds[obj]
-    return kept
-
-
-def _move_to(obj, collection):
-    for other in list(obj.users_collection):
-        other.objects.unlink(obj)
-    collection.objects.link(obj)
 
 
 def _usd_path(basedir, game_path):

@@ -43,6 +43,7 @@ class LoadoutEntry:
     item_type: str  # AttachDef.Type ("WeaponGun", "Cooler", ...), "" if unknown
     geometry: str  # "" for items without a model (power plants, coolers...)
     entries: tuple  # the item's own loadout
+    material: str = ""  # the .mtl DataForge names for the model, or ""
 
 
 PALETTE_PREFIX = "TintPaletteTree."
@@ -173,10 +174,11 @@ def _entries(dcb, loadout, items):
             components = _components(dcb, record)
             model = _model(dcb, components)
             attachable = _component(components, "SAttachableComponentParams")
-            items[record.id] = (attachable["AttachDef"]["Type"] if attachable else "", model.geometry if model else "")
-        item_type, geometry = items[record.id] if record else ("", "")
+            items[record.id] = (attachable["AttachDef"]["Type"] if attachable else "",
+                                model.geometry if model else "", model.material if model else "")
+        item_type, geometry, material = items[record.id] if record else ("", "", "")
         result.append(LoadoutEntry(entry["itemPortName"], item, item_type, geometry,
-                                   tuple(_entries(dcb, entry["loadout"], items))))
+                                   tuple(_entries(dcb, entry["loadout"], items)), material))
     return result
 
 

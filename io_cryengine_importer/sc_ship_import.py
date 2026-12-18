@@ -64,7 +64,7 @@ def _attach(dcb, entries, host, entity, basedir, collection, components, report)
             report.add_warning(f"{entry.item}: {host.name} has no hardpoint {entry.port}")
             continue
         target = components() if sc_entities.is_hull_internal(entry) else collection
-        placed = _import_model(basedir, entry.geometry, entry.item, target)
+        placed = _import_model(basedir, entry.geometry, entry.item, target, entry.material)
         if placed is None:
             report.add_skipped(entry.item, f"no .usda for {entry.geometry}")
             continue
@@ -82,9 +82,10 @@ def _attach(dcb, entries, host, entity, basedir, collection, components, report)
             report.add_warning(f"{entry.item}: no hardpoints to hang its own items on")
 
 
-def _import_model(basedir, game_path, name, collection):
+def _import_model(basedir, game_path, name, collection, material=""):
     """The model's objects, named after name, in collection: its meshes bound to its skeleton
-    if it has one. None if it has no .usda."""
+    if it has one. material (DataForge's .mtl) stands in for a .mtl the converter couldn't find.
+    None if it has no .usda."""
     usda = _usda(os.path.join(basedir, game_path))
     imported = utilities.import_usd_objects(usda)
     if imported is None:
@@ -101,6 +102,8 @@ def _import_model(basedir, game_path, name, collection):
     for obj in imported:
         utilities.move_to(obj, collection)
     materials.rebuild_usd_materials(usda, meshes, constants.texture_extension)
+    if material:
+        materials.apply_mtl_to_placeholders(usda, meshes, material, constants.texture_extension)
     return imported
 
 

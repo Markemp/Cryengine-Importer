@@ -77,13 +77,14 @@ class ItemPortTests(unittest.TestCase):
 
 class DefaultLoadoutTests(unittest.TestCase):
 
-    def test_a_ships_loadout_is_a_tree_of_items_with_their_types_and_models(self):
+    def test_a_ships_loadout_is_a_tree_of_items_with_their_types_models_and_materials(self):
         loadout = default_loadout(gladius_game(), "AEGS_Gladius")
 
         self.assertEqual(LoadoutEntry("hardpoint_gun_nose", "Mount_Gimbal_S3", "Turret",
                                       "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga",
                                       (LoadoutEntry("hardpoint_class_2", "GATS_BallisticGatling_S3", "WeaponGun",
-                                                    "Objects/Spaceships/Weapons/GATS/gats_s3.cga", ()),)),
+                                                    "Objects/Spaceships/Weapons/GATS/gats_s3.cga", (),
+                                                    "Objects/Spaceships/Weapons/GATS/gats.mtl"),)),
                          loadout[0])
 
     def test_items_named_rather_than_referenced_are_found_by_name(self):

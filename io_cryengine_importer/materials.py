@@ -71,6 +71,19 @@ def read_material_sources(usda_text):
     return sources
 
 
+def placeholder_sources(usda_text, mtl):
+    """{material prim name: MaterialSource} placing the materials the converter made up for a
+    .mtl it couldn't find (an index, no cryengine:mtl) at their index in mtl. Their names
+    (material0...) aren't the .mtl's, so only the index counts."""
+    sources = {}
+    parts = _USD_MATERIAL.split(usda_text)
+    for prim, body in zip(parts[1::2], parts[2::2]):
+        index = _USD_SUBMATERIAL_INDEX.search(body)
+        if index and not _USD_MTL.search(body):
+            sources[prim] = MaterialSource(mtl, int(index.group(1)), None)
+    return sources
+
+
 def material_source_file(mtl, basedir):
     """Where a cryengine:mtl path is on disk: relative paths (converter 2.1.1+)
     are under the game directory; absolute ones are used as is."""
@@ -694,10 +707,29 @@ def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
     root = _load_mtl(override_mtl)
     if root is None:
         return False
-    sources = _usd_material_sources(usd_file)
+    _assign_from_mtl(objects, _usd_material_sources(usd_file), root, override_mtl, file_extension)
+    return True
+
+
+def apply_mtl_to_placeholders(usd_file, objects, mtl, file_extension):
+    """Give the objects' slots that hold materials the converter made up, because their
+    model's .mtl wasn't found, mtl's materials by index instead (Star Citizen items, whose
+    DataForge record names the .mtl). False if mtl can't be read."""
+    root = _load_mtl(mtl)
+    if root is None:
+        return False
+    with open(usd_file, encoding="utf-8", errors="replace") as f:
+        sources = placeholder_sources(f.read(), mtl)
+    _assign_from_mtl(objects, sources, root, mtl, file_extension)
+    return True
+
+
+def _assign_from_mtl(objects, sources, root, mtl, file_extension):
+    """Put the .mtl root's materials (built once, named <stem>_mtl_<name>) in the slots whose
+    material sources says where in it to look; the replaced materials are kept (fake user)."""
     for obj in objects:
         slots = obj.data.materials
-        targets = override_targets([sources.get(m.name) if m else None for m in slots], root, override_mtl)
+        targets = override_targets([sources.get(m.name) if m else None for m in slots], root, mtl)
         for i, target in enumerate(targets):
             if target is None:
                 continue
@@ -705,13 +737,12 @@ def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
             material = bpy.data.materials.get(name)
             if material is None:
                 material = bpy.data.materials.new(name)
-                if not _build_from_mtl(material, material_xml, override_mtl, file_extension):
+                if not _build_from_mtl(material, material_xml, mtl, file_extension):
                     bpy.data.materials.remove(material)
                     continue
             if slots[i] is not None:
                 slots[i].use_fake_user = True  # Keep the model's own material to switch back to
             slots[i] = material
-    return True
 
 
 def _usd_material_sources(usd_file):

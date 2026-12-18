@@ -17,6 +17,7 @@ from mathutils import Matrix, Vector
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sc_fixtures import gladius_builder
 from io_cryengine_importer.dataforge import open_dataforge
+from io_cryengine_importer import constants
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.sc_ship_import import PORT_PROPERTY, import_ship
 
@@ -85,7 +86,7 @@ def Xform "{name}"
 
 def model_usda(name):
     """A static model like the converter writes a .cgf: root Xform, a node holding its mesh,
-    and the mesh's material."""
+    and the mesh's material, one the converter made up (its .mtl wasn't found)."""
     return f"""#usda 1.0
 (
     defaultPrim = "root"
@@ -105,13 +106,15 @@ def Xform "root"
             int[] faceVertexCounts = [3]
             int[] faceVertexIndices = [0, 1, 2]
             point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)]
-            rel material:binding = </root/_materials/{name}_mtl_body>
+            rel material:binding = </root/_materials/{name}_mtl_material0>
         }}
     }}
     def Scope "_materials"
     {{
-        def Material "{name}_mtl_body"
+        def Material "{name}_mtl_material0"
         {{
+            uniform int cryengine:submaterialIndex = 0
+            uniform string cryengine:submaterialName = "material0"
         }}
     }}
 }}
@@ -127,6 +130,7 @@ class ShipTestCase(unittest.TestCase):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.folder = tempfile.TemporaryDirectory()
         self.game = self.folder.name
+        constants.basedir = self.game  # as import_sc_ship sets it
         self.report = ImportReport()
         with open(os.path.join(self.game, "Game2.dcb"), "wb") as f:
             f.write(gladius_builder().b.build())
@@ -147,6 +151,10 @@ class ShipTestCase(unittest.TestCase):
     def tearDown(self):
         self.dcb.close()
         self.folder.cleanup()
+
+    def model_file(self, path, text):
+        with open(os.path.join(self.game, path), "w", encoding="utf-8") as f:
+            f.write(text)
 
     def model(self, path, usda):
         """A converted model: its source (.cga) and its .usda."""
@@ -185,7 +193,14 @@ class TestShip(ShipTestCase):
     def test_copies_of_a_model_share_its_materials(self):
         # The rack holds two of the same missile; a second set of materials wouldn't be rebuilt.
         self.run_import()
-        self.assertEqual(["misl_s02_mtl_body"], sorted(m.name for m in bpy.data.materials if m.name.startswith("misl")))
+        self.assertEqual(["misl_s02_mtl_material0"], sorted(m.name for m in bpy.data.materials if m.name.startswith("misl")))
+
+    def test_an_items_dataforge_material_stands_in_for_the_mtl_its_model_lacks(self):
+        self.model_file("Objects/Spaceships/Weapons/GATS/gats.mtl",
+                        '<Material><SubMaterials><Material Name="barrel" Shader="Illum"/></SubMaterials></Material>')
+        self.run_import()
+        [gatling] = self.on_port("hardpoint_class_2")
+        self.assertEqual(["gats_mtl_barrel"], [s.material.name for s in gatling.material_slots])
 
     def test_an_unknown_ship_fails(self):
         self.assertIsNone(import_ship(self.dcb, "AEGS_Nonexistent", self.game, self.report))

@@ -392,7 +392,7 @@ NOTEBOOK = "Objects/Props/notebook"
 DOOR_ID = "d0000000-0000-0000-0000-000000000001"
 CABINET_ID = "c0000000-0000-0000-0000-000000000002"
 SOC_ENTITIES = f"""<Entities>
-  <Entity Name="door-001" Pos="0,1,0" EntityClass="Door_RN" EntityClassGUID="{DOOR_ID}"/>
+  <Entity Name="door-001" Pos="0,1,0" EntityClass="Door_RN" EntityClassGUID="{DOOR_ID}" Material="Objects/Doors/door_red"/>
   <Entity Name="notebook-002" Pos="0.5,0,0" EntityClass="GeomEntity" EntityClassGUID="01817445-e0c4-49a1-821d-e17740b5ffcc">
     <PropertiesDataCore><EntityGeometryResource>
       <Geometry __type="GlobalResourceGeometry" path="{NOTEBOOK.lower()}.cgf"/>
@@ -418,7 +418,11 @@ class TestInteriorEntities(TestInterior):
 
     def setUp(self):
         super().setUp()
-        self.model(DOOR, model_usda("door_double_a"))
+        # Converted with its own .mtl, as real models are (an override replaces only those materials)
+        self.model(DOOR, model_usda("door_double_a").replace(
+            'uniform string cryengine:submaterialName = "material0"',
+            'uniform string cryengine:mtl = "Objects/Doors/door_double_a.mtl"\n'
+            '            uniform string cryengine:submaterialName = "paint"'))
         self.model(NOTEBOOK, model_usda("notebook"))
         os.replace(os.path.join(self.game, NOTEBOOK) + ".cga", os.path.join(self.game, NOTEBOOK) + ".cgf")
 
@@ -446,6 +450,13 @@ class TestInteriorEntities(TestInterior):
         self.assertEqual((-1, 2, 0), cabinet.matrix_world.translation.to_tuple(4))
         gun, = [o for o in self.on_port("hardpoint_class_2") if o.parent == cabinet]
         self.assertIn(gun.users_collection[0], (self.entities_collection(),))
+
+    def test_an_entitys_material_override_is_its_mtl_without_the_extension(self):
+        self.model_file("Objects/Doors/door_red.mtl",
+                        '<Material><SubMaterials><Material Name="paint" Shader="Illum"/></SubMaterials></Material>')
+        self.run_import()
+        self.assertIn("door_red_mtl_paint", bpy.data.materials)
+        self.assertFalse([w for w in self.report.warnings if "door_red" in w], self.report.warnings)
 
     def test_entities_without_a_model_are_left_out_quietly(self):
         self.run_import()

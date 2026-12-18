@@ -22,6 +22,7 @@ from . import (constants, conversion, converter as cry_converter, instancing, ma
                utilities)
 from .collections import _find_layer_collection
 from .placements import Placement
+from .prefabs import override_mtl_path
 
 PORT_PROPERTY = "sc_item_port"  # The port an item fills, on each object placed there
 COMPONENTS = "{} Components"
@@ -170,7 +171,7 @@ def _place_containers(dcb, containers, ship, root, basedir, report):
 
     def prototype_for(placement):
         return instancing.load_prototype(_usda(os.path.join(basedir, placement.mesh)), prototypes, cache,
-                                         override=placement.material, report=report)
+                                         override=override_mtl_path(placement.material), report=report)
 
     for container, brushes, entities in containers:
         stem = os.path.splitext(os.path.basename(container.file))[0]

@@ -78,7 +78,8 @@ Two kinds, all plain `unittest`, no game data needed (fixtures are tiny syntheti
 # Pure-Python suites (bpy is mocked or not imported)
 python test_characters.py      # also: test_materials, test_prefabs, test_mech_geometry, test_mech_import_guards,
                                # test_animations, test_terrain_dat, test_placements, test_level_pak, test_mission,
-                               # test_terrain, test_converter, test_cryxmlreader, test_dataforge, test_sc_entities
+                               # test_terrain, test_converter, test_cryxmlreader, test_dataforge, test_sc_entities,
+                               # test_sc_materials, test_socpak
 
 # Blender suites: run in background Blender, never in Geoff's session
 "/c/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python-exit-code 1 --python test_characters_blender.py
@@ -111,7 +112,8 @@ Modules marked *no bpy* are pure Python and unit-tested without Blender; keep lo
 | `characters.py` | *no bpy.* `.cdf` parsing, facial poses, animation-database lists, facial clip weights |
 | `dataforge.py` | *no bpy.* Star Citizen's DataForge database (`Game2.dcb`): records by name or id, read by seeking |
 | `sc_entities.py` | *no bpy.* SC entities from DataForge: model (with palette and wear), item ports, default loadout tree (with item types), ship list, hull-internal components, tint palettes |
-| `sc_ship_import.py` | SC ship + default loadout: one converter run, items bone-parented to hardpoints, nested items to their item's bones, `<ship> Components` collection |
+| `socpak.py` | *no bpy.* SC object containers: `.socpak` files (read past their backslashed zip headers) and the brushes a `.soc` places |
+| `sc_ship_import.py` | SC ship + default loadout: one converter run, items bone-parented to hardpoints, nested items to their item's bones, `<ship> Components` collection; object containers as Geometry Nodes instances (`<ship> <container>`, on the container's bone; prototypes in excluded `<ship> Prototypes`), option **Interiors** |
 | `character_import.py` | character → one armature; physics collection; animation and facial-clip import |
 | `import_report.py` | per-item outcomes shown after an import |
 | `utilities.py` | `import_usd` (never touches the scene frame range), `cleanup_usd_import`, bone tail maths, transforms, submaterial assignment |

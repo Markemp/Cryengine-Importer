@@ -162,6 +162,11 @@ class TestShip(ShipTestCase):
         self.assertIn(ship, list(bpy.data.collections["AEGS_Gladius"].objects))
         self.assertEqual([], [o.name for o in bpy.data.objects if o.type == 'EMPTY'])
 
+    def test_the_ships_palette_fills_its_palette_group(self):
+        self.run_import()
+        tint_a = bpy.data.node_groups["SC Palette aegs_gladius"].nodes["Tint A"].outputs[0].default_value
+        self.assertAlmostEqual(0.2016, tint_a[0], places=3)  # sRGB 124 in linear
+
     def test_an_unknown_ship_fails(self):
         self.assertIsNone(import_ship(self.dcb, "AEGS_Nonexistent", self.game, self.report))
         self.assertIn("AEGS_Nonexistent", self.report.error)

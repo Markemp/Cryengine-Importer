@@ -574,6 +574,11 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
 
     def draw(self, context):
         layout = self.layout
+        note = layout.box().column(align=True)
+        note.label(text="Select Game2.dcb", icon='INFO')
+        note.label(text="Star Citizen's DataForge database,")
+        note.label(text="in the game's Data folder.")
+        note.label(text="Then choose the ship from a list.")
         box = layout.box()
         box.label(text="Select texture type")
         box.row().prop(self, "texture_type", expand=True)

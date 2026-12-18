@@ -236,6 +236,14 @@ class TestShipOperator(ShipTestCase):
         self.assertEqual({'FINISHED'}, result)
         self.assertIn("AEGS_Gladius", bpy.data.objects)
 
+    def test_the_file_browser_says_which_file_to_pick(self):
+        from unittest import mock
+        layout = mock.MagicMock()
+        self.addon.SCShipImporter.draw(mock.MagicMock(layout=layout), bpy.context)
+        labels = " ".join(str(c) for c in layout.mock_calls if "label" in str(c))
+        self.assertIn("Game2.dcb", labels)
+        self.assertIn("Data", labels)
+
     def test_a_file_that_is_not_a_dataforge_database_is_an_error(self):
         path = os.path.join(self.game, "Other.dcb")
         with open(path, "wb") as f:

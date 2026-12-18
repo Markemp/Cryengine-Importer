@@ -458,10 +458,21 @@ class TestInteriorLights(TestInterior):
         self.run_import()
         spot, strip, lone = (self.lights()[n].data for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3", "Light-626"))
         self.assertAlmostEqual(math.radians(140), spot.spot_size, places=5)
-        self.assertEqual(('RECTANGLE', 0.5, 2.0), (strip.shape, strip.size, round(strip.size_y, 5)))
+        self.assertEqual(('RECTANGLE', 2.0, 0.5), (strip.shape, strip.size, round(strip.size_y, 5)))  # height along x
         self.assertAlmostEqual(0.05, lone.shadow_soft_size, places=5)
         self.assertTrue(spot.use_custom_distance)
         self.assertEqual(4.0, spot.cutoff_distance)
+
+    def test_lights_shine_along_their_x_axis(self):
+        # As in Cryengine; Blender's lights shine along their -z. The group turns the spot about x.
+        self.run_import()
+        lights = self.lights()
+        self.assertEqual((1, 0, 0), (lights["LightGroup_Bridge_1"].matrix_world.to_3x3() @ Vector((0, 0, -1))).to_tuple(4))
+        self.assertEqual((1, 0, 0), (lights["LightGroup_Bridge_3"].matrix_world.to_3x3() @ Vector((0, 0, -1))).to_tuple(4))
+
+    def test_only_lights_that_cast_shadows_in_the_game_do_so(self):
+        self.run_import()
+        self.assertEqual([True, False], [self.lights()[n].data.use_shadow for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3")])
 
     def test_lights_come_in_as_in_normal_running(self):
         self.run_import()

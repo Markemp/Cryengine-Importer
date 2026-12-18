@@ -150,6 +150,9 @@ class SocLightsTests(unittest.TestCase):
         spot = self.lights(LIGHT_GROUP)[0]
         self.assertEqual((4.0, 0.05, 0.5, 2.0, 140.0), (spot.radius, spot.bulb_radius, spot.width, spot.height, spot.fov))
 
+    def test_a_light_says_whether_it_casts_shadows(self):
+        self.assertEqual([True, False], [light.shadows for light in self.lights(LIGHT_GROUP)])
+
     def test_a_light_keeps_its_default_and_emergency_states(self):
         spot, strip = self.lights(LIGHT_GROUP)
         self.assertEqual(LightState(0.5, (0.1, 0.2, 0.5), None), spot.default)

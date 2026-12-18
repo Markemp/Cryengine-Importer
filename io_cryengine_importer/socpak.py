@@ -68,7 +68,8 @@ class LightState:
 @dataclass(frozen=True)
 class SocLight:
     """A light placed in a container: kind (Omni, SoftOmni, Projector, Planar), 3x4 matrix, whether
-    it's on, range, bulb radius, plane size (Planar), cone (Projector), and its default and emergency states."""
+    it's on, range, bulb radius, plane size (Planar), cone (Projector), whether it casts shadows, and its
+    default and emergency states."""
     name: str
     kind: str
     matrix: tuple
@@ -78,6 +79,7 @@ class SocLight:
     width: float
     height: float
     fov: float
+    shadows: bool
     default: LightState
     emergency: LightState
 
@@ -137,6 +139,7 @@ def _relative(light):
 def _light(name, matrix, params):
     size = params.find("sizeParams")
     projector = params.find("projectorParams")
+    shadows = params.find("shadowParams")
     use_temperature = params.get("useTemperature") == "1"
 
     def state(tag):
@@ -151,6 +154,7 @@ def _light(name, matrix, params):
     return SocLight(name, params.get("lightType", "Omni"), matrix, params.get("active") == "1",
                     number(size, "lightRadius", 1.0), number(size, "bulbRadius", 0.01), number(size, "planeWidth", 1.0),
                     number(size, "planeHeight", 1.0), number(projector, "FOV", 90.0),
+                    shadows is not None and shadows.get("shadowCasting") == "1",
                     state("defaultState"), state("emergencyState"))
 
 

@@ -228,7 +228,7 @@ def _place_containers(dcb, containers, ship, root, basedir, report):
             target = bpy.data.collections.new(f"{collection.name} Lights")
             collection.children.link(target)
             for light in lights:
-                hang(sc_lights.make_light(light, target), where @ instancing.to_matrix(light.matrix))
+                hang(sc_lights.make_light(light, target), where @ instancing.to_matrix(light.matrix) @ sc_lights.AIM)
             ship[sc_lights.STATE_PROPERTY] = "default"
         report.add_imported(f"{stem} ({placed} objects, {len(lights)} lights)")
     for model in sorted(missing):

@@ -61,7 +61,7 @@ def entities(*xml):
     return ("<Entities>" + "".join(xml) + "</Entities>").encode()
 
 
-def light_xml(kind, default, emergency, temperature=False, active=True, fov=90.0):
+def light_xml(kind, default, emergency, temperature=False, active=True, fov=90.0, shadows=False):
     """A light's EntityComponentLight; default/emergency: (intensity, (r, g, b), temperature)."""
     def state(tag, values):
         return (f'<{tag} intensity="{values[0]}" temperature="{values[2]}">'
@@ -71,13 +71,14 @@ def light_xml(kind, default, emergency, temperature=False, active=True, fov=90.0
             '<sizeParams lightRadius="4.0" bulbRadius="0.05" planeWidth="0.5" planeHeight="2.0"/>'
             + state("defaultState", default) + state("auxiliaryState", (9, (1, 1, 1), 6600))
             + state("emergencyState", emergency)
-            + f'<projectorParams texture="textures/lights/a.dds" FOV="{fov}"/></EntityComponentLight>')
+            + f'<projectorParams texture="textures/lights/a.dds" FOV="{fov}"/>'
+            + f'<shadowParams shadowCasting="{int(shadows)}"/></EntityComponentLight>')
 
 
 OFF = (0.0, (1, 1, 1), 6600)
 LIGHT_GROUP = ('<Entity Name="LightGroup_Bridge" Pos="10,0,0" EntityClass="LightGroup"><PropertiesDataCore/>'
                '<EntityComponentLightGroup><BakedInLights>'
-               '<Light EntityCryGUID="1">' + light_xml("Projector", (0.5, (0.1, 0.2, 0.5), 15000), OFF, fov=140.0)
+               '<Light EntityCryGUID="1">' + light_xml("Projector", (0.5, (0.1, 0.2, 0.5), 15000), OFF, fov=140.0, shadows=True)
                + '<RelativeXForm rotation="0.70710678,0.70710678,0,0" translation="0,2,3"/></Light>'
                '<Light EntityCryGUID="2">' + light_xml("Planar", OFF, OFF)
                + '<RelativeXForm rotation="1,0,0,0" translation="0,0,0"/></Light>'

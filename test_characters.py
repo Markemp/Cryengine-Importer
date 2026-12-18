@@ -19,7 +19,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.characters import Attachment, Character, load_character, parse_cdf, parse_poses, pose_label
+from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
+                                              pose_label, without_material_overrides)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -138,6 +139,20 @@ class TestLoadCharacter(unittest.TestCase):
         character, problems = load_character("a.cdf", self.reader(files))
         self.assertIsNone(character.attachments[0].child.attachments[0].child)
         self.assertEqual(problems, ["A.cdf: includes itself"])
+
+
+class TestWithoutMaterialOverrides(unittest.TestCase):
+    def test_attachments_lose_their_overrides_nested_too(self):
+        child = Character(model="b.chr", material="b.mtl",
+                          attachments=(Attachment(name="s", kind="CA_SKIN", binding="s.skin", material="preview.mtl"),))
+        character = Character(model="a.chr", material="nodraw.mtl", attachments=(
+            Attachment(name="body", kind="CA_SKIN", binding="body.skin", material="preview.mtl"),
+            Attachment(name="bow", kind="CA_BONE", binding="b.cdf", bone="x", child=child)))
+        stripped = without_material_overrides(character)
+        self.assertEqual(stripped.material, "nodraw.mtl")  # The model's own: decides whether its mesh is a placeholder
+        self.assertIsNone(stripped.attachments[0].material)
+        self.assertIsNone(stripped.attachments[1].child.attachments[0].material)
+        self.assertEqual(stripped.attachments[1].child.material, "b.mtl")
 
 
 class TestPoses(unittest.TestCase):

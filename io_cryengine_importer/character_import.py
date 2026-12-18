@@ -18,11 +18,12 @@ POSES_SUFFIX = "_poses.xml"  # Next to a head skin (KCD2): its facial poses
 MOVED = 1e-6  # Metres a vertex must move for a pose to give a mesh a shape key
 
 
-def import_character(path, basedir, report, converter=None, facial_poses=True):
+def import_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True):
     """Import the .cdf, .skin or .chr at path (under the game folder basedir) into a
     collection named after it. converter (a command list) first converts its models
     whose .usda is missing or outdated; facial_poses adds a head's poses as shape
-    keys. Returns the name, or None after report.fail()."""
+    keys; without material_overrides each part keeps its own materials (a preview
+    .cdf points its armour at placeholders). Returns the name, or None after report.fail()."""
     name = os.path.splitext(os.path.basename(path))[0]
     relative = os.path.relpath(path, basedir).replace("\\", "/")
     if relative.lower().endswith(".cdf"):
@@ -34,6 +35,8 @@ def import_character(path, basedir, report, converter=None, facial_poses=True):
     if character is None or not character.model:
         report.fail(f"{relative}: no character model (.chr) to import")
         return None
+    if not material_overrides:
+        character = characters.without_material_overrides(character)
     conversion.convert_models(_needs_converting(character, basedir), basedir, converter, report)
     root = bpy.data.collections.new(name)
     bpy.context.scene.collection.children.link(root)

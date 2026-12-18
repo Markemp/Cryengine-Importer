@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import bpy
 from mathutils import Vector
@@ -428,6 +429,13 @@ class TestCharacterOperator(CharacterTestCase):
         self.assertEqual(result, {'FINISHED'})
         self.assertEqual([a.name for a in self.armatures()], ["man"])
 
+    def test_material_overrides_option_reaches_the_import(self):
+        path = self.write("objects/man/man.cdf", cdf())
+        with mock.patch("io_cryengine_importer.character_import.import_character", return_value="man") as run:
+            bpy.ops.import_scene.cryengine_character(filepath=path, convert_models=False, auto_save_file=False,
+                                                     material_overrides=False)
+        self.assertFalse(run.call_args.kwargs["material_overrides"])
+
     def test_a_skin_is_accepted(self):
         result = bpy.ops.import_scene.cryengine_character(filepath=os.path.join(self.game, "objects/man/head.skin"),
                                                           convert_models=False, auto_save_file=False)
@@ -474,6 +482,20 @@ class TestSharedMaterials(CharacterTestCase):
                                    for p in ("sword", "axe"))))
         self.assertIs(bpy.data.objects["sword"].material_slots[0].material, bpy.data.objects["axe"].material_slots[0].material)
         self.assertEqual([m.name for m in bpy.data.materials if m.name.startswith("whitebox")], ["whitebox_mtl_white"])
+
+
+class TestMaterialOverrides(CharacterTestCase):
+    def run_with(self, **options):
+        text = cdf().replace('Binding="objects/man/body.skin"', 'Binding="objects/man/body.skin" Material="objects/man/preview.mtl"')
+        with mock.patch("io_cryengine_importer.materials.apply_mtl_override", return_value=True) as override:
+            import_character(self.write("objects/man/man.cdf", text), self.game, self.report, **options)
+        return [os.path.basename(c.args[2]) for c in override.call_args_list]
+
+    def test_applied_by_default(self):
+        self.assertEqual(self.run_with(), ["preview.mtl"])
+
+    def test_can_be_left_out(self):
+        self.assertEqual(self.run_with(material_overrides=False), [])
 
 
 if __name__ == "__main__":

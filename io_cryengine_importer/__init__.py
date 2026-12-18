@@ -489,6 +489,11 @@ class CharacterImporter(bpy.types.Operator, ImportHelper):
         description="Convert models whose .usda is missing or from an older converter with Cryengine "
                     "Converter (set in the add-on preferences, or found automatically)",
         default=True)
+    material_overrides: BoolProperty(
+        name="Material Overrides",
+        description="Use the materials the .cdf assigns to its parts. Off: each part keeps its own "
+                    "(preview characters point their armour at placeholder materials)",
+        default=True)
     facial_poses: BoolProperty(
         name="Facial Poses",
         description="Add a head's facial poses (<head>_poses.xml, KCD2) as shape keys",
@@ -504,7 +509,8 @@ class CharacterImporter(bpy.types.Operator, ImportHelper):
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_character(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
-            convert_models=self.convert_models, facial_poses=self.facial_poses, path=self.properties.filepath)
+            convert_models=self.convert_models, facial_poses=self.facial_poses,
+            material_overrides=self.material_overrides, path=self.properties.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -514,6 +520,7 @@ class CharacterImporter(bpy.types.Operator, ImportHelper):
         box.label(text="Select texture type")
         box.row().prop(self, "texture_type", expand=True)
         layout.prop(self, "convert_models")
+        layout.prop(self, "material_overrides")
         layout.prop(self, "facial_poses")
         layout.prop(self, "auto_save_file")
 

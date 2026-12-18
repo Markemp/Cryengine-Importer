@@ -281,6 +281,16 @@ class TestShipOperator(ShipTestCase):
         self.assertEqual({'FINISHED'}, result)
         self.assertIn("AEGS_Gladius", bpy.data.objects)
 
+    def test_interiors_come_in_unless_turned_off(self):
+        from unittest import mock
+        from io_cryengine_importer import sc_ship_import
+        for interiors in (True, False):
+            with mock.patch.object(sc_ship_import, "import_ship", return_value=None) as import_ship:
+                bpy.ops.import_scene.sc_ship(filepath=self.dcb_path(), ship="AEGS_Gladius", convert_models=False,
+                                             auto_save_file=False, interiors=interiors)
+            self.assertEqual(interiors, import_ship.call_args.kwargs["interiors"])
+        self.assertTrue(bpy.ops.import_scene.sc_ship.get_rna_type().properties["interiors"].default)
+
     def test_the_file_browser_says_which_file_to_pick(self):
         from unittest import mock
         layout = mock.MagicMock()

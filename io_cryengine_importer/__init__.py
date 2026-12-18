@@ -38,6 +38,7 @@ from . import Cryengine_Importer
 from . import converter
 from . import animations
 from . import bones
+from . import sc_lights
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
@@ -540,8 +541,13 @@ class SCShipOptions:
         default=True)
     interiors: BoolProperty(
         name="Interiors",
-        description="Bring in the ship's object containers (interiors, lights) as Geometry Nodes instances. "
+        description="Bring in the ship's object containers (interiors) as Geometry Nodes instances. "
                     "A big ship's interior has about a thousand models to convert the first time",
+        default=True)
+    lights: BoolProperty(
+        name="Lights",
+        description="Bring in the interiors' lights, switchable between normal running and emergency "
+                    "(a big ship has about two thousand)",
         default=True)
     auto_save_file: BoolProperty(
         name="Save File",
@@ -552,7 +558,8 @@ class SCShipOptions:
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_sc_ship(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
-            convert_models=self.convert_models, interiors=self.interiors, path=self.filepath, ship=ship)
+            convert_models=self.convert_models, interiors=self.interiors, lights=self.lights, path=self.filepath,
+            ship=ship)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -576,6 +583,7 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
             return self.import_ship(context, self.ship)
         return bpy.ops.import_scene.sc_ship_pick('INVOKE_DEFAULT', filepath=self.filepath, texture_type=self.texture_type,
                                                  convert_models=self.convert_models, interiors=self.interiors,
+                                                 lights=self.lights,
                                                  auto_save_file=self.auto_save_file)
 
     def draw(self, context):
@@ -591,6 +599,9 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
         layout.prop(self, "ship")
         layout.prop(self, "convert_models")
         layout.prop(self, "interiors")
+        row = layout.row()
+        row.enabled = self.interiors
+        row.prop(self, "lights")
         layout.prop(self, "auto_save_file")
 
 
@@ -824,6 +835,41 @@ class MechRigPanel(bpy.types.Panel):
         self.layout.operator(SnapIkToFk.bl_idname)
         self.layout.operator(BakePathSpeed.bl_idname)
 
+class SCLightState(bpy.types.Operator):
+    """Switch the active Star Citizen ship's interior lights to normal running or emergency"""
+    bl_idname = "object.sc_light_state"
+    bl_label = "Ship Lights"
+    bl_options = {'REGISTER', 'UNDO'}
+    state: EnumProperty(items=(('DEFAULT', "Normal", "Lights as in normal running"),
+                               ('EMERGENCY', "Emergency", "Emergency lighting")))
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None
+
+    def execute(self, context):
+        sc_lights.set_state(context.object, self.state.lower())
+        return {'FINISHED'}
+
+
+class SCShipPanel(bpy.types.Panel):
+    bl_label = "Star Citizen Ship"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and sc_lights.STATE_PROPERTY in context.object
+
+    def draw(self, context):
+        current = context.object[sc_lights.STATE_PROPERTY]
+        row = self.layout.row(align=True)
+        row.label(text="Lights")
+        for state, text in (('DEFAULT', "Normal"), ('EMERGENCY', "Emergency")):
+            row.operator(SCLightState.bl_idname, text=text, depress=current == state.lower()).state = state
+
+
 def menu_func_mech_import(self, context):
     self.layout.operator(MechImporter.bl_idname, text="Import Mech")
 
@@ -860,6 +906,8 @@ classes = (
      SnapIkToFk,
      BakePathSpeed,
      MechRigPanel,
+     SCLightState,
+     SCShipPanel,
      MessageOperator
  )
 

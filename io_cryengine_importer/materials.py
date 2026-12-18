@@ -557,6 +557,27 @@ def _mix(tree, factor, a, b, data_type='RGBA'):
     return _node(tree, 'ShaderNodeMix', {0: factor, 6: a, 7: b}, data_type='RGBA').outputs[2]
 
 
+def build_glass_pbr(material, info, palette_name, file_extension):
+    """Star Citizen's GlassPBR, thin: see-through, tinted by its Diffuse colour or, with
+    USE_TINT_PALETTE, by the ship palette's Glass, with sharp reflections over its normal map.
+    Its dirt and wear maps aren't drawn yet."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    clear = _node(tree, 'ShaderNodeBsdfTransparent', {0: info.diffuse + (1.0,)})
+    if "USE_TINT_PALETTE" in info.flags and palette_name:
+        palette = _node(tree, 'ShaderNodeGroup', node_tree=sc_palette_group(palette_name), location=(-600, 300))
+        tree.links.new(palette.outputs["Glass"], clear.inputs['Color'])
+    reflection = _node(tree, 'ShaderNodeBsdfPrincipled', {'Base Color': (0.0, 0.0, 0.0, 1.0), 'Roughness': 0.05, 'IOR': 1.5})
+    if "TexSlot2" in info.textures:
+        normal = _image(tree, info.textures["TexSlot2"], file_extension, 'Non-Color', (-900, -100))
+        group = _node(tree, 'ShaderNodeGroup', {0: normal.outputs['Color']}, node_tree=normal_group(), location=(-250, -100))
+        tree.links.new(group.outputs[0], reflection.inputs['Normal'])
+    shader = _node(tree, 'ShaderNodeAddShader', {0: clear.outputs[0], 1: reflection.outputs[0]}).outputs[0]
+    _node(tree, 'ShaderNodeOutputMaterial', {0: shader}, location=(600, 300))
+    material.surface_render_method = 'BLENDED'
+    material.use_transparent_shadow = True
+
+
 def build_hard_surface(material, info, palette_name, file_extension):
     """A Principled material from a sc_materials.HardSurface: its Primary layer, with the Wear
     layer showing through where the vertex alpha's wear mask says, tinted by the ship's palette
@@ -602,7 +623,7 @@ def build_hard_surface(material, info, palette_name, file_extension):
         tree.links.new(normal.outputs[0], bsdf.inputs['Normal'])
 
 
-REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw", "hardsurface"}
+REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw", "hardsurface", "glasspbr"}
 
 
 def _read_mtl(path):
@@ -688,10 +709,14 @@ def _build_from_mtl(material, material_xml, mtl, file_extension):
         create_nodraw_shader_material(material_xml, material, file_extension)
     elif shader == "glass":
         build_glass(material, info, file_extension)
-    elif shader == "hardsurface":
+    elif shader in ("hardsurface", "glasspbr"):
         root = _load_mtl(mtl)
-        build_hard_surface(material, sc_materials.read_hard_surface(material_xml, _load_mtl),
-                           sc_materials.default_palette(root) if root is not None else "", file_extension)
+        palette = sc_materials.default_palette(root) if root is not None else ""
+        if shader == "glasspbr":
+            build_glass_pbr(material, info, palette, file_extension)
+        else:
+            build_hard_surface(material, sc_materials.read_hard_surface(material_xml, _load_mtl), palette,
+                               file_extension)
     else:
         paint = (paint_group(f"{mech_name(mtl)} Paint", info.skin_colors)
                  if "CUSTOMIZEDSKIN" in info.flags else None)

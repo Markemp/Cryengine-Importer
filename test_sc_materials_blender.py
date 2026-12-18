@@ -30,6 +30,10 @@ SHIP_MTL = """<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/Tint
     <Layer Name="Primary" Path="Materials/layers/steel.mtl" TintColor="1,1,1" UVTiling="2" PaletteTint="0"/>
    </MatLayers>
   </Material>
+  <Material Name="glass_ext" Shader="GlassPBR" StringGenMask="%NORMAL_MAP%USE_TINT_PALETTE" Diffuse="0.82,0.55,0.25">
+   <Textures><Texture Map="TexSlot2" File="Textures/glass/canopy_ddna.tif"/></Textures>
+  </Material>
+  <Material Name="headlight_glass" Shader="GlassPBR" StringGenMask="%NORMAL_MAP" Diffuse="0.03,0.03,0.03"/>
  </SubMaterials>
 </Material>"""
 
@@ -59,6 +63,7 @@ class HardSurfaceTestCase(unittest.TestCase):
         for stem in ("painted_base", "painted_wear", "steel"):
             for suffix in ("diff", "ddna", "blend", "spec"):
                 self.write(f"Textures/layers/{stem}_{suffix}.dds", "dds")
+        self.write("Textures/glass/canopy_ddna.dds", "dds")
 
     def tearDown(self):
         self.folder.cleanup()
@@ -114,6 +119,23 @@ class TestGloss(HardSurfaceTestCase):
         self.write("Textures/layers/steel_ddna_gloss.dds", "dds")
         material = self.build("metal_steel")
         self.assertEqual(["steel_ddna.dds", "steel_ddna_gloss.dds", "steel_spec.dds"], self.images(material))
+
+
+class TestGlassPBR(HardSurfaceTestCase):
+    def test_glass_is_see_through_tinted_by_the_palettes_glass_colour(self):
+        material = self.build("glass_ext")
+        [clear] = self.nodes(material, 'BSDF_TRANSPARENT')
+        [link] = clear.inputs['Color'].links
+        self.assertEqual(("SC Palette aegs_gladius_default", "Glass"),
+                         (link.from_node.node_tree.name, link.from_socket.name))
+        self.assertEqual(["canopy_ddna.dds"], self.images(material))
+        self.assertEqual('BLENDED', material.surface_render_method)
+
+    def test_glass_without_the_palette_is_tinted_by_its_diffuse(self):
+        material = self.build("headlight_glass")
+        [clear] = self.nodes(material, 'BSDF_TRANSPARENT')
+        self.assertFalse(clear.inputs['Color'].links)
+        self.assertAlmostEqual(0.03, clear.inputs['Color'].default_value[0], places=5)
 
 
 class TestPalette(HardSurfaceTestCase):

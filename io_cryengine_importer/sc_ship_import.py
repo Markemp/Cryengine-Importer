@@ -29,8 +29,9 @@ def import_ship(dcb, name, basedir, report, converter=None):
     name = record.name[len(sc_entities.ENTITY_PREFIX):]
     loadout = sc_entities.default_loadout(dcb, name)
     sources = [os.path.normpath(os.path.join(basedir, p)) for p in sc_entities.ship_models(model, loadout)]
-    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, _usda(s))],
-                              basedir, converter, report)
+    minimum = cry_converter.SC_MINIMUM_VERSION
+    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, _usda(s), minimum)],
+                              basedir, converter, report, minimum)
 
     root = bpy.data.collections.new(name)
     bpy.context.scene.collection.children.link(root)

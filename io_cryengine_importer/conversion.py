@@ -8,7 +8,7 @@ import bpy
 from . import converter as cry_converter
 
 
-def convert_models(todo, basedir, converter, report):
+def convert_models(todo, basedir, converter, report, minimum=cry_converter.MINIMUM_VERSION):
     """Convert todo (source paths) in one converter run. Without a converter, one
     warning says how many need it. Failures are one warning; they import with
     their old .usda, or not at all if they have none."""
@@ -16,7 +16,7 @@ def convert_models(todo, basedir, converter, report):
         return
     if not converter:
         report.add_warning(f"{len(todo)} models need converting (no .usda, or one from an older converter); "
-                           f"set up Cryengine Converter {'.'.join(map(str, cry_converter.MINIMUM_VERSION))} "
+                           f"set up Cryengine Converter {'.'.join(map(str, minimum))} "
                            f"or newer in the add-on preferences to convert them on import")
         return
     window_manager = bpy.context.window_manager

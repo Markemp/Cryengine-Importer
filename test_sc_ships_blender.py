@@ -293,5 +293,17 @@ class TestConversion(ShipTestCase):
         self.assertTrue(any("1 models need converting" in w for w in self.report.warnings), self.report.warnings)
 
 
+    def test_models_from_a_converter_older_than_2_2_are_converted_again(self):
+        # Their vertex colours were broken; Star Citizen's paint wear reads them.
+        gatling = os.path.join(self.game, GATLING) + ".usda"
+        with open(gatling, encoding="utf-8") as f:
+            text = f.read()
+        with open(gatling, "w", encoding="utf-8") as f:
+            f.write(text.replace("CgfConverter 2.2.0", "CgfConverter 2.1.2"))
+        self.run_import()
+        self.assertTrue(any("1 models need converting" in w and "2.2.0" in w for w in self.report.warnings),
+                        self.report.warnings)
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

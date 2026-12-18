@@ -18,6 +18,7 @@ import urllib.request
 EXE_NAME = "cgf-converter.exe" if os.name == "nt" else "cgf-converter"
 MINIMUM_VERSION = (2, 1, 2)  # The first converter that stamps its version into .usda files
 ANIMATION_MINIMUM_VERSION = (2, 2, 0)  # -animdb: converting all of a character's databases at once can run out of memory
+SC_MINIMUM_VERSION = (2, 2, 0)  # Star Citizen: vertex colours (paint wear) and every material layer's textures
 INSTALL_FOLDER = os.path.join("Programs", "Cryengine Converter")  # Under %LOCALAPPDATA%: the installer's per-user default
 _UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{267AC84D-FD30-4860-A971-393139539822}_is1"
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
@@ -83,15 +84,15 @@ def usda_version(usda_path):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def conversion_reason(source_path, usda_path):
-    """Why source_path needs converting to usda_path ("missing", "outdated converter",
-    "source changed"), or None if its .usda is current or there's no source."""
+def conversion_reason(source_path, usda_path, minimum=MINIMUM_VERSION):
+    """Why source_path needs converting to usda_path ("missing", "outdated converter": older
+    than minimum, "source changed"), or None if its .usda is current or there's no source."""
     if not os.path.isfile(source_path):
         return None
     if not os.path.isfile(usda_path):
         return "missing"
     version = usda_version(usda_path)
-    if version is None or version < MINIMUM_VERSION:
+    if version is None or version < minimum:
         return "outdated converter"
     if os.path.getmtime(usda_path) < os.path.getmtime(source_path):
         return "source changed"

@@ -26,7 +26,8 @@ import io
 import json
 import subprocess
 
-from io_cryengine_importer.converter import (EXE_NAME, MINIMUM_VERSION, conversion_reason, converter_version,
+from io_cryengine_importer.converter import (ANIMATION_MINIMUM_VERSION, EXE_NAME, MINIMUM_VERSION, conversion_reason,
+                                             convert_animations, converter_version,
                                              find_converter, install_latest_converter, installer_asset,
                                              parse_version, run_converter, signed_by_signpath, usda_version)
 
@@ -207,6 +208,46 @@ class TestRunConverter(TempDirTestCase):
     def test_converter_that_cannot_start_raises(self):
         with self.assertRaises(OSError):
             run_converter([os.path.join(self.dir, "missing.exe")], self.sources, self.dir)
+
+
+FAKE_ANIMATION_CONVERTER = r'''
+import os, sys
+args = sys.argv[1:]
+with open(os.path.join(args[args.index("-gamedir") + 1], "args.txt"), "w") as f:
+    f.write("\n".join(args))
+model = os.path.splitext(args[0])[0]
+for i, arg in enumerate(args):
+    if arg == "-animdb":
+        database = os.path.splitext(os.path.basename(args[i + 1]))[0]
+        for clip in ("in", "loop"):
+            open(f"{model}_anim_{database}_{clip}.usda", "w").close()
+'''
+
+
+class TestConvertAnimations(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.command = [sys.executable, self.write("tools/fake_converter.py", FAKE_ANIMATION_CONVERTER)]
+        self.model = self.write("objects/man/man.chr", "chr")
+
+    def test_needs_2_1_3(self):
+        self.assertEqual(ANIMATION_MINIMUM_VERSION, (2, 1, 3))  # -animdb
+
+    def test_passes_the_model_and_each_chosen_database(self):
+        convert_animations(self.command, self.model, ["Animations/man/a.dba", "Animations/man/b.dba"], self.dir)
+        with open(os.path.join(self.dir, "args.txt")) as f:
+            args = f.read().split("\n")
+        self.assertEqual(args, [self.model, "-usd", "-gamedir", self.dir,
+                                "-animdb", "Animations/man/a.dba", "-animdb", "Animations/man/b.dba"])
+
+    def test_returns_the_clips_written_by_this_run(self):
+        old = self.write("objects/man/man_anim_earlier.usda", mtime=time.time() - 1000)
+        clips = convert_animations(self.command, self.model, ["Animations/man/a.dba"], self.dir)
+        self.assertEqual([os.path.basename(c) for c in clips], ["man_anim_a_in.usda", "man_anim_a_loop.usda"])
+        self.assertNotIn(old, clips)
+
+    def test_nothing_chosen_does_not_run_it(self):
+        self.assertEqual(convert_animations([os.path.join(self.dir, "missing.exe")], self.model, [], self.dir), [])
 
 
 def release(*names, host="https://github.com"):

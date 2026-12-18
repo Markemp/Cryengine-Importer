@@ -1,4 +1,6 @@
+import os
 import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import MagicMock
@@ -20,7 +22,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
-                                              pose_label, without_material_overrides)
+                                              pose_label, without_material_overrides, animation_databases)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -153,6 +155,35 @@ class TestWithoutMaterialOverrides(unittest.TestCase):
         self.assertIsNone(stripped.attachments[0].material)
         self.assertIsNone(stripped.attachments[1].child.attachments[0].material)
         self.assertEqual(stripped.attachments[1].child.material, "b.mtl")
+
+
+class TestAnimationDatabases(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        for name in ("Animations/humans/male/male_a.dba", "Animations/humans/male/male_b.dba",
+                     "Animations/humans/male/walk.caf", "Animations/humans/facials/facials.dba"):
+            path = os.path.join(self.folder.name, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").close()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_lists_named_and_wildcard_databases_once(self):
+        chrparams = ET.fromstring("""<Params><AnimationList>
+            <Animation name="$AnimEventDatabase" path="animations\\humans\\male\\male.animevents"/>
+            <Animation name="$TracksDatabase" path="Animations\\humans\\male\\male_a.dba" flags="persistent"/>
+            <Animation name="$TracksDatabase" path="Animations\\humans\\male\\*.dba"/>
+            <Animation name="$TracksDatabase" path="Animations/humans/facials/*.dba"/>
+            <Animation name="$TracksDatabase" path="Animations/humans/male/missing.dba"/>
+            <Animation name="*" path="*\\*.caf"/>
+        </AnimationList></Params>""")
+        self.assertEqual(animation_databases(chrparams, self.folder.name),
+                         ["Animations/humans/facials/facials.dba", "Animations/humans/male/male_a.dba",
+                          "Animations/humans/male/male_b.dba"])
+
+    def test_none_without_an_animation_list(self):
+        self.assertEqual(animation_databases(ET.fromstring("<Params/>"), self.folder.name), [])
 
 
 class TestPoses(unittest.TestCase):

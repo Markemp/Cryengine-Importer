@@ -4,6 +4,8 @@ Paths stay game-relative with forward slashes; the caller's read() resolves them
 """
 
 from dataclasses import dataclass, replace
+import glob
+import os
 
 MODEL_EXTENSIONS = (".skin", ".cgf", ".cga", ".chr")
 _GROUPS = {"CA_SKIN": "skin", "CA_VCLOTH": "skin", "CA_BONE": "bone",
@@ -119,3 +121,18 @@ def without_material_overrides(character):
     return replace(character, attachments=tuple(
         replace(a, material=None, child=a.child and without_material_overrides(a.child))
         for a in character.attachments))
+
+
+def animation_databases(chrparams, basedir):
+    """The .dba files a .chrparams root lists as $TracksDatabase, wildcards expanded
+    against the game directory: sorted, game-relative, with forward slashes. Ones
+    that aren't on disk are left out."""
+    found = set()
+    for entry in chrparams.iterfind("AnimationList/Animation"):
+        if entry.get("name") != "$TracksDatabase":
+            continue
+        pattern = os.path.join(basedir, *entry.get("path", "").replace("\\", "/").split("/"))
+        for path in glob.glob(pattern):
+            if path.lower().endswith(".dba") and os.path.isfile(path):
+                found.add(os.path.relpath(path, basedir).replace(os.sep, "/"))
+    return sorted(found)

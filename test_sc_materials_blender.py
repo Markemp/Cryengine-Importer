@@ -41,6 +41,13 @@ SHIP_MTL = """<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/Tint
    <Textures><Texture Map="TexSlot1" File="Textures/decals/lines_diff.tif"/>
     <Texture Map="TexSlot3" File="Textures/decals/lines_ddna.tif"/></Textures>
   </Material>
+  <Material Name="dark_metal" Shader="LayerBlend_V2" StringGenMask="%BLEND_MAP%WEAR_DIRT_AO_VERTEX">
+   <MatLayers>
+    <Layer Name="BaseLayer1" Path="Materials/layers/painted_base.mtl" TintColor="0.3,0.3,0.3" UVTiling="4" PaletteTint="0"/>
+    <Layer Name="BaseLayer2" Path="Materials/layers/steel.mtl" TintColor="1,1,1" UVTiling="4" PaletteTint="0"/>
+    <Layer Name="WearLayer1" Path="Materials/layers/painted_wear.mtl" TintColor="1,1,1" UVTiling="4" PaletteTint="0"/>
+   </MatLayers>
+  </Material>
   <Material Name="stencil" Shader="MeshDecal" StringGenMask="%VERTDATA%STENCIL_MAP">
    <Textures><Texture Map="TexSlot7" File="$TintPaletteDecal"/></Textures>
   </Material>
@@ -170,6 +177,14 @@ class TestMeshDecal(HardSurfaceTestCase):
         self.assertEqual([], self.images(material))
         [bsdf] = self.nodes(material, 'BSDF_PRINCIPLED')
         self.assertEqual(0.0, bsdf.inputs['Alpha'].default_value)
+
+
+class TestLayerBlend(HardSurfaceTestCase):
+    def test_layer_blend_draws_its_first_layer_for_now(self):
+        material = self.build("dark_metal")
+        self.assertEqual(["painted_base_blend.dds", "painted_base_ddna.dds", "painted_base_diff.dds"],
+                         self.images(material))
+        self.assertEqual(1, len(self.nodes(material, 'BSDF_PRINCIPLED')))
 
 
 class TestPalette(HardSurfaceTestCase):

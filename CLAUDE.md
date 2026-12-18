@@ -167,6 +167,8 @@ What the importer relies on from the converter's USD output. Change both sides t
 - What the vertex colours mean was read off the Gladius, not documented: red = cavity AO, alpha (`displayOpacity`) = edge-wear mask, green and blue unknown. They're constants (`SC_AO_CHANNEL`, `SC_WEAR_MASK`); the wear blend ("SC Wear Blend") is an approximation. Converter output before 2.2.0 has broken vertex colours (divided by 255 twice, alpha dropped).
 - SC textures ship split (`.dds` header + `.dds.N` mips, `.dds.Na` alpha). Blender reads split files as black or not at all, so they must be combined (`-ut`); 2.2.0 combines every layer's textures, not only those in the USD. A combined `_ddna` keeps its gloss in a sibling `_ddna_gloss.dds`.
 - `Illum` maps are named by slot (TexSlot1 diffuse, 2 normal, 4 specular), as in the converter's `Texture.cs`. `GlassPBR`'s `Diffuse` is its tint (`%USE_TINT_PALETTE`: the palette's glass colour). `MeshDecal`s whose map is a runtime texture (`$RenderToTexture`, `$TintPaletteDecal`) are left invisible.
+- `LayerBlend_V2` (6,291 ship materials: components, blades, weapons, missile parts) has HardSurface's layer format but 4 base and 4 wear layers, picked by a blend map (TexSlot12), a wear map (TexSlot11) and vertex data (`%WEAR_DIRT_AO_VERTEX`). Only its first base layer is drawn yet.
+- Some items' models name a `.mtl` that doesn't exist (the KLWE repeater asks for `KLWE_las_rep_s1_3`; DataForge names `KLWE_las_rep_s1-3.mtl`). The converter then writes placeholder materials (`material<i>`: a `submaterialIndex`, no `cryengine:mtl`), and the ship import fills those slots from DataForge's `.mtl` by index. The converter never sees that `.mtl`, so its textures aren't combined by `-ut`.
 
 ### Paths
 

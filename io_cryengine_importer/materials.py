@@ -1,4 +1,5 @@
 import os, os.path
+import dataclasses
 import re
 from collections import namedtuple
 import bpy
@@ -664,7 +665,7 @@ def build_hard_surface(material, info, palette_name, file_extension):
         tree.links.new(normal.outputs[0], bsdf.inputs['Normal'])
 
 
-REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw", "hardsurface", "glasspbr", "meshdecal"}
+REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw", "hardsurface", "glasspbr", "meshdecal", "layerblend_v2"}
 
 
 def _read_mtl(path):
@@ -770,14 +771,17 @@ def _build_from_mtl(material, material_xml, mtl, file_extension):
         build_glass(material, info, file_extension)
     elif shader == "meshdecal":
         build_mesh_decal(material, info, file_extension)
-    elif shader in ("hardsurface", "glasspbr"):
+    elif shader in ("hardsurface", "glasspbr", "layerblend_v2"):
         root = _load_mtl(mtl)
         palette = sc_materials.default_palette(root) if root is not None else ""
         if shader == "glasspbr":
             build_glass_pbr(material, info, palette, file_extension)
         else:
-            build_hard_surface(material, sc_materials.read_hard_surface(material_xml, _load_mtl), palette,
-                               file_extension)
+            surface = sc_materials.read_hard_surface(material_xml, _load_mtl)
+            if shader == "layerblend_v2":
+                # Its 4 base and 4 wear layers are picked by blend and wear maps: only the first is drawn yet.
+                surface = dataclasses.replace(surface, layers=surface.layers[:1])
+            build_hard_surface(material, surface, palette, file_extension)
     else:
         paint = (paint_group(f"{mech_name(mtl)} Paint", info.skin_colors)
                  if "CUSTOMIZEDSKIN" in info.flags else None)

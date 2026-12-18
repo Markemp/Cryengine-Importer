@@ -290,5 +290,56 @@ class TestAttachments(CharacterTestCase):
         self.assertIn("helmet", dict(self.report.skipped))
 
 
+POSES = """<Head Name="head"><Poses>
+  <Pose Name="FA_POSE_L_turn"><JointDelta Name="jaw" DeltaR="0,0,0.5"/></Pose>
+  <Pose Name="FA_POSE_C_jawDrop"><JointDelta Name="jaw" DeltaT="0,0,-0.01"/></Pose>
+  <Pose Name="FA_POSE_C_placeholder01"></Pose>
+  <Pose Name="FA_POSE_C_elsewhere"><JointDelta Name="NoSuchJoint" DeltaT="0,0,1"/></Pose>
+</Poses></Head>"""
+
+
+class TestFacialPoses(CharacterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.write("objects/man/head_poses.xml", POSES)
+
+    def keys(self, name):
+        shape_keys = bpy.data.objects[name].data.shape_keys
+        return [k.name for k in shape_keys.key_blocks] if shape_keys else []
+
+    def test_a_shape_key_per_pose_on_the_skin_it_moves(self):
+        self.run_import()
+        self.assertEqual(self.keys("head"), ["Basis", "L_turn", "C_jawDrop"])  # Empty and unmatched poses dropped
+        self.assertEqual(self.keys("body"), [])  # Weighted to Hips: no pose moves it
+
+    def test_keys_start_off(self):
+        self.run_import()
+        self.assertEqual([k.value for k in bpy.data.objects["head"].data.shape_keys.key_blocks[1:]], [0, 0])
+
+    def test_translation_is_in_the_joints_space(self):  # C_jawDrop comes after L_turn: nothing of it leaks in
+        self.run_import()
+        head = bpy.data.objects["head"].data
+        basis, key = head.shape_keys.key_blocks["Basis"], head.shape_keys.key_blocks["C_jawDrop"]
+        for a, b in zip(basis.data, key.data):
+            self.assertAlmostEqual((b.co - a.co - Vector((0, 0, -0.01))).length, 0, places=5)
+
+    def test_rotation_moves_the_skin(self):
+        self.run_import()
+        head = bpy.data.objects["head"].data
+        basis, key = head.shape_keys.key_blocks["Basis"], head.shape_keys.key_blocks["L_turn"]
+        self.assertGreater(max((b.co - a.co).length for a, b in zip(basis.data, key.data)), 0.01)
+
+    def test_the_armature_is_left_at_rest(self):
+        self.run_import()
+        for bone in bpy.data.objects["man"].pose.bones:
+            self.assertTrue(bone.matrix_basis == bone.matrix_basis.Identity(4), bone.name)
+
+    def test_no_poses_file_no_keys(self):
+        os.remove(os.path.join(self.game, "objects/man/head_poses.xml"))
+        self.run_import()
+        self.assertEqual(self.keys("head"), [])
+        self.assertEqual(self.report.warnings, [])
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

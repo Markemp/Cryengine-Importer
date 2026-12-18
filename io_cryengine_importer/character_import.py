@@ -5,13 +5,15 @@ nested characters carried by bones, and physics proxies set aside."""
 import os
 
 import bpy
-from mathutils import Matrix, Quaternion
+from mathutils import Euler, Matrix, Quaternion
 
 from . import characters, constants, materials, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 NODRAW = "nodraw"  # A .chr whose model material is nodraw only carries the skeleton
 PLACEHOLDER_VERTICES = 3  # A .chr's lone triangle: the engine's stand-in for "no mesh"
+POSES_SUFFIX = "_poses.xml"  # Next to a head skin (KCD2): its facial poses
+MOVED = 1e-6  # Metres a vertex must move for a pose to give a mesh a shape key
 
 
 def import_character(cdf_path, basedir, report):
@@ -62,7 +64,48 @@ def _build(character, name, root, basedir, report):
             _add_bone_attachment(attachment, armature, _physics_collection(root), root, basedir, report)
         elif attachment.kind == "CA_FACE" and attachment.binding:
             report.add_skipped(attachment.name, "CA_FACE (pinned to the skin's surface) isn't supported")
+    for attachment in character.attachments:
+        if attachment.group == "skin":
+            poses = _read_xml(basedir, os.path.splitext(attachment.binding)[0] + POSES_SUFFIX)
+            if poses is not None:
+                _bake_poses(characters.parse_poses(poses), armature)
     return armature
+
+
+def _bake_poses(poses, armature):
+    """A shape key per facial pose on each mesh it moves: the pose's joint deltas
+    applied to the armature, the deformed mesh stored relative to rest."""
+    joints = {name for deltas in poses.values() for name, _, _ in deltas}
+    meshes = [o for o in armature.children if o.type == 'MESH' and any(g.name in joints for g in o.vertex_groups)]
+    rest = {mesh: _deformed(mesh) for mesh in meshes}
+    for name, deltas in poses.items():
+        posed = [(armature.pose.bones[bone.name], t, r) for joint, t, r in deltas if (bone := _find_bone(armature, joint))]
+        if not posed:
+            continue
+        for pose_bone, t, r in posed:
+            pose_bone.matrix_basis = Matrix.Translation(t) @ Euler(r, 'XYZ').to_matrix().to_4x4()
+        bpy.context.view_layer.update()
+        for mesh in meshes:
+            moved = [p - q for p, q in zip(_deformed(mesh), rest[mesh])]
+            if max(m.length for m in moved) > MOVED:
+                if mesh.data.shape_keys is None:
+                    mesh.shape_key_add(name="Basis", from_mix=False)
+                key = mesh.shape_key_add(name=characters.pose_label(name), from_mix=False)
+                key.value = 0.0  # New keys start at 1: on, it would leak into the next pose
+                for point, offset in zip(key.data, moved):
+                    point.co += offset
+        for pose_bone, _, _ in posed:
+            pose_bone.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
+
+def _deformed(mesh):
+    """The mesh's vertex positions as its modifiers (the armature) leave them."""
+    evaluated = mesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    data = evaluated.to_mesh()
+    positions = [v.co.copy() for v in data.vertices]
+    evaluated.to_mesh_clear()
+    return positions
 
 
 def _add_bone_attachment(attachment, armature, collection, root, basedir, report):

@@ -93,3 +93,20 @@ def _path(element, name):
 
 def _floats(text):
     return tuple(float(part) for part in text.split(",")) if text else None
+
+
+POSE_PREFIX = "FA_POSE_"
+
+
+def parse_poses(root):
+    """A head's facial poses (<name>_poses.xml): {pose name: [(joint, translation,
+    rotation)]}, each delta in the joint's own space, rotation as XYZ Euler radians."""
+    return {pose.get("Name"): [(delta.get("Name"), _floats(delta.get("DeltaT")) or (0.0, 0.0, 0.0),
+                                _floats(delta.get("DeltaR")) or (0.0, 0.0, 0.0))
+                               for delta in pose.iter("JointDelta")]
+            for pose in root.iter("Pose")}
+
+
+def pose_label(name):
+    """The pose's name without KCD2's FA_POSE_ prefix, for its shape key."""
+    return name[len(POSE_PREFIX):] if name.startswith(POSE_PREFIX) else name

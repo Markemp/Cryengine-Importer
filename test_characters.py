@@ -19,7 +19,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.characters import Attachment, Character, load_character, parse_cdf
+from io_cryengine_importer.characters import Attachment, Character, load_character, parse_cdf, parse_poses, pose_label
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -138,6 +138,21 @@ class TestLoadCharacter(unittest.TestCase):
         character, problems = load_character("a.cdf", self.reader(files))
         self.assertIsNone(character.attachments[0].child.attachments[0].child)
         self.assertEqual(problems, ["A.cdf: includes itself"])
+
+
+class TestPoses(unittest.TestCase):
+    def test_deltas_per_pose(self):
+        poses = parse_poses(element("""<Head Name="h"><Poses>
+            <Pose Name="FA_POSE_C_jawDrop"><JointDelta Name="jaw" DeltaR="0.1,0,0" DeltaT="0,0,-0.01"/>
+                                         <JointDelta Name="lip" DeltaR="0,0.2,0"/></Pose>
+            <Pose Name="FA_POSE_C_placeholder01"/></Poses></Head>"""))
+        self.assertEqual(poses, {"FA_POSE_C_jawDrop": [("jaw", (0.0, 0.0, -0.01), (0.1, 0.0, 0.0)),
+                                                        ("lip", (0.0, 0.0, 0.0), (0.0, 0.2, 0.0))],
+                                 "FA_POSE_C_placeholder01": []})
+
+    def test_label_drops_the_prefix(self):
+        self.assertEqual(pose_label("FA_POSE_L_smileOpen"), "L_smileOpen")
+        self.assertEqual(pose_label("L_blink"), "L_blink")  # Henry's file has no prefix
 
 
 if __name__ == "__main__":

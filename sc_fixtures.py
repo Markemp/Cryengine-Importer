@@ -49,6 +49,14 @@ class Game:
         item_def = b.struct("SItemDefinition", Prop("Type", STRING), Prop("SubType", STRING))
         self.attachable = b.struct("SAttachableComponentParams", Prop("AttachDef", CLASS, item_def))
 
+        vec3 = b.struct("Vec3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
+        ang3 = b.struct("Ang3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
+        quat_t = b.struct("QuatT", Prop("Rotation", CLASS, ang3), Prop("Position", CLASS, vec3))
+        container = b.struct("SVehicleObjectContainerParams", Prop("fileName", STRING), Prop("Offset", CLASS, quat_t),
+                             Prop("boneName", STRING))
+        self.vehicle_params = b.struct("VehicleComponentParams", Prop("vehicleDefinition", STRING),
+                                       Prop("objectContainers", CLASS, container, array=True))
+
         self.entity_def = b.struct("EntityClassDefinition", Prop("Components", STRONG_POINTER, array=True))
 
     def item_type(self, attach_type, sub_type="UNDEFINED"):
@@ -72,6 +80,11 @@ class Game:
 
     def default(self, loadout):
         return Ptr(self.default_loadout, self.b.instance(self.default_loadout, loadout))
+
+    def vehicle(self, *containers):
+        """containers: (file name, rotation (x, y, z) in degrees, position (x, y, z), bone name)."""
+        rows = tuple((name, (rotation, position), bone) for name, rotation, position, bone in containers)
+        return Ptr(self.vehicle_params, self.b.instance(self.vehicle_params, "", Arr(rows)))
 
     def item_ports(self, *ports):
         return Ptr(self.ports, self.b.instance(self.ports, Arr(ports)))

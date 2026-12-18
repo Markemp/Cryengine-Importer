@@ -23,9 +23,9 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from sc_fixtures import GATLING_ID, NO_REF, Game, gladius_game
-from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, default_loadout, entity_model,
-                                               is_hull_internal, item_ports, ship_models, ship_names,
-                                               TintEntry, tint_palette)
+from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, ObjectContainer, default_loadout,
+                                               entity_model, is_hull_internal, item_ports, object_containers,
+                                               ship_models, ship_names, TintEntry, tint_palette)
 
 class EntityModelTests(unittest.TestCase):
 
@@ -56,6 +56,25 @@ class EntityModelTests(unittest.TestCase):
         self.assertEqual(EntityModel("Objects/Spaceships/blades/s01/blad_mite_s01_pl01.cga",
                                      "Objects/Spaceships/blades/blades.mtl", ""),
                          entity_model(g.open(), "Controller_Flight"))
+
+
+class ObjectContainerTests(unittest.TestCase):
+    def test_a_ships_containers_give_file_offset_and_bone(self):
+        g = Game()
+        g.entity("ANVL_Carrack", None, g.vehicle(
+            ("objectcontainers/ships/anvl/carrack/front.socpak", (0, 0, 0), (0, 37, -3), "animated_interior_front"),
+            ("Data\\ObjectContainers\\Ships\\AEGS\\Hammerhead\\tail.socpak", (0, 0, -180), (0, -20, 0), "")),
+            folder="entities/spaceships")
+
+        self.assertEqual([ObjectContainer("objectcontainers/ships/anvl/carrack/front.socpak", (0, 37, -3), (0, 0, 0),
+                                          "animated_interior_front"),
+                          ObjectContainer("ObjectContainers/Ships/AEGS/Hammerhead/tail.socpak", (0, -20, 0), (0, 0, -180),
+                                          "")],
+                         object_containers(g.open(), "ANVL_Carrack"))
+
+    def test_an_entity_that_isnt_a_vehicle_has_none(self):
+        self.assertEqual([], object_containers(gladius_game(), "GATS_BallisticGatling_S3"))
+        self.assertEqual([], object_containers(gladius_game(), "No_Such_Ship"))
 
 
 class ItemPortTests(unittest.TestCase):

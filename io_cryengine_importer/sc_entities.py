@@ -63,6 +63,15 @@ class TintPalette:
     glass: tuple  # sRGB, 0-1
 
 
+@dataclass(frozen=True)
+class ObjectContainer:
+    """A .socpak placed on a vehicle: in the ship's model space, moving with its bone."""
+    file: str
+    position: tuple
+    rotation: tuple  # degrees about x, y and z
+    bone: str
+
+
 def tint_palette(dcb, name):
     """The tint palette record called name ("aegs_gladius_default" or its full record name), or None."""
     record = dcb.find(name if name.startswith(PALETTE_PREFIX) else PALETTE_PREFIX + name)
@@ -128,6 +137,21 @@ def default_loadout(dcb, name_or_id):
     record = find_entity(dcb, name_or_id)
     component = _component(_components(dcb, record), "SEntityComponentDefaultLoadoutParams") if record else None
     return _entries(dcb, component["loadout"], {}) if component else []
+
+
+def object_containers(dcb, name_or_id):
+    """The object containers (interiors and other .socpaks) a vehicle places."""
+    record = find_entity(dcb, name_or_id)
+    vehicle = _component(_components(dcb, record), "VehicleComponentParams") if record else None
+    if vehicle is None:
+        return []
+    return [ObjectContainer(_path(c["fileName"]), _xyz(c["Offset"]["Position"]), _xyz(c["Offset"]["Rotation"]),
+                            c["boneName"])
+            for c in vehicle["objectContainers"] if c["fileName"]]
+
+
+def _xyz(v):
+    return (v["x"], v["y"], v["z"])
 
 
 def _components(dcb, record):

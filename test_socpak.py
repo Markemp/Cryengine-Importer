@@ -19,18 +19,7 @@ _spec.loader.exec_module(socpak)
 read_socpak = socpak.read_socpak
 soc_brushes = socpak.soc_brushes
 
-
-def write_socpak(path, files):
-    """A zip like the game's: entries in folders have backslashes in their local headers."""
-    with zipfile.ZipFile(path, "w") as z:
-        for name, data in files.items():
-            z.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED if len(data) > 8 else zipfile.ZIP_STORED)
-    raw = bytearray(open(path, "rb").read())
-    for name in files:
-        if "/" in name:
-            at = raw.index(name.encode())  # the first occurrence is the local header's
-            raw[at:at + len(name)] = name.replace("/", "\\").encode()
-    open(path, "wb").write(bytes(raw))
+from socpak_fixtures import IDENTITY, brush_record, instance_record, soc_file, write_socpak
 
 
 class ReadSocpakTests(unittest.TestCase):
@@ -58,39 +47,6 @@ class ReadSocpakTests(unittest.TestCase):
     def test_other_files_on_request(self):
         files = read_socpak(self.path, (".dds",))
         self.assertEqual({"front/cubemaps/probe_cm.dds": b"DDS cubemap data"}, files)
-
-
-def name_slots(names):
-    return b"".join(n.encode().ljust(256, b"\0") for n in names)
-
-
-BOX = struct.pack("<6d", -1, -1, -1, 1, 1, 1)
-
-
-def brush_record(index, matrix, tail=b"\0" * 32):
-    """A brush: lead 1, bounding box, type word, model index, 3x4 matrix, then a tail whose length varies."""
-    return (struct.pack("<I", 1) + BOX + struct.pack("<I4sHH", 0, bytes.fromhex("0830b8a0"), index, 0x6464)
-            + struct.pack("<12d", *matrix) + bytes(16) + tail)
-
-
-def instance_record(index, quat, position, scale, tail=b"\0" * 8):
-    """An instance: lead 16, bounding box, model index, rotation (x, y, z, w), position and uniform scale."""
-    return (struct.pack("<I", 16) + BOX + struct.pack("<I4sHH", 0, bytes(4), index, 0x6464)
-            + struct.pack("<8d", *quat, *position, scale) + tail)
-
-
-def soc_file(models, records, materials=(), palettes=()):
-    """A CrCh .soc holding one IncludedObjects chunk (0x10)."""
-    body = b"".join(records)
-    chunk = (struct.pack("<II", 0, len(models)) + name_slots(models)
-             + struct.pack("<HH", len(materials), len(palettes)) + name_slots(materials) + name_slots(palettes)
-             + bytes(28) + struct.pack("<I", len(body)) + body)
-    offset = 16 + 16
-    return (struct.pack("<4sIII", b"CrCh", 0x746, 1, 16)
-            + struct.pack("<HHIII", 0x10, 1, 1, len(chunk), offset) + chunk)
-
-
-IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
 
 
 class SocBrushesTests(unittest.TestCase):

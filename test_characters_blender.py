@@ -156,6 +156,10 @@ class TestImportCharacter(CharacterTestCase):
         self.assertEqual(armature.name, "man")
         self.assertEqual([o.type for o in bpy.data.objects if o.type == 'EMPTY'], [])
 
+    def test_armatures_show_as_sticks(self):
+        self.run_import()
+        self.assertEqual([a.data.display_type for a in self.armatures()], ['STICK'])  # Octahedra at 1 m swamp the model
+
     def test_skins_are_bound_to_the_character_armature(self):
         self.run_import()
         [armature] = self.armatures()
@@ -261,6 +265,7 @@ class TestAttachments(CharacterTestCase):
         self.run_import(bone_cdf('<Attachment Type="CA_BONE" AName="weapon_bow" BoneName="Head" Binding="objects/gear/bow.cdf"/>'))
         bow = bpy.data.objects["weapon_bow"]
         self.assertEqual((bow.type, bow.parent.name, bow.parent_bone), ('ARMATURE', "man", "Head"))
+        self.assertEqual(bow.data.display_type, 'STICK')
         self.assertIs(bpy.data.objects["string"].modifiers[0].object, bow)
         self.assertIn(bpy.data.objects["string"], list(bpy.data.collections["man"].all_objects))
 

@@ -230,8 +230,8 @@ class TestConvertAnimations(TempDirTestCase):
         self.command = [sys.executable, self.write("tools/fake_converter.py", FAKE_ANIMATION_CONVERTER)]
         self.model = self.write("objects/man/man.chr", "chr")
 
-    def test_needs_2_1_3(self):
-        self.assertEqual(ANIMATION_MINIMUM_VERSION, (2, 1, 3))  # -animdb
+    def test_needs_2_2_0(self):
+        self.assertEqual(ANIMATION_MINIMUM_VERSION, (2, 2, 0))  # -animdb
 
     def test_passes_the_model_and_each_chosen_database(self):
         convert_animations(self.command, self.model, ["Animations/man/a.dba", "Animations/man/b.dba"], self.dir)

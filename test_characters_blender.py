@@ -559,12 +559,12 @@ class TestCharacterAnimations(AnimationTestCase):
             import_animations(self.armature(), ["Animations/man/man_baker.dba"], self.game, ["conv"], self.report)
         self.assertTrue(any("gone" in w for w in self.report.warnings), self.report.warnings)
 
-    def test_animations_need_converter_2_1_3(self):
+    def test_animations_need_converter_2_2_0(self):
         with mock.patch("io_cryengine_importer.converter.find_converter", return_value="cgf.exe"), \
                 mock.patch("io_cryengine_importer.converter.converter_version", return_value=(2, 1, 2)):
-            command = Cryengine_Importer.converter_command(bpy.context, self.report, minimum=(2, 1, 3))
+            command = Cryengine_Importer.converter_command(bpy.context, self.report, minimum=(2, 2, 0))
         self.assertIsNone(command)
-        self.assertTrue(any("2.1.3" in w for w in self.report.warnings), self.report.warnings)
+        self.assertTrue(any("2.2.0" in w for w in self.report.warnings), self.report.warnings)
 
 
 class TestCharacterAnimationOperator(AnimationTestCase):

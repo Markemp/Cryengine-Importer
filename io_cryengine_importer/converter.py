@@ -17,7 +17,7 @@ import urllib.request
 
 EXE_NAME = "cgf-converter.exe" if os.name == "nt" else "cgf-converter"
 MINIMUM_VERSION = (2, 1, 2)  # The first converter that stamps its version into .usda files
-ANIMATION_MINIMUM_VERSION = (2, 1, 3)  # -animdb: converting all of a character's databases at once can run out of memory
+ANIMATION_MINIMUM_VERSION = (2, 2, 0)  # -animdb: converting all of a character's databases at once can run out of memory
 INSTALL_FOLDER = os.path.join("Programs", "Cryengine Converter")  # Under %LOCALAPPDATA%: the installer's per-user default
 _UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{267AC84D-FD30-4860-A971-393139539822}_is1"
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")

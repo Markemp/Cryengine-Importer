@@ -124,6 +124,14 @@ class SocEntitiesTests(unittest.TestCase):
         for got, want in zip(notebook.matrix, (0, -2, 0, 1, 2, 0, 0, 2, 0, 0, 2, 3)):  # 90 degrees about Z
             self.assertAlmostEqual(want, got)
 
+    def test_paths_written_from_the_sc_root_are_made_game_relative(self):
+        # The Carrack's captain's monitor is "data/data/objects/...": a typo, but the game finds it
+        xml = GEOM_ENTITY.replace("objects/props/notebook.cgf", "data/Data/objects/props/notebook.cgf")
+        notebook, = soc_entities(soc_file([], [], entities=entities(xml)))
+        self.assertEqual("objects/props/notebook.cgf", notebook.geometry)
+        brush, = soc_brushes(soc_file(["Data/objects/a.cgf"], [brush_record(0, IDENTITY)]))
+        self.assertEqual("objects/a.cgf", brush.model)
+
     def test_only_top_level_entities_count(self):
         # An area shape lists the entities inside it by id
         self.assertEqual(["shape"], [e.name for e in soc_entities(soc_file([], [], entities=entities(AREA)))])

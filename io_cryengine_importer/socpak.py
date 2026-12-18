@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 from .placements import trs_matrix
+from .sc_entities import game_path
 
 LOCAL_HEADER_SIZE = 30
 INCLUDED_OBJECTS = 0x10
@@ -94,7 +95,7 @@ def _entity(e):
                 geometry = node.get("path", "")
             elif node.get("__type") == "GlobalResourceMaterial":
                 material = node.get("path", "")
-    return SocEntity(e.get("Name", ""), e.get("EntityClass", ""), e.get("EntityClassGUID", ""), geometry,
+    return SocEntity(e.get("Name", ""), e.get("EntityClass", ""), e.get("EntityClassGUID", ""), game_path(geometry),
                      e.get("Material") or material,
                      trs_matrix(_floats(e.get("Pos")), _floats(e.get("Rotate")), _floats(e.get("Scale"))))
 
@@ -124,7 +125,7 @@ def _included_objects(data, at):
             at += 4
             continue
         kind, index, matrix = found
-        brushes.append(Brush(models[index], matrix))
+        brushes.append(Brush(game_path(models[index]), matrix))
         at += RECORD_CORE[kind]
     return brushes
 

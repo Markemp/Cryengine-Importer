@@ -538,6 +538,11 @@ class SCShipOptions:
         description="Convert the ship's and its loadout's models whose .usda is missing or from an older "
                     "converter with Cryengine Converter (set in the add-on preferences, or found automatically)",
         default=True)
+    interiors: BoolProperty(
+        name="Interiors",
+        description="Bring in the ship's object containers (interiors, lights) as Geometry Nodes instances. "
+                    "A big ship's interior has about a thousand models to convert the first time",
+        default=True)
     auto_save_file: BoolProperty(
         name="Save File",
         description="Save the .blend next to the ship's model",
@@ -547,7 +552,7 @@ class SCShipOptions:
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_sc_ship(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
-            convert_models=self.convert_models, path=self.filepath, ship=ship)
+            convert_models=self.convert_models, interiors=self.interiors, path=self.filepath, ship=ship)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -570,7 +575,8 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
         if self.ship:
             return self.import_ship(context, self.ship)
         return bpy.ops.import_scene.sc_ship_pick('INVOKE_DEFAULT', filepath=self.filepath, texture_type=self.texture_type,
-                                                 convert_models=self.convert_models, auto_save_file=self.auto_save_file)
+                                                 convert_models=self.convert_models, interiors=self.interiors,
+                                                 auto_save_file=self.auto_save_file)
 
     def draw(self, context):
         layout = self.layout
@@ -584,6 +590,7 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
         box.row().prop(self, "texture_type", expand=True)
         layout.prop(self, "ship")
         layout.prop(self, "convert_models")
+        layout.prop(self, "interiors")
         layout.prop(self, "auto_save_file")
 
 

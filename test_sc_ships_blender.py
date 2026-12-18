@@ -16,6 +16,7 @@ from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sc_fixtures import gladius_builder
+from socpak_fixtures import IDENTITY, brush_record, soc_file, write_socpak
 from io_cryengine_importer.dataforge import open_dataforge
 from io_cryengine_importer import constants
 from io_cryengine_importer.import_report import ImportReport
@@ -126,6 +127,8 @@ T = Matrix.Translation
 
 
 class ShipTestCase(unittest.TestCase):
+    containers = ()  # The Gladius' object containers, as sc_fixtures.Game.vehicle takes them
+
     def setUp(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.folder = tempfile.TemporaryDirectory()
@@ -133,12 +136,13 @@ class ShipTestCase(unittest.TestCase):
         constants.basedir = self.game  # as import_sc_ship sets it
         self.report = ImportReport()
         with open(os.path.join(self.game, "Game2.dcb"), "wb") as f:
-            f.write(gladius_builder().b.build())
+            f.write(gladius_builder(self.containers).b.build())
         # The Gladius has no hardpoint_gun_right_wing bone: that gimbal can't be placed.
         self.model(GLADIUS, rig_usda("AEGS_Gladius", [
             ("AEGS_Gladius", I), ("AEGS_Gladius/Body", I), ("AEGS_Gladius/Body/hardpoint_gun_nose", NOSE),
             ("AEGS_Gladius/Body/hardpoint_missilerack_left_wing_outer", T((-3, 0, 0))),
-            ("AEGS_Gladius/Body/Hardpoint_cooler_left", T((0, -1, 0)))]))
+            ("AEGS_Gladius/Body/Hardpoint_cooler_left", T((0, -1, 0))),
+            ("AEGS_Gladius/Body/animated_interior", T((0, 2, 0)))]))
         self.model(GIMBAL, rig_usda("mount_gimbal_s2", [
             ("mount", I), ("mount/hardpoint_weapon", T((0, 0, 0.3)))]))
         self.model(GATLING, model_usda("gats_s3"))
@@ -165,8 +169,9 @@ class ShipTestCase(unittest.TestCase):
         with open(full + ".usda", "w", encoding="utf-8") as f:
             f.write(usda)
 
-    def run_import(self, converter=None):
-        return import_ship(self.dcb, "AEGS_Gladius", self.game, self.report, converter=converter)
+    def run_import(self, converter=None, interiors=True):
+        return import_ship(self.dcb, "AEGS_Gladius", self.game, self.report, converter=converter,
+                           interiors=interiors)
 
     def on_port(self, port):
         return [o for o in bpy.data.objects if o.get(PORT_PROPERTY) == port]
@@ -276,6 +281,16 @@ class TestShipOperator(ShipTestCase):
         self.assertEqual({'FINISHED'}, result)
         self.assertIn("AEGS_Gladius", bpy.data.objects)
 
+    def test_interiors_come_in_unless_turned_off(self):
+        from unittest import mock
+        from io_cryengine_importer import sc_ship_import
+        for interiors in (True, False):
+            with mock.patch.object(sc_ship_import, "import_ship", return_value=None) as import_ship:
+                bpy.ops.import_scene.sc_ship(filepath=self.dcb_path(), ship="AEGS_Gladius", convert_models=False,
+                                             auto_save_file=False, interiors=interiors)
+            self.assertEqual(interiors, import_ship.call_args.kwargs["interiors"])
+        self.assertTrue(bpy.ops.import_scene.sc_ship.get_rna_type().properties["interiors"].default)
+
     def test_the_file_browser_says_which_file_to_pick(self):
         from unittest import mock
         layout = mock.MagicMock()
@@ -291,6 +306,80 @@ class TestShipOperator(ShipTestCase):
         with self.assertRaisesRegex(RuntimeError, "Game2.dcb"):  # The operator's error report
             bpy.ops.import_scene.sc_ship(filepath=path, ship="AEGS_Gladius", convert_models=False, auto_save_file=False)
         self.assertEqual([], list(bpy.data.objects))
+
+
+INTERIOR = "ObjectContainers/Ships/AEGS/Gladius/interior.socpak"
+SEAT = "Objects/Spaceships/Ships/AEGS/Gladius/Interior/seat"
+PANEL = "Objects/Spaceships/Ships/AEGS/Gladius/Interior/panel"
+TURNED = (0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0)  # 90 degrees about Z
+
+
+class TestInterior(ShipTestCase):
+    """The Gladius with one object container, on its animated_interior bone 2 m forward."""
+    containers = ((INTERIOR.lower(), (0, 0, 0), (0, 2, 0), "animated_interior"),)
+
+    def setUp(self):
+        super().setUp()
+        self.model(SEAT, model_usda("seat"))
+        self.model(PANEL, model_usda("panel"))
+        for model in (SEAT, PANEL):  # brushes are .cgf
+            os.replace(os.path.join(self.game, model) + ".cga", os.path.join(self.game, model) + ".cgf")
+        os.makedirs(os.path.join(self.game, os.path.dirname(INTERIOR)))
+        moved = (1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0)
+        write_socpak(os.path.join(self.game, INTERIOR), {"interior.soc": soc_file(
+            [SEAT.lower() + ".cgf", PANEL.lower() + ".cgf"],
+            [brush_record(0, IDENTITY), brush_record(0, moved), brush_record(1, TURNED)])})
+
+    def interior(self):
+        return bpy.data.collections.get("AEGS_Gladius interior")
+
+    def test_a_containers_brushes_are_instances_in_a_collection_of_its_own(self):
+        self.run_import()
+        self.assertIn(self.interior(), list(bpy.data.collections["AEGS_Gladius"].children))
+        points = {o.name: len(o.data.vertices) for o in self.interior().objects}
+        self.assertEqual(2, len(points))
+        self.assertEqual([1, 2], sorted(points.values()))
+        self.assertTrue(all(o.modifiers[0].type == 'NODES' for o in self.interior().objects))
+
+    def test_a_container_moves_with_its_bone(self):
+        self.run_import()
+        for obj in self.interior().objects:
+            self.assertEqual(("AEGS_Gladius", 'BONE', "animated_interior"),
+                             (obj.parent.name, obj.parent_type, obj.parent_bone))
+            self.assertTrue(obj.matrix_world.translation.to_tuple(4) == (0, 2, 0), obj.matrix_world)
+
+    def test_a_containers_rotation_is_in_degrees(self):
+        self.dcb.close()
+        with open(os.path.join(self.game, "Game2.dcb"), "wb") as f:
+            f.write(gladius_builder(((INTERIOR, (0, 0, -180), (0, 2, 0), "animated_interior"),)).b.build())
+        self.dcb = open_dataforge(os.path.join(self.game, "Game2.dcb"))
+        self.run_import()
+        turned = self.interior().objects[0].matrix_world
+        self.assertAlmostEqual(-1, turned[0][0], places=4)
+
+    def test_interiors_can_be_left_out(self):
+        self.run_import(interiors=False)
+        self.assertIsNone(self.interior())
+
+    def test_a_missing_container_is_reported_and_the_ship_still_comes_in(self):
+        os.remove(os.path.join(self.game, INTERIOR))
+        self.assertEqual("AEGS_Gladius", self.run_import())
+        self.assertTrue(any(INTERIOR.lower() in w for w in self.report.warnings), self.report.warnings)
+
+    def test_a_model_without_a_usda_is_reported_once(self):
+        os.remove(os.path.join(self.game, SEAT) + ".usda")
+        self.run_import()
+        self.assertEqual(1, sum(SEAT.lower() in str(s) for s in self.report.skipped), self.report.skipped)
+        self.assertEqual(1, len(self.interior().objects))
+
+    def test_its_models_are_converted_in_the_ships_run(self):
+        seat = os.path.join(self.game, SEAT)
+        os.replace(seat + ".usda", seat + ".fixture")
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        self.assertEqual(2, len(self.interior().objects))
 
 
 FAKE_CONVERTER = """

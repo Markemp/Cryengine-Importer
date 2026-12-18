@@ -49,6 +49,14 @@ class Game:
         item_def = b.struct("SItemDefinition", Prop("Type", STRING), Prop("SubType", STRING))
         self.attachable = b.struct("SAttachableComponentParams", Prop("AttachDef", CLASS, item_def))
 
+        vec3 = b.struct("Vec3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
+        ang3 = b.struct("Ang3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
+        quat_t = b.struct("QuatT", Prop("Rotation", CLASS, ang3), Prop("Position", CLASS, vec3))
+        container = b.struct("SVehicleObjectContainerParams", Prop("fileName", STRING), Prop("Offset", CLASS, quat_t),
+                             Prop("boneName", STRING))
+        self.vehicle_params = b.struct("VehicleComponentParams", Prop("vehicleDefinition", STRING),
+                                       Prop("objectContainers", CLASS, container, array=True))
+
         self.entity_def = b.struct("EntityClassDefinition", Prop("Components", STRONG_POINTER, array=True))
 
     def item_type(self, attach_type, sub_type="UNDEFINED"):
@@ -73,6 +81,11 @@ class Game:
     def default(self, loadout):
         return Ptr(self.default_loadout, self.b.instance(self.default_loadout, loadout))
 
+    def vehicle(self, *containers):
+        """containers: (file name, rotation (x, y, z) in degrees, position (x, y, z), bone name)."""
+        rows = tuple((name, (rotation, position), bone) for name, rotation, position, bone in containers)
+        return Ptr(self.vehicle_params, self.b.instance(self.vehicle_params, "", Arr(rows)))
+
     def item_ports(self, *ports):
         return Ptr(self.ports, self.b.instance(self.ports, Arr(ports)))
 
@@ -84,8 +97,9 @@ GIMBAL_ID = "11111111-2222-3333-4444-555555555555"
 GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-def gladius_builder():
-    """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb)."""
+def gladius_builder(containers=()):
+    """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb).
+    containers: its object containers, as Game.vehicle takes them."""
     g = Game()
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID,
                ("aegs_gladius", ((124, 134, 112), (59, 59, 59), 195), ((72, 76, 66), (59, 59, 59), 131),
@@ -113,6 +127,7 @@ def gladius_builder():
                                  ("hardpoint_paint", "", NO_REF, None),
                                  ("Hardpoint_cooler_left", "COOL_AEGS_S01_Bracer", NO_REF, None),
                                  ("hardpoint_gun_right_wing", "", Ref(GIMBAL_ID), gun))),
+             *([g.vehicle(*containers)] if containers else []),
              folder="entities/spaceships")
     g.entity("AEGS_Gladius_PU_AI_Derelict", None, folder="entities/spaceships")
     g.entity("AEGS_Gladius_Template", None, folder="entities/spaceships")

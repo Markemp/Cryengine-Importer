@@ -41,7 +41,7 @@ KCD2 outfit chain: soul (`Libs/Tables/rpg/soul__*.xml`, `soul_name`) → Storm r
 - `Prefabs/*.xml` are CryXmlB `PrefabsLibrary` like MWO's, mostly old Arena Commander/Crusader content (~38% of sampled brush `.cgf`s are gone). They use nested `Type="Prefab"` (`PrefabGUID`/`PrefabName`), `Designer` (inline mesh data) and `EntityArchetype` (`PrototypeName` → DataForge), none handled yet.
 - Ships' weapon ports are defined in their vehicle XML (`VehicleComponentParams.vehicleDefinition`); DataForge's `SItemPortContainerComponentParams` holds items' ports (a gimbal's `hardpoint_class_2`) and a ship's utility ports. `SubTypes` is an array of strings. Loadout entries name items by `entityClassReference`, by `entityClassName`, or both (empty = no item); the 7 XML-kind loadouts all have empty paths. Model paths vary in case (`objects/` vs `Objects/`) and a few start with `Data/` (from the SC root): `sc_entities` strips that; resolve files case-insensitively.
 - Ship and item hardpoints are skeleton joints in the converted `.usda`, so they come in as bones and items are bone-parented (Blender keeps the joint's orientation as the bone's). A loadout port attaches to the helper its host's `SItemPortDef` names (`AttachmentImplementation.Helper.Helper.Name`), else to the bone of the port's own name. Some ports name no bone at all (the Gladius' `hardpoint_fuel_port`): reported and left out. The ship list filters `EntityClassDefinition` records by file path (`/entities/spaceships/`, templates dropped); reading every ship record takes 7 s, so the list never reads records.
-- Ship paints are sibling `.mtl` files (`aegs_gladius_procyon.mtl`): the material-set switcher covers them.
+- Ship paints are items (`AttachDef.Type='Paints'`, tags like `@GladiusProcyon`) with no material of their own. The ship's `SGeometryResourceParams.Geometry.SubGeometry[]` entries match those tags and give a palette (`Palette.RootRecord`) and sometimes a `.mtl` swap (`aegs_gladius_camo_fw21.mtl`); the material-set switcher covers them. The ship's own model can also swap its `.mtl` (the F7A Mk2's `anvl_hornet_f7_mk2_camo_c.mtl`), not used yet.
 
 After 4.0 (don't start without asking): terrain materials, decals/roads/water volumes, fitting a lone head onto a body, Star Citizen/Crysis morph targets, importing straight from unextracted `.pak`s (see *Paths* below), renaming the converter's `-objectdir` to `-gamedir` everywhere.
 
@@ -94,7 +94,8 @@ Modules marked *no bpy* are pure Python and unit-tested without Blender; keep lo
 | `Cryengine_Importer.py` | per-importer entry points (`import_mech`, `import_asset_geometry`, `import_prefab`, `import_level`, `import_character`, `import_character_animations`), `converter_command`, `get_base_dir` |
 | `converter.py` | *no bpy.* find the converter, its version, the `.usda` version stamp, what needs (re)converting, installer download, `convert_animations` |
 | `conversion.py` | runs a conversion inside an import with Blender's progress bar and the outcome in the report |
-| `materials.py` | `.mtl` reading (text or CryXmlB) and node trees: Illum, Mech paint, Glass, Nodraw, UI flipbooks; rebuilds USD materials from `cryengine:mtl` |
+| `materials.py` | `.mtl` reading (text or CryXmlB) and node trees: Illum, Mech paint, Glass, Nodraw, UI flipbooks, SC HardSurface/GlassPBR/MeshDecal and the shared "SC Palette" group; rebuilds USD materials from `cryengine:mtl` |
+| `sc_materials.py` | *no bpy.* SC HardSurface materials: their layers (from layer `.mtl`s), flags and palette |
 | `animations.py` | clip import, retargeting, root motion, NLA path speed |
 | `bones.py`, `widgets.py` | mech armature (re-aimed tails, IK controls, bone collections, widgets) |
 | `collections.py`, `constants.py` | mech collection tree and names |
@@ -106,7 +107,7 @@ Modules marked *no bpy* are pure Python and unit-tested without Blender; keep lo
 | `level_pak.py`, `terrain_dat.py`, `mission.py`, `terrain.py` | read `level.pak` in place; decode `terrain.dat`; mission entities; heightmap grid (numpy allowed only in `terrain.py`) |
 | `characters.py` | *no bpy.* `.cdf` parsing, facial poses, animation-database lists, facial clip weights |
 | `dataforge.py` | *no bpy.* Star Citizen's DataForge database (`Game2.dcb`): records by name or id, read by seeking |
-| `sc_entities.py` | *no bpy.* SC entities from DataForge: model, item ports, default loadout tree (with item types), ship list, hull-internal components |
+| `sc_entities.py` | *no bpy.* SC entities from DataForge: model (with palette and wear), item ports, default loadout tree (with item types), ship list, hull-internal components, tint palettes |
 | `sc_ship_import.py` | SC ship + default loadout: one converter run, items bone-parented to hardpoints, nested items to their item's bones, `<ship> Components` collection |
 | `character_import.py` | character → one armature; physics collection; animation and facial-clip import |
 | `import_report.py` | per-item outcomes shown after an import |
@@ -159,6 +160,13 @@ What the importer relies on from the converter's USD output. Change both sides t
 ### Binary XML
 
 - `CryXmlB` strings are NUL-terminated UTF-8: `read_c_string` reads the bytes, then decodes them whole (bytes that aren't UTF-8 become U+FFFD). Star Citizen's vehicle XML has non-ASCII text, even inside numbers: the Gladius' has `51501.51` followed by an invisible U+202C, which `float()` rejects, so strip it before converting.
+
+### Star Citizen materials
+
+- Ships are mostly `HardSurface`: no textures of their own, but `<MatLayers>` naming layer `.mtl`s (`Shader="Layer"`: TexSlot1 diff, 2 ddna, 6 spec, 7 detail, 8 blend/height). Primary always, Wear on ~70%, Secondary rarely (220 of 13,814). A layer's `PaletteTint` 1–3 tints it by palette entry A–C. The root `.mtl`'s `DefaultPalette` names the palette; the ship's DataForge palette and `Wear` fill the shared "SC Palette <name>" group.
+- What the vertex colours mean was read off the Gladius, not documented: red = cavity AO, alpha (`displayOpacity`) = edge-wear mask, green and blue unknown. They're constants (`SC_AO_CHANNEL`, `SC_WEAR_MASK`); the wear blend ("SC Wear Blend") is an approximation. Converter output before 2.2.0 has broken vertex colours (divided by 255 twice, alpha dropped).
+- SC textures ship split (`.dds` header + `.dds.N` mips, `.dds.Na` alpha). Blender reads split files as black or not at all, so they must be combined (`-ut`); 2.2.0 combines every layer's textures, not only those in the USD. A combined `_ddna` keeps its gloss in a sibling `_ddna_gloss.dds`.
+- `Illum` maps are named by slot (TexSlot1 diffuse, 2 normal, 4 specular), as in the converter's `Texture.cs`. `GlassPBR`'s `Diffuse` is its tint (`%USE_TINT_PALETTE`: the palette's glass colour). `MeshDecal`s whose map is a runtime texture (`$RenderToTexture`, `$TintPaletteDecal`) are left invisible.
 
 ### Paths
 

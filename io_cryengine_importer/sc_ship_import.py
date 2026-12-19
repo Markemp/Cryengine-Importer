@@ -13,13 +13,14 @@ items of its own (a cabinet's extinguisher), which comes in as objects carrying 
 go in "<ship> <container> Lights" as real lights (see sc_lights, sc_containers).
 """
 
+import collections  # the standard library's: the add-on's own is .collections
 import math
 import os
 
 import bpy
 import mathutils
 
-from . import materials, sc_containers, sc_entities, sc_lights, utilities
+from . import material_sets, materials, sc_containers, sc_entities, sc_lights, utilities
 from .sc_items import PORT_PROPERTY, attach, convert_models, import_model  # noqa: F401 (PORT_PROPERTY: for callers)
 
 COMPONENTS = "{} Components"
@@ -60,7 +61,23 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
     if palette is not None:
         # The ship's materials share this group by the palette's name (their .mtl's DefaultPalette).
         materials.set_sc_palette(materials.sc_palette_group(palette.name.lower()), palette, model.wear)
+    _store_paints(ship, sc_entities.ship_paints(dcb, name), placed, basedir)
     return name
+
+
+def _store_paints(ship, paints, placed, basedir):
+    """The ship's paints as material sets: each puts its palette on the hull's .mtls (those its
+    own meshes' slots come from), and its .mtl, if it has one, in place of the main one."""
+    counts = collections.Counter(slot["mtl"] for obj in placed if obj.type == 'MESH'
+                                 for slot in obj.get("cryengine_slots", ()) if slot.get("mtl"))
+    if not paints or not counts:
+        return
+    main = counts.most_common(1)[0][0]
+    sets = []
+    for paint in paints:
+        swaps = {mtl: paint.material if mtl == main and paint.material else mtl for mtl in counts}
+        sets.append((paint.name, swaps, paint.palette, paint.wear) if paint.palette else (paint.name, swaps))
+    material_sets.store(ship, sets, basedir, title=ship.name)
 
 
 def _read_containers(dcb, name, basedir, report, lights=True):

@@ -66,6 +66,18 @@ class TintPalette:
 
 
 @dataclass(frozen=True)
+class ShipPaint:
+    """A paint a ship can wear (one of its SubGeometry entries): a palette, sometimes its own .mtl."""
+    name: str
+    material: str  # the .mtl it swaps the ship's for, or ""
+    palette: object  # TintPalette, or None
+    wear: float
+
+
+PAINT_TAG = "Paint_"
+
+
+@dataclass(frozen=True)
 class ObjectContainer:
     """A .socpak placed on a vehicle: in the ship's model space, moving with its bone."""
     file: str
@@ -76,11 +88,16 @@ class ObjectContainer:
 
 def tint_palette(dcb, name):
     """The tint palette record called name ("aegs_gladius_default" or its full record name), or None."""
-    record = dcb.find(name if name.startswith(PALETTE_PREFIX) else PALETTE_PREFIX + name)
+    return _tint_palette(dcb, dcb.find(name if name.startswith(PALETTE_PREFIX) else PALETTE_PREFIX + name))
+
+
+def _tint_palette(dcb, record):
     if record is None:
         return None
     root = dcb.read(record)["root"]
-    return TintPalette(root["name"], tuple(_tint_entry(root[f"entry{x}"]) for x in "ABC"), _srgb(root["glassColor"]))
+    # Named after the record, as .mtls' DefaultPalette names it: in SC 4.6 223 of 2,028 palettes leave their
+    # own name empty (fleetweek_level1_military) and 131 give a stale one (tint_palette_test_blue)
+    return TintPalette(record.name[len(PALETTE_PREFIX):], tuple(_tint_entry(root[f"entry{x}"]) for x in "ABC"), _srgb(root["glassColor"]))
 
 
 def find_entity(dcb, name_or_id):
@@ -132,6 +149,24 @@ def entity_model(dcb, name_or_id):
     """The entity's model, or None if it has none (or isn't in the database)."""
     record = find_entity(dcb, name_or_id)
     return _model(dcb, _components(dcb, record)) if record else None
+
+
+def ship_paints(dcb, name_or_id):
+    """The paints the entity's model offers ([ShipPaint]), named after their tags
+    (Paint_Gladius_FW_White_Camo: Gladius FW White Camo); entries giving neither palette nor .mtl are left out."""
+    record = find_entity(dcb, name_or_id)
+    resource = _component(_components(dcb, record), "SGeometryResourceParams") if record else None
+    paints = []
+    for sub in resource["Geometry"]["SubGeometry"] if resource else ():
+        data = sub["Geometry"]
+        palette = _tint_palette(dcb, dcb.find_id(data["Palette"]["RootRecord"].record_id))
+        material = game_path(data["Material"]["path"])
+        if palette is None and not material:
+            continue
+        tag = sub["Tags"]
+        name = tag[len(PAINT_TAG):].replace("_", " ") if tag.startswith(PAINT_TAG) else tag
+        paints.append(ShipPaint(name, material, palette, data["Wear"]))
+    return paints
 
 
 def item_ports(dcb, name_or_id):

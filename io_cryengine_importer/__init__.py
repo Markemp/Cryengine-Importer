@@ -968,7 +968,7 @@ class MaterialSetsPanel(bpy.types.Panel):
 
     def draw(self, context):
         host = material_sets.host_of(context.object)
-        self.layout.label(text=host.name)
+        self.layout.label(text=material_sets.title(host))
         self.layout.operator_menu_enum(ApplyMaterialSet.bl_idname, "material_set", text=material_sets.current(host))
         for zone, socket in material_sets.paint_zones(host):
             row = self.layout.row(align=True)

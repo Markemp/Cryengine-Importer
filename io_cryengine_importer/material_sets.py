@@ -12,9 +12,11 @@ import json
 import bpy
 
 from . import constants, materials, utilities
+from .sc_entities import TintEntry, TintPalette
 
 SETS = "cryengine_material_sets"
 CURRENT = "cryengine_material_set"
+TITLE = "cryengine_material_sets_title"  # What the panel calls the host (a mech's armature is "Skeleton")
 BASEDIR = "cryengine_basedir"  # The game folder, where a set's .mtl and textures are
 PAINT = "cryengine_paint_group"  # The paint group (materials.paint_group) its painted materials share
 PRESETS = "cryengine_paint_presets"  # [[name, sRGB]] of the colours the game offers
@@ -31,10 +33,12 @@ def record_slots(obj, mtl, built):
                               if m in by_material else {} for m in obj.data.materials]
 
 
-def store(host, sets, basedir):
-    """Give host its sets ([(name, {base .mtl: variant .mtl})]) and the game folder basedir;
-    keep its meshes' own materials so Default can bring them back."""
-    host[SETS] = json.dumps([{"name": name, "swaps": swaps} for name, swaps in sets])
+def store(host, sets, basedir, title=None):
+    """Give host its sets and the game folder basedir; keep its meshes' own materials so Default
+    can bring them back. A set is (name, {base .mtl: variant .mtl}), or for a Star Citizen paint
+    (name, swaps, its sc_entities.TintPalette, wear): the swapped slots then use that palette."""
+    host[SETS] = json.dumps([_set(*s) for s in sets])
+    host[TITLE] = title or host.name
     host[CURRENT] = DEFAULT
     host[BASEDIR] = basedir
     for mesh in _meshes(host):
@@ -66,11 +70,23 @@ def set_paint(host, zone, preset):
     dict(paint_zones(host))[zone].default_value = tuple(map(materials._srgb_to_linear, srgb)) + (1.0,)
 
 
+def _set(name, swaps, palette=None, wear=0.0):
+    if palette is None:
+        return {"name": name, "swaps": swaps}
+    return {"name": name, "swaps": swaps, "wear": wear,
+            "palette": {"name": palette.name, "glass": palette.glass,
+                        "entries": [[e.tint, e.spec, e.gloss] for e in palette.entries]}}
+
+
 def host_of(obj):
     """The object holding obj's material sets: obj or its nearest parent with some; None if none."""
     while obj is not None and SETS not in obj:
         obj = obj.parent
     return obj
+
+
+def title(host):
+    return host.get(TITLE, host.name)
 
 
 def names(host):
@@ -84,24 +100,41 @@ def current(host):
 
 def apply(host, name):
     """Put host's set name (or Default) on every mesh under it."""
-    swaps = next((s["swaps"] for s in json.loads(host[SETS]) if s["name"] == name), {})
-    swaps = {_key(base): variant for base, variant in swaps.items()}
+    sets = json.loads(host[SETS])
+    chosen = next((s for s in sets if s["name"] == name), {})
+    touched = {_key(base) for s in sets for base in s["swaps"]}  # Slots no set swaps keep their material
+    swaps = {_key(base): variant for base, variant in chosen.get("swaps", {}).items()}
     constants.basedir = host[BASEDIR]  # Where materials resolve their .mtl and textures
+    palette = _palette_group(chosen["palette"], chosen["wear"]) if "palette" in chosen else None
     loaded = {}
     for mesh in _meshes(host):
         for i, source in enumerate(mesh.get("cryengine_slots", ())):
             mtl = source.get("mtl") if source else None
-            if not mtl or i >= len(mesh.data.materials):
+            if not mtl or _key(mtl) not in touched or i >= len(mesh.data.materials):
                 continue
-            material = _material(swaps.get(_key(mtl), mtl), source, f"{materials.mech_name(mtl)} Paint", loaded)
+            swapped = _key(mtl) in swaps
+            material = _material(swaps[_key(mtl)] if swapped else mtl, source, f"{materials.mech_name(mtl)} Paint",
+                                 loaded, palette if swapped else None)
             if material is not None:
                 mesh.data.materials[i] = material
     host[CURRENT] = name
 
 
-def _material(mtl, source, paint_name, loaded):
+def _palette_group(palette, wear):
+    """The name of the "SC Palette" group for a stored palette, filled if it's new: one already in
+    the file (the ship's own, another ship's) is left as it is."""
+    name = palette["name"].lower()
+    if bpy.data.node_groups.get(f"SC Palette {name}") is None:
+        entries = tuple(TintEntry(tuple(tint), tuple(spec), gloss) for tint, spec, gloss in palette["entries"])
+        materials.set_sc_palette(materials.sc_palette_group(name),
+                                 TintPalette(palette["name"], entries, tuple(palette["glass"])), wear)
+    return name
+
+
+def _material(mtl, source, paint_name, loaded, palette=None):
     """The material for source's submaterial (its index, else its name) in mtl, built once and
-    kept; None if mtl can't be read or has no such submaterial."""
+    kept; None if mtl can't be read or has no such submaterial. With a palette (a Star Citizen
+    paint's) it's a copy of its own, named after the palette, using that palette."""
     if mtl not in loaded:
         path = utilities.find_file(constants.basedir, mtl.replace("\\", "/"))
         loaded[mtl] = materials._read_mtl(path) if path else None
@@ -112,10 +145,11 @@ def _material(mtl, source, paint_name, loaded):
     if submaterial is None:
         return None
     name = materials.blender_material_name(mtl, submaterial.get("Name") or "")
+    name = f"{name} ({palette})" if palette else name
     material = bpy.data.materials.get(name)
     if material is None:
         material = bpy.data.materials.new(name)
-        materials._build_from_mtl(material, submaterial, mtl, constants.texture_extension, paint_name)
+        materials._build_from_mtl(material, submaterial, mtl, constants.texture_extension, paint_name, palette)
     material.use_fake_user = True
     return material
 

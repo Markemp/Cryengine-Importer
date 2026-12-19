@@ -24,10 +24,12 @@ def cleanup_usd_import(new_objects):
         bpy.data.objects.remove(obj, do_unlink=True)
     return [obj for obj in new_objects if obj not in empties]
 
-def import_usd_objects(path):
+def import_usd_objects(path, helpers=None):
     """The objects a .usda adds, without the USD import's container empties (their
     transforms kept), or None if there is no such file. A material already in the file is
-    reused: the converter names materials after their .mtl, and only the first copy gets rebuilt."""
+    reused: the converter names materials after their .mtl, and only the first copy gets rebuilt.
+    helpers (a dict), if given, gets each empty's world matrix by name before it goes: a static
+    model's hardpoints are nodes, not joints."""
     if not os.path.isfile(path):
         return None
     before = set(bpy.data.objects)
@@ -35,6 +37,8 @@ def import_usd_objects(path):
                import_usd_preview=True, mtl_name_collision_mode='REFERENCE_EXISTING')
     new = [o for o in bpy.data.objects if o not in before]
     worlds = {o: o.matrix_world.copy() for o in new if o.type != 'EMPTY'}
+    if helpers is not None:
+        helpers.update((o.name, o.matrix_world.copy()) for o in new if o.type == 'EMPTY')
     kept = cleanup_usd_import(new)
     for obj in kept:
         obj.matrix_world = worlds[obj]

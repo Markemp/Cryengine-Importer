@@ -90,6 +90,14 @@ class ItemPortTests(unittest.TestCase):
         self.assertEqual([ItemPort("hardpoint_class_1", "hardpoint_class_1", 1, 1, ("WeaponGun",))],
                          item_ports(g.open(), "Mount_Fixed_S1"))
 
+    def test_a_port_gives_its_helpers_offset(self):
+        g = Game()
+        g.entity("Rack", None, g.item_ports(g.port("Pistol_Port_01", "$slot_display_01", 1, 1, ("WeaponPersonal", ()),
+                                                    rotation=(0, 0, 180), position=(0, 0.1, 0))))
+
+        port = item_ports(g.open(), "Rack")[0]
+        self.assertEqual(((0, 0, 180), (0, 0.1, 0)), (port.rotation, tuple(round(v, 6) for v in port.position)))
+
     def test_an_entity_without_ports_has_none(self):
         self.assertEqual([], item_ports(gladius_game(), "GATS_BallisticGatling_S3"))
 

@@ -34,6 +34,8 @@ class ItemPort:
     min_size: int
     max_size: int
     types: tuple  # "WeaponGun.Gun", or "WeaponGun" when any subtype fits
+    rotation: tuple = (0.0, 0.0, 0.0)  # the item's offset from the helper: Euler XYZ, degrees
+    position: tuple = (0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -175,12 +177,15 @@ def _model(dcb, components):
 
 
 def _port(port):
-    helper = port["AttachmentImplementation"]["Helper"]["Helper"]["Name"] if port["AttachmentImplementation"] else ""
+    node = port["AttachmentImplementation"]["Helper"]["Helper"] if port["AttachmentImplementation"] else None
+    helper = node["Name"] if node else ""
+    offset = node.get("Offset") if node else None
     types = []
     for t in port["Types"]:
         subtypes = t["SubTypes"]
         types += [f"{t['Type']}.{s}" for s in subtypes] if subtypes else [t["Type"]]
-    return ItemPort(port["Name"], helper or port["Name"], port["MinSize"], port["MaxSize"], tuple(types))
+    return ItemPort(port["Name"], helper or port["Name"], port["MinSize"], port["MaxSize"], tuple(types),
+                    *((_xyz(offset["Rotation"]), _xyz(offset["Position"])) if offset else ()))
 
 
 def _entries(dcb, loadout, items):

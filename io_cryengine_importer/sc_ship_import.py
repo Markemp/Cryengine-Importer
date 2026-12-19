@@ -20,7 +20,7 @@ import bpy
 import mathutils
 
 from . import conversion, converter as cry_converter, materials, sc_containers, sc_entities, sc_lights, utilities
-from .sc_items import PORT_PROPERTY, attach, import_model, usda_path  # noqa: F401 (PORT_PROPERTY: for callers)
+from .sc_items import PORT_PROPERTY, attach, import_model, model_sources, usda_path  # noqa: F401 (PORT_PROPERTY: for callers)
 
 COMPONENTS = "{} Components"
 
@@ -40,14 +40,14 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
     containers = _read_containers(dcb, name, basedir, report, lights) if interiors else []
     models = sc_entities.ship_models(model, loadout)
     models += sorted({m for _, container in containers for m in container.models()})
-    sources = list(dict.fromkeys(os.path.normpath(os.path.join(basedir, p)) for p in models))
+    sources = model_sources(basedir, models)
     minimum = cry_converter.SC_MINIMUM_VERSION
     conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, usda_path(s), minimum)],
                               basedir, converter, report, minimum)
 
     root = bpy.data.collections.new(name)
     bpy.context.scene.collection.children.link(root)
-    placed = import_model(basedir, model.geometry, name, root)
+    placed = import_model(basedir, model.geometry, name, root, report)
     ship = next((o for o in placed or () if o.type == 'ARMATURE'), None)
     if ship is None:
         for obj in placed or ():

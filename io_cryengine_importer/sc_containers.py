@@ -123,18 +123,17 @@ def place_container(dcb, container, collection, where, parent, prototypes, based
                                   material=e.entity.material or None) for e in container.entities if not e.items],
                        target)
         for e in (e for e in container.entities if e.items):
-            objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, e.material)
+            helpers = {}
+            objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, report, e.material, helpers)
             if objects is None:
                 prototypes.missing.add(e.geometry)
                 continue
             matrix = where @ instancing.to_matrix(e.entity.matrix)
             for obj in (o for o in objects if o.parent is None):
                 hang(obj, matrix @ obj.matrix_world)
-            host = next((o for o in objects if o.type == 'ARMATURE'), None)
+            host = sc_items.host_of(objects)
             if host is not None:
-                sc_items.attach(dcb, e.items, host, e.entity.class_id, basedir, target, lambda: target, report)
-            else:
-                report.add_warning(f"{e.entity.name}: no hardpoints to hang its own items on")
+                sc_items.attach(dcb, e.items, host, e.entity.class_id, basedir, target, lambda: target, report, helpers)
             count += 1
     if container.lights:
         target = bpy.data.collections.new(f"{collection.name} Lights")
@@ -152,7 +151,7 @@ def import_socpak(path, basedir, report, dcb=None, converter=None, children=True
     tree = _read_tree(dcb, path, os.path.relpath(path, basedir).replace("\\", "/"), basedir, report, children,
                       lights)
     models = {m for container, _, _ in tree for m in container.models()}
-    sources = sorted({os.path.normpath(os.path.join(basedir, m)) for m in models})
+    sources = sc_items.model_sources(basedir, sorted(models))
     minimum = cry_converter.SC_MINIMUM_VERSION
     conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, sc_items.usda_path(s), minimum)],
                               basedir, converter, report, minimum)

@@ -36,8 +36,11 @@ class Game:
         self.manual = b.struct("SItemPortLoadoutManualParams", Prop("entries", CLASS, self.entry, array=True))
         self.default_loadout = b.struct("SEntityComponentDefaultLoadoutParams", Prop("loadout", STRONG_POINTER))
 
+        vec3 = b.struct("Vec3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
+        ang3 = b.struct("Ang3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
+        quat_t = b.struct("QuatT", Prop("Rotation", CLASS, ang3), Prop("Position", CLASS, vec3))
         types = b.struct("SItemPortDefTypes", Prop("Type", STRING), Prop("SubTypes", STRING, array=True))
-        helper = b.struct("SItemPortDefHelper", Prop("Name", STRING))
+        helper = b.struct("SItemPortDefHelper", Prop("Name", STRING), Prop("Offset", CLASS, quat_t))
         helper_node = b.struct("SItemPortDefHelperNode", Prop("Helper", CLASS, helper))
         attachment = b.struct("SItemPortDefAttachmentImplementationEntity", Prop("Helper", CLASS, helper_node))
         self.port_def = b.struct("SItemPortDef", Prop("Name", STRING), Prop("MinSize", INT32), Prop("MaxSize", INT32),
@@ -49,9 +52,6 @@ class Game:
         item_def = b.struct("SItemDefinition", Prop("Type", STRING), Prop("SubType", STRING))
         self.attachable = b.struct("SAttachableComponentParams", Prop("AttachDef", CLASS, item_def))
 
-        vec3 = b.struct("Vec3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
-        ang3 = b.struct("Ang3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
-        quat_t = b.struct("QuatT", Prop("Rotation", CLASS, ang3), Prop("Position", CLASS, vec3))
         container = b.struct("SVehicleObjectContainerParams", Prop("fileName", STRING), Prop("Offset", CLASS, quat_t),
                              Prop("boneName", STRING))
         self.vehicle_params = b.struct("VehicleComponentParams", Prop("vehicleDefinition", STRING),
@@ -69,9 +69,9 @@ class Game:
         """entries: (port, class name, Ref or NO_REF, child loadout Ptr or None)."""
         return Ptr(self.manual, self.b.instance(self.manual, Arr(tuple(entries))))
 
-    def port(self, name, helper, min_size, max_size, *types):
-        """types: (type, (subtypes...))."""
-        impl = Ptr(self.attachment, self.b.instance(self.attachment, ((helper,),)))
+    def port(self, name, helper, min_size, max_size, *types, rotation=(0, 0, 0), position=(0, 0, 0)):
+        """types: (type, (subtypes...)); rotation (degrees) and position: the helper's Offset."""
+        impl = Ptr(self.attachment, self.b.instance(self.attachment, ((helper, (rotation, position)),)))
         return (name, min_size, max_size, Arr(tuple((t, Arr(tuple(subs))) for t, subs in types)), impl)
 
     def entity(self, name, record_id=None, *components, folder="entities/scitem/ships"):
@@ -97,10 +97,10 @@ GIMBAL_ID = "11111111-2222-3333-4444-555555555555"
 GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon"):
+def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=((0, 0, 0), (0, 0, 0))):
     """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb).
     containers: its object containers, as Game.vehicle takes them; gimbal_helper: the helper the
-    gimbal's gun port names."""
+    gimbal's gun port names, gun_offset its Offset (rotation in degrees, position)."""
     g = Game()
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID,
                ("aegs_gladius", ((124, 134, 112), (59, 59, 59), 195), ((72, 76, 66), (59, 59, 59), 131),
@@ -109,7 +109,8 @@ def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon"):
                                                              "Objects/Spaceships/Weapons/GATS/gats.mtl"),
              g.item_type("WeaponGun", "Gun"))
     g.entity("Mount_Gimbal_S3", GIMBAL_ID, g.model("Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2.cga"),
-             g.item_ports(g.port("hardpoint_class_2", gimbal_helper, 2, 3, ("WeaponGun", ("Gun",)))),
+             g.item_ports(g.port("hardpoint_class_2", gimbal_helper, 2, 3, ("WeaponGun", ("Gun",)),
+                                 rotation=gun_offset[0], position=gun_offset[1])),
              g.item_type("Turret", "GunTurret"))
     g.entity("POWR_AEGS_S01_Charger", None, g.item_type("PowerPlant", "Power"))  # no model
     g.entity("COOL_AEGS_S01_Bracer", None, g.model("Objects/Spaceships/Coolers/cool_aegs_s01.cga"), g.item_type("Cooler"))

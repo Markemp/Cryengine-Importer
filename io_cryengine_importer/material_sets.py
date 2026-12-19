@@ -11,7 +11,7 @@ import json
 
 import bpy
 
-from . import constants, materials, utilities
+from . import constants, materials, mtl_variants, utilities
 from .sc_entities import TintEntry, TintPalette
 
 SETS = "cryengine_material_sets"
@@ -68,6 +68,12 @@ def set_paint(host, zone, preset):
     """Colour host's paint zone (Primary, Secondary, Tertiary) with a preset."""
     srgb = next(color for name, color in json.loads(host[PRESETS]) if name == preset)
     dict(paint_zones(host))[zone].default_value = tuple(map(materials._srgb_to_linear, srgb)) + (1.0,)
+
+
+def variants(host, basedir):
+    """The sibling .mtl variants of the .mtls host's meshes use, as sets (mtl_variants.variant_sets)."""
+    mtls = [slot["mtl"] for mesh in _meshes(host) for slot in mesh.get("cryengine_slots", ()) if slot.get("mtl")]
+    return mtl_variants.variant_sets(basedir, mtls)
 
 
 def _set(name, swaps, palette=None, wear=0.0):
@@ -155,7 +161,7 @@ def _material(mtl, source, paint_name, loaded, palette=None):
 
 
 def _meshes(host):
-    return [o for o in host.children_recursive if o.type == 'MESH']
+    return [o for o in (host, *host.children_recursive) if o.type == 'MESH']
 
 
 def _key(mtl):

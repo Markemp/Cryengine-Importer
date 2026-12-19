@@ -729,10 +729,15 @@ def apply_mtl_to_placeholders(usd_file, objects, mtl, file_extension):
 
 def _assign_from_mtl(objects, sources, root, mtl, file_extension):
     """Put the .mtl root's materials (built once, named <stem>_mtl_<name>) in the slots whose
-    material sources says where in it to look; the replaced materials are kept (fake user)."""
+    material sources says where in it to look; the replaced materials are kept (fake user).
+    Those slots' cryengine_slots then name mtl (game-relative), for material sets."""
+    game_mtl = _game_relative(mtl)
+    subs = root.find("SubMaterials")
+    order = list(subs) if subs is not None else []
     for obj in objects:
         slots = obj.data.materials
         targets = override_targets([sources.get(m.name) if m else None for m in slots], root, mtl)
+        records = [dict(r) for r in obj.get("cryengine_slots", ())] + [{}] * len(slots)
         for i, target in enumerate(targets):
             if target is None:
                 continue
@@ -746,6 +751,18 @@ def _assign_from_mtl(objects, sources, root, mtl, file_extension):
             if slots[i] is not None:
                 slots[i].use_fake_user = True  # Keep the model's own material to switch back to
             slots[i] = material
+            records[i] = {"mtl": game_mtl, "index": order.index(material_xml) if material_xml in order else -1,
+                          "name": material_xml.get("Name") or ""}
+        obj["cryengine_slots"] = records[:len(slots)]
+
+
+def _game_relative(mtl):
+    """mtl relative to the game folder with forward slashes, if it's an absolute path under it."""
+    if os.path.isabs(mtl) and constants.basedir:
+        relative = os.path.relpath(mtl, constants.basedir)
+        if not relative.startswith(".."):
+            return relative.replace("\\", "/")
+    return mtl.replace("\\", "/")
 
 
 def _usd_material_sources(usd_file):

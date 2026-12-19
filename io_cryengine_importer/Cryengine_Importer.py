@@ -623,7 +623,19 @@ def import_asset_geometry(filepath):
     set_viewport_shading()
     constants.basedir = get_base_dir(filepath)
     constants.texture_extension = ".dds"
-    import_geometry(filepath, constants.basedir)
+    objects = import_geometry(filepath, constants.basedir) or []
+    if constants.basedir:
+        _store_variants(objects, constants.basedir)
+
+
+def _store_variants(objects, basedir):
+    """Give an imported asset its sibling .mtl variants as material sets: on its armature, or else
+    on each of its top-level objects (a .cgf has no root), for that object's meshes."""
+    armatures = [o for o in objects if o.type == 'ARMATURE']
+    for host in armatures or [o for o in objects if o.parent not in objects]:
+        sets = material_sets.variants(host, basedir)
+        if sets:
+            material_sets.store(host, sets, basedir)
 
 
 def discover_asset_animations(filepath):
@@ -736,8 +748,9 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     # Its camos, to switch between in the Material Sets panel
     if armature_obj is not None:
         body_mtl = os.path.relpath(matfile, constants.basedir).replace("\\", "/")
-        material_sets.store(armature_obj, mwo_paints.camo_sets(constants.basedir, mech, body_mtl), constants.basedir,
-                            title=mech)
+        sets = mwo_paints.camo_sets(constants.basedir, mech, body_mtl)
+        material_sets.store(armature_obj, sets + material_sets.variants(armature_obj, constants.basedir),
+                            constants.basedir, title=mech)
         material_sets.store_paint(armature_obj, f"{mech} Paint", mwo_paints.colors(constants.basedir))
 
     # Advanced Rigging stuff.  Make bone shapes, IKs, etc.

@@ -909,7 +909,7 @@ def _material_set_items(self, context):
 
 
 class ApplyMaterialSet(bpy.types.Operator):
-    """Put a material set (an MWO camo) on the active object's mech"""
+    """Put a material set (a camo, paint or .mtl variant) on the active object's host"""
     bl_idname = "object.cryengine_material_set"
     bl_label = "Material Set"
     bl_options = {'REGISTER', 'UNDO'}

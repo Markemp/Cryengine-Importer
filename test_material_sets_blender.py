@@ -153,6 +153,106 @@ class TestPaint(MaterialSetsTestCase):
         self.assertEqual([], material_sets.presets(other))
 
 
+ROCK_USDA = """#usda 1.0
+(
+    defaultPrim = "root"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "root"
+{
+    def Xform "rock_node"
+    {
+        def Mesh "rock" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)]
+            rel material:binding = </root/_materials/rock_mtl_stone>
+        }
+    }
+    def Scope "_materials"
+    {
+        def Material "rock_mtl_stone"
+        {
+            uniform string cryengine:mtl = "Objects/rocks/rock.mtl"
+            uniform int cryengine:submaterialIndex = 0
+            uniform string cryengine:submaterialName = "stone"
+        }
+    }
+}
+"""
+
+
+class TestVariants(unittest.TestCase):
+    """Sibling .mtl variants (rock_wet.mtl beside rock.mtl) as material sets, found at import."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        self.game = self.folder.name
+        stone = '<Material><SubMaterials><Material Name="stone" Shader="Illum"/></SubMaterials></Material>'
+        for name, text in (("Objects/rocks/rock.mtl", stone), ("Objects/rocks/rock_wet.mtl", stone),
+                           ("Objects/rocks/rock.usda", ROCK_USDA), ("Objects/rocks/rock.cgf", "cgf")):
+            path = os.path.join(self.game, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_an_imported_asset_offers_its_mtls_variants(self):
+        from io_cryengine_importer import Cryengine_Importer
+        Cryengine_Importer.import_asset_geometry(os.path.join(self.game, "Objects", "rocks", "rock.usda"))
+        rock = bpy.data.objects["rock"]
+        self.assertEqual(["Default", "Wet"], material_sets.names(material_sets.host_of(rock)))
+        material_sets.apply(material_sets.host_of(rock), "Wet")
+        self.assertEqual("rock_wet_mtl_stone", rock.data.materials[0].name)
+
+    def test_an_asset_without_variants_has_no_sets(self):
+        os.remove(os.path.join(self.game, "Objects", "rocks", "rock_wet.mtl"))
+        from io_cryengine_importer import Cryengine_Importer
+        Cryengine_Importer.import_asset_geometry(os.path.join(self.game, "Objects", "rocks", "rock.usda"))
+        self.assertIsNone(material_sets.host_of(bpy.data.objects["rock"]))
+
+
+class TestOverrideSlots(unittest.TestCase):
+    """A .cdf or prefab Material= override: its slots then come from the override .mtl, and say so,
+    so material sets swap that .mtl's variants rather than the model's own .mtl's."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        self.game = constants.basedir = self.folder.name
+        self.usda = os.path.join(self.game, "rock.usda")
+        with open(self.usda, "w", encoding="utf-8") as f:
+            f.write('def Material "rock_mtl_stone"\n{\n uniform string cryengine:mtl = "Objects/rock.mtl"\n'
+                    ' uniform int cryengine:submaterialIndex = 1\n uniform string cryengine:submaterialName = "stone"\n}\n')
+        os.makedirs(os.path.join(self.game, "Objects"))
+        with open(os.path.join(self.game, "Objects", "rock_preview.mtl"), "w", encoding="utf-8") as f:
+            f.write('<Material><SubMaterials><Material Name="moss" Shader="Illum"/><Material Name="stone" Shader="Illum"/>'
+                    '</SubMaterials></Material>')
+        mesh = bpy.data.meshes.new("rock")
+        mesh.materials.append(bpy.data.materials.new("rock_mtl_stone"))
+        mesh.materials.append(bpy.data.materials.new("untagged"))
+        self.rock = bpy.data.objects.new("rock", mesh)
+        self.rock["cryengine_slots"] = [{"mtl": "Objects/rock.mtl", "index": 1, "name": "stone"}, {}]
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_overridden_slots_record_the_override_mtl_game_relative(self):
+        override = os.path.join(self.game, "Objects", "rock_preview.mtl")
+        self.assertTrue(materials.apply_mtl_override(self.usda, [self.rock], override, ".dds"))
+        self.assertEqual("rock_preview_mtl_stone", self.rock.data.materials[0].name)
+        self.assertEqual([{"mtl": "Objects/rock_preview.mtl", "index": 1, "name": "stone"}, {}],
+                         [dict(s) for s in self.rock["cryengine_slots"]])
+
+
 SHIP = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.mtl"
 SHIP_CAMO = "Objects/Spaceships/Ships/AEGS/Gladius/aegs_gladius_camo_fw21.mtl"
 

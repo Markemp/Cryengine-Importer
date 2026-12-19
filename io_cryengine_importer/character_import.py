@@ -8,7 +8,7 @@ import re
 import bpy
 from mathutils import Euler, Matrix, Quaternion
 
-from . import animations, characters, constants, conversion, converter as cry_converter, materials, utilities
+from . import animations, characters, constants, conversion, converter as cry_converter, material_sets, materials, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 NODRAW = "nodraw"  # A .chr whose model material is nodraw only carries the skeleton
@@ -41,11 +41,15 @@ def import_character(path, basedir, report, converter=None, facial_poses=True, m
     conversion.convert_models(_needs_converting(character, basedir), basedir, converter, report)
     root = bpy.data.collections.new(name)
     bpy.context.scene.collection.children.link(root)
-    if _build(character, name, root, basedir, report, facial_poses) is None:
+    armature = _build(character, name, root, basedir, report, facial_poses)
+    if armature is None:
         report.fail(f"{character.model}: no skeleton in {_usd_path(basedir, character.model)}; convert it first")
         bpy.data.collections.remove(root)
         return None
     _share_materials(root)
+    sets = material_sets.variants(armature, basedir)  # Its .mtls' siblings: hair colours, dark, wet...
+    if sets:
+        material_sets.store(armature, sets, basedir, title=name)
     return name
 
 

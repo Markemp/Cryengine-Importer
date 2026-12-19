@@ -23,7 +23,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.mwo_paints import camos
+from io_cryengine_importer.mwo_paints import camo_sets, camos
 
 PAINT_STATS = """<PaintStats DefaultColor="0x666633" DefaultSkinPath="objects/mechs/skins/">
   <MechPaintGroups>
@@ -85,6 +85,22 @@ class CamosTests(unittest.TestCase):
 
     def test_a_mech_without_a_paint_group_has_none(self):
         self.assertEqual([], camos(self.root, "urbanmech", self.game))
+
+
+class CamoSetsTests(CamosTests):
+
+    def test_each_camo_swaps_the_mechs_body_mtl(self):
+        path = os.path.join(self.game, "Libs", "Items", "PaintStats.xml")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + PAINT_STATS.encode())  # The game's has a byte-order mark
+        body = "Objects/mechs/atlas/body/atlas_body.mtl"
+        sets = camo_sets(self.game, "atlas", body)
+        self.assertEqual(("Applejack", {body: "objects/mechs/skins/applejack_a/atlas_applejack_a.mtl"}), sets[1])
+        self.assertEqual(3, len(sets))
+
+    def test_a_game_without_paint_stats_has_none(self):
+        self.assertEqual([], camo_sets(self.game, "atlas", "Objects/mechs/atlas/body/atlas_body.mtl"))
 
 
 if __name__ == "__main__":

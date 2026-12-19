@@ -2,6 +2,9 @@
 replace the mech's <mech>_body.mtl (same submaterials, own _dif/_spc/_rgb textures)."""
 
 from . import utilities
+from .CryXmlB.CryXmlReader import CryXmlSerializer
+
+PAINT_STATS = "Libs/Items/PaintStats.xml"
 
 
 def camos(paint_stats, mech, basedir):
@@ -27,3 +30,14 @@ def camos(paint_stats, mech, basedir):
                 continue
             found.append((stem if scheme.get("name") == "Default" else scheme.get("name"), mtl))
     return found
+
+
+def camo_sets(basedir, mech, body_mtl):
+    """The mech's camos as material sets, [(name, {body_mtl: camo .mtl})], from the game's
+    Libs/Items/PaintStats.xml; none if it isn't there."""
+    path = utilities.find_file(basedir, PAINT_STATS)
+    tree = CryXmlSerializer().read_file(path) if path else None
+    if tree is None:
+        return []
+    root = tree.getroot() if hasattr(tree, "getroot") else tree
+    return [(name, {body_mtl: mtl}) for name, mtl in camos(root, mech, basedir)]

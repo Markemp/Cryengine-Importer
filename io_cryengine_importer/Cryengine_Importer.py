@@ -30,7 +30,7 @@ import bpy.utils
 import mathutils
 
 from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
-from . import dataforge, sc_containers, sc_entities, sc_ship_import
+from . import dataforge, material_sets, mwo_paints, sc_containers, sc_entities, sc_ship_import
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -310,6 +310,7 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
     print("Importing mech geometry...")
     cry_xml = CryXmlSerializer()
     geometry = cry_xml.read_file(cdf_file)
+    body_mtl = os.path.relpath(os.path.join(bodydir, mechname + "_body.mtl"), basedir).replace("\\", "/")
     for geo in geometry.iter("Attachment"):
         if not geo.attrib["AName"] == "cockpit":
             print("Importing " + geo.attrib["AName"])
@@ -398,6 +399,7 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
                 # Each slot is the .mtl submaterial it names; the part-name rule only
                 # covers a first slot that doesn't say.
                 utilities.assign_submaterials(obj, constants.materials, constants.materials.get(materialname))
+                material_sets.record_slots(obj, body_mtl, constants.materials)
                 obj.select_set(False)
 
 def process_bonename(geo, aname):
@@ -730,6 +732,11 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     # Link variant-specific weapons into Variants/<VARIANT> collections.
     if import_loadouts:
         apply_loadouts(mechdir, constants.basedir, report=report)
+
+    # Its camos, to switch between in the Material Sets panel
+    if armature_obj is not None:
+        body_mtl = os.path.relpath(matfile, constants.basedir).replace("\\", "/")
+        material_sets.store(armature_obj, mwo_paints.camo_sets(constants.basedir, mech, body_mtl), constants.basedir)
 
     # Advanced Rigging stuff.  Make bone shapes, IKs, etc.
     if add_control_bones == True:

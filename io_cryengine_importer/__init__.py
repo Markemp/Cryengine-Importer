@@ -40,6 +40,8 @@ from . import animations
 from . import bones
 from . import sc_lights
 from . import material_sets
+from . import cast
+from .import_report import ImportReport
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
@@ -976,6 +978,87 @@ class MaterialSetsPanel(bpy.types.Panel):
             row.operator(PaintPreset.bl_idname, text="", icon='COLOR').zone = zone
 
 
+class CastAdd(bpy.types.Operator, ImportHelper):
+    """Add a character (.cdf, or a lone .skin or .chr) to the Cast, at the scene origin"""
+    bl_idname = "object.cryengine_cast_add"
+    bl_label = "Add Character"
+    bl_options = {'UNDO'}
+    filename_ext = ".cdf"
+    extensions = (".cdf", ".skin", ".chr")
+    filter_glob: StringProperty(default="*.cdf;*.skin;*.chr", options={'HIDDEN'})
+    convert_models: BoolProperty(name="Convert Models", default=True,
+                                 description="Convert its models first if their .usda is missing or outdated")
+
+    def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
+        report = ImportReport()
+        converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
+        cast.add_character(self.properties.filepath, converter=converter, report=report)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
+class CastSelect(bpy.types.Operator):
+    """Select this character"""
+    bl_idname = "object.cryengine_cast_select"
+    bl_label = "Select Character"
+    name: StringProperty()
+
+    def execute(self, context):
+        armature = cast._armature(self.name)
+        if armature is None:
+            return {'CANCELLED'}
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        armature.select_set(True)
+        context.view_layer.objects.active = armature
+        return {'FINISHED'}
+
+
+class CastRemove(bpy.types.Operator):
+    """Remove this character from the scene and the Cast"""
+    bl_idname = "object.cryengine_cast_remove"
+    bl_label = "Remove Character"
+    bl_options = {'UNDO'}
+    name: StringProperty()
+
+    def execute(self, context):
+        cast.remove(self.name)
+        return {'FINISHED'}
+
+
+class CastRebuild(bpy.types.Operator):
+    """Import the Cast again as its recipe (the "Cast Recipe" text) says"""
+    bl_idname = "object.cryengine_cast_rebuild"
+    bl_label = "Rebuild Cast"
+    bl_options = {'UNDO'}
+    convert_models: BoolProperty(name="Convert Models", default=True)
+
+    def execute(self, context):
+        report = ImportReport()
+        converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
+        cast.rebuild(converter=converter, report=report)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
+class CRYENGINE_PT_cast(bpy.types.Panel):
+    bl_label = "Cast"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    def draw(self, context):
+        for name in cast.characters():
+            row = self.layout.row(align=True)
+            row.operator(CastSelect.bl_idname, text=name, icon='ARMATURE_DATA').name = name
+            row.operator(CastRemove.bl_idname, text="", icon='X').name = name
+        row = self.layout.row(align=True)
+        row.operator(CastAdd.bl_idname, icon='ADD')
+        row.operator(CastRebuild.bl_idname, text="Rebuild", icon='FILE_REFRESH')
+
+
 def menu_func_mech_import(self, context):
     self.layout.operator(MechImporter.bl_idname, text="Import Mech")
 
@@ -1017,6 +1100,11 @@ classes = (
      ApplyMaterialSet,
      PaintPreset,
      MaterialSetsPanel,
+     CastAdd,
+     CastSelect,
+     CastRemove,
+     CastRebuild,
+     CRYENGINE_PT_cast,
      MessageOperator
  )
 

@@ -5,22 +5,69 @@ from mathutils import Vector, Matrix, Color
 import rna_prop_ui
 from . import collections, constants, utilities
 
+def find_armature_in_objects(objects):
+    """Find the actual Armature object among a list of objects.
+    USD import creates 'Skeleton' as the Armature and 'Armature' as an empty (SkelRoot).
+    """
+    for obj in objects:
+        if obj.type == 'ARMATURE':
+            return obj
+    return None
+
 def import_armature(rig, mech_name):
     try:
-        bpy.ops.wm.collada_import(filepath=rig, find_chains=True, auto_connect=True)
-        armature = bpy.data.objects['Armature']
-        mech_triangle_geometry = bpy.data.objects[mech_name]
-        collections.move_object_to_collection(mech_triangle_geometry, constants.MECH_COLLECTION)
+        objects_before = set(bpy.data.objects)
+        utilities.import_usd(rig, import_skeletons=True, import_meshes=True)
+        objects_after = set(bpy.data.objects)
+        new_objects = set(utilities.cleanup_usd_import(objects_after - objects_before))
+
+        armature = find_armature_in_objects(new_objects)
+        if armature is None:
+            return False
+
+        # Move non-armature new objects (triangle geometry, empties) to Mech collection
+        for obj in new_objects:
+            if obj.type == 'MESH':
+                collections.move_object_to_collection(obj, constants.MECH_COLLECTION)
+
         bpy.context.view_layer.objects.active = armature
         armature.show_in_front = True
-        armature.show_axes = False
-        bpy.context.object.data.display_type = 'BBONE'
-        bpy.context.object.display_type = 'WIRE'
-        scene = bpy.data.scenes[0]
-        scene.collection.children[0].objects.unlink(armature)
-        scene.collection.children[1].objects.link(armature)
-    except:
-        #File not found
+        armature.data.show_axes = False
+        armature.data.display_type = 'BBONE'
+        armature.display_type = 'WIRE'
+
+        # USD imports bones with arbitrary tail positions and ~90° roll offsets.
+        # Fix tails to form proper chains (parent.tail → child.head) and zero rolls
+        # before geometry import so mesh binds to corrected bone transforms.
+        # Filter out auxiliary bones (target*, bolton*) so chain bones point
+        # at the correct skeleton child instead of an averaged centroid.
+        bpy.ops.object.mode_set(mode='EDIT')
+        auxiliary_prefixes = ('target', 'bolton')
+        for eb in armature.data.edit_bones:
+            children = list(eb.children)
+            filtered = [c for c in children if not c.name.lower().startswith(auxiliary_prefixes)]
+            heads = [c.head for c in (filtered or children)]
+            # A USD tail ~0 long has no direction to keep either: stand it up.
+            tail = utilities.aim_tail(eb.head, heads) or utilities.upright_tail(eb.head, eb.tail, heads)
+            if tail is not None:
+                eb.tail = tail
+                eb.roll = 0
+            elif children:
+                # Child sits on top of this bone: keep the USD orientation rather
+                # than aiming at a point ~0 away (a random bend axis for IK).
+                continue
+            else:
+                eb.roll = 0
+        bpy.ops.object.mode_set(mode='OBJECT')
+
+        # Move armature to Mech collection
+        for collection in armature.users_collection:
+            collection.objects.unlink(armature)
+        mech_collection = bpy.data.collections.get(constants.MECH_COLLECTION)
+        if mech_collection:
+            mech_collection.objects.link(armature)
+    except Exception as e:
+        print(f"Error importing armature: {e}")
         return False
     return True
 
@@ -44,13 +91,23 @@ def set_bone_collections(armature):
     if deform_collection is None:
         deform_collection = armature.data.collections.new(name=constants.DEFORM_BONES_COLLECTION)
     
+    root_collection = armature.data.collections.get(constants.ROOT_BONE_COLLECTION)
+    if root_collection is None:
+        root_collection = armature.data.collections.new(name=constants.ROOT_BONE_COLLECTION)
+
     # Set visibility
     deform_collection.is_visible = False
     control_collection.is_visible = True
+    root_collection.is_visible = True
 
     # Assign bones to the appropriate collection and set colors
     for bone in armature.pose.bones:
-        if bone.name in constants.control_bones:
+        if bone.name == constants.ROOT_NAME:
+            # Only here, so the root stays visible in Animation mode, when
+            # the IK switch hides Control Bones.
+            root_collection.assign(bone.bone)
+            bone.bone.color.palette = 'THEME02'
+        elif bone.name in constants.control_bones:
             # Assign to control collection
             control_collection.assign(bone.bone)
             # Set bone color - control bones use THEME02
@@ -310,3 +367,175 @@ def align_bone_y_axis(obj, bone, vec):
     vec = vec * bone_e.length
 
     bone_e.tail = bone_e.head + vec
+
+IK_FK_PROP = "ik_fk"
+
+
+def _ik_switch_constraints(armature):
+    """The constraints that make up the IK rig: IK solvers and the Copy
+    Rotations that hand control-bone rotation to the limbs."""
+    for pb in armature.pose.bones:
+        for con in pb.constraints:
+            if con.type in ('IK', 'COPY_ROTATION') and con.target == armature:
+                yield pb, con
+
+
+def find_mech_armature(obj):
+    """The rigged mech armature (one with the ik_fk switch) that obj is, is
+    parented under, or is deformed by; None if there isn't one."""
+    def rigged(o):
+        return o is not None and o.type == 'ARMATURE' and IK_FK_PROP in o
+    if obj is None:
+        return None
+    for mod in obj.modifiers:
+        if mod.type == 'ARMATURE' and rigged(mod.object):
+            return mod.object
+    while obj is not None:
+        if rigged(obj):
+            return obj
+        obj = obj.parent
+    return None
+
+
+def _ik_switch_variable(driver, armature):
+    """Add a driver variable that reads the armature's ik_fk switch."""
+    var = driver.variables.new()
+    var.name = "ik"
+    var.type = 'SINGLE_PROP'
+    var.targets[0].id_type = 'OBJECT'
+    var.targets[0].id = armature
+    var.targets[0].data_path = f'["{IK_FK_PROP}"]'
+    return var
+
+
+def add_ik_switch(armature):
+    """Add an `ik_fk` property (1 = IK controls drive the limbs, 0 = the
+    action's FK keys do) and drive every IK rig constraint's influence by it.
+    The control bones show only while it is above 0, so which mode the rig is
+    in can be seen (this overrides the collection's eye toggle). Starts at 0
+    so imported clips play; Snap IK to Animation switches to IK without a
+    jump. Run after set_bone_collections."""
+    armature[IK_FK_PROP] = 0.0
+    armature.id_properties_ui(IK_FK_PROP).update(
+        min=0.0, max=1.0, description="1 = pose limbs with IK controls, 0 = play animation (FK)")
+    for _, con in _ik_switch_constraints(armature):
+        driver = con.driver_add("influence").driver
+        driver.type = 'AVERAGE'
+        _ik_switch_variable(driver, armature)
+
+    control = armature.data.collections_all.get(constants.CONTROL_BONES_COLLECTION)
+    if control:
+        driver = armature.data.driver_add(control.path_from_id("is_visible")).driver
+        driver.type = 'SCRIPTED'
+        driver.expression = f"{_ik_switch_variable(driver, armature).name} > 0"
+
+
+def snap_ik_to_fk(armature):
+    """Move the IK controls onto the current FK (animated) pose, then switch to
+    IK, so the limbs don't jump. Each IK target follows the bone it drives (the
+    Copy Rotation owner, else the IK owner). Each pole is then turned about the
+    limb's root->end axis until the IK solver puts the knee/elbow back where
+    the FK pose had it (the legacy solver's pole_angle reference isn't simple
+    enough to invert, so this searches with the solver itself)."""
+    pose, bones_ = armature.pose.bones, armature.data.bones
+    _set_ik_fk(armature, 0.0)
+
+    rotation_owner = {con.subtarget: pb.name for pb, con in _ik_switch_constraints(armature)
+                      if con.type == 'COPY_ROTATION'}
+    placements = {}  # control bone -> armature-space matrix
+    poles = []       # (pole bone, joint bone, FK joint position, root head, axis)
+    for pb, con in _ik_switch_constraints(armature):
+        if con.type != 'IK' or not con.subtarget:
+            continue
+        ref = rotation_owner.get(con.subtarget, pb.name)
+        placements[con.subtarget] = (pose[ref].matrix @ bones_[ref].matrix_local.inverted()
+                                     @ bones_[con.subtarget].matrix_local)
+        if not con.pole_subtarget:
+            continue
+
+        chain = [pb.name]
+        while len(chain) < max(con.chain_count, 2) and bones_[chain[-1]].parent:
+            chain.append(bones_[chain[-1]].parent.name)
+        root, end = chain[-1], pb.name
+        root_rest, end_rest = bones_[root].head_local, bones_[end].tail_local
+
+        # The knee/elbow: the interior joint furthest off the root->end line at rest.
+        joint = max(chain[:-1], key=lambda n: _off_axis(root_rest, bones_[n].head_local, end_rest))
+        distance = (bones_[con.pole_subtarget].head_local - bones_[joint].head_local).length
+
+        # Start along the current bend (or off the root's X axis for a straight limb).
+        start = utilities.pole_position(pose[root].head, pose[joint].head, pose[end].tail, distance)
+        if start is None:
+            start = pose[joint].head + pose[root].x_axis * distance
+        matrix = bones_[con.pole_subtarget].matrix_local.copy()
+        matrix.translation = start
+        placements[con.pole_subtarget] = matrix
+        poles.append((con.pole_subtarget, joint, pose[joint].head.copy(), pose[root].head.copy(),
+                      (pose[end].tail - pose[root].head).normalized()))
+
+    for name, matrix in placements.items():
+        pose[name].matrix = matrix
+        bpy.context.view_layer.update()
+    _set_ik_fk(armature, 1.0)
+    for pole in poles:
+        _fit_pole(armature, *pole)
+
+
+def fit_pole_angles(armature):
+    """Set each IK constraint's pole_angle to the one that keeps its chain in
+    rest pose, found with Blender's solver rather than a formula: the right
+    angle depends on bone rolls and chain length (MWO arms are 5-bone chains)
+    and varies per mech. Call with the armature at rest and the IK enabled.
+    Returns {IK owner bone: remaining drift in m} for limbs that can't hold
+    rest exactly (longer chains spread the bend over several joints)."""
+    pose, bones_ = armature.pose.bones, armature.data.bones
+    drift = {}
+    for pb, con in _ik_switch_constraints(armature):
+        if con.type != 'IK' or not con.pole_subtarget:
+            continue
+        chain = [pb]
+        while len(chain) < max(con.chain_count, 2) and chain[-1].parent:
+            chain.append(chain[-1].parent)
+
+        def error(angle):
+            con.pole_angle = angle
+            armature.update_tag()
+            bpy.context.view_layer.update()
+            return max([(b.head - b.bone.head_local).length for b in chain]
+                       + [(pb.tail - pb.bone.tail_local).length])
+
+        con.pole_angle = utilities.minimize_angle(error)
+        drift[pb.name] = error(con.pole_angle)
+    return drift
+
+
+def _fit_pole(armature, pole_name, joint_name, fk_joint, root_head, axis):
+    """Find the rotation of the pole about the limb axis that best restores
+    the FK joint position."""
+    pole, joint = armature.pose.bones[pole_name], armature.pose.bones[joint_name]
+    base = pole.matrix.copy()
+
+    def place(phi):
+        m = base.copy()
+        m.translation = Matrix.Rotation(phi, 4, axis) @ (base.translation - root_head) + root_head
+        pole.matrix = m
+        bpy.context.view_layer.update()
+
+    def error(phi):
+        place(phi)
+        return (joint.head - fk_joint).length
+
+    place(utilities.minimize_angle(error, levels=3))
+
+
+def _set_ik_fk(armature, value):
+    # Setting a custom property from Python doesn't tag the object, so the
+    # drivers wouldn't re-evaluate on view_layer.update() without update_tag().
+    armature[IK_FK_PROP] = value
+    armature.update_tag()
+    bpy.context.view_layer.update()
+
+
+def _off_axis(root, joint, end):
+    axis, rel = end - root, joint - root
+    return (rel - axis * (rel.dot(axis) / axis.length_squared)).length

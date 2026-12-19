@@ -3,13 +3,16 @@ ROOT_NAME = 'Bip01'  # Name of the root bone.
 WIDGETS_COLLECTION = 'Widgets'
 CONTROL_BONES_COLLECTION = "Control Bones"
 DEFORM_BONES_COLLECTION = "Deform Bones"
+ROOT_BONE_COLLECTION = "Root"  # Bip01 alone: stays visible when Control Bones are hidden
 EMPTIES_COLLECTION = "Empties"
 WEAPONS_COLLECTION = "Weapons"
 DAMAGED_PARTS_COLLECTION = "Damaged Parts"
 VARIANTS_COLLECTION = "Variants"
 MECH_COLLECTION = "Mech"
+COCKPIT_COLLECTION = "Cockpit"
 
 basedir = ""
+texture_extension = ".dds"  # What the .mtl texture paths resolve to: ".dds" or ".tif"
 
 # store keymaps here to access after registration
 addon_keymaps = []

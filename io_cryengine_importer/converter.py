@@ -99,6 +99,28 @@ def conversion_reason(source_path, usda_path, minimum=MINIMUM_VERSION):
     return None
 
 
+SKINNED_EXTENSIONS = (".chr", ".skin")  # Converted with -keepext to <name>.chr.usda, <name>.skin.usda
+
+
+def usda_path(source):
+    """The .usda the converter writes for a source model. A .chr's or .skin's keeps its
+    extension (-keepext), since one often shares its name with a .cgf (Star Citizen's food_grub_1_a)."""
+    keep = source.lower().endswith(SKINNED_EXTENSIONS)
+    return (source if keep else os.path.splitext(source)[0]) + ".usda"
+
+
+def existing_usda(source):
+    """The .usda to read for a source model: usda_path's, else the one a converter run without
+    -keepext wrote (<name>.usda: converted by hand, or before -keepext), unless a .cgf or .cga of
+    the same name could have written it. usda_path's if neither."""
+    path = usda_path(source)
+    stem = os.path.splitext(source)[0]
+    if (path != stem + ".usda" and not os.path.isfile(path) and os.path.isfile(stem + ".usda")
+            and not any(os.path.isfile(stem + e) for e in (".cgf", ".cga", ".CGF", ".CGA"))):
+        return stem + ".usda"
+    return path
+
+
 CONVERT_BATCH = 100  # Files per converter run: it converts many at once, each combining its textures
 
 
@@ -118,7 +140,8 @@ def run_converter(command, sources, gamedir, progress=None, batch=CONVERT_BATCH,
         for start in range(0, len(sources), batch):
             with open(listfile, "w", encoding="utf-8") as f:
                 f.write("\n".join(sources[start:start + batch]) + "\n")
-            process = subprocess.Popen([*command, "@" + listfile, "-usd", "-ut", "-gamedir", gamedir, *arguments],
+            process = subprocess.Popen([*command, "@" + listfile, "-usd", "-ut", "-gamedir", gamedir, "-keepext",
+                                        *arguments],
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             for line in process.stdout:
                 if line.startswith("Converted:"):
@@ -128,7 +151,7 @@ def run_converter(command, sources, gamedir, progress=None, batch=CONVERT_BATCH,
             process.wait()
     converted, failed = [], []
     for source in sources:
-        usda = os.path.splitext(source)[0] + ".usda"
+        usda = usda_path(source)
         fresh = os.path.isfile(usda) and os.path.getmtime(usda) >= started
         (converted if fresh else failed).append(source)
     return converted, failed
@@ -136,15 +159,15 @@ def run_converter(command, sources, gamedir, progress=None, batch=CONVERT_BATCH,
 
 def convert_animations(command, model, databases, gamedir):
     """Convert the clips in the chosen animation databases (game-relative .dba paths)
-    for a .chr, writing <model>_anim_<clip>.usda next to it. Returns the clips this
+    for a .chr, writing <model>.chr_anim_<clip>.usda next to it. Returns the clips this
     run wrote, sorted. Raises OSError if the converter can't be started."""
     if not databases:
         return []
     started = time.time() - 2  # Allow for coarse file-system timestamps
     chosen = [arg for database in databases for arg in ("-animdb", database)]
-    subprocess.run([*command, model, "-usd", "-gamedir", gamedir, *chosen],
+    subprocess.run([*command, model, "-usd", "-gamedir", gamedir, "-keepext", *chosen],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    stem = glob.escape(os.path.splitext(model)[0])
+    stem = glob.escape(os.path.splitext(usda_path(model))[0])
     return sorted(c for c in glob.glob(stem + "_anim_*.usda") if os.path.getmtime(c) >= started)
 
 

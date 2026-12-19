@@ -151,7 +151,7 @@ def _needs_converting(character, basedir):
     """Source paths of the character's models (nested characters included) whose
     .usda is missing or outdated. Sources not on disk are left to the import's report."""
     todo = [os.path.normpath(os.path.join(basedir, s)) for s in _sources(character)]
-    return [s for s in todo if cry_converter.conversion_reason(s, os.path.splitext(s)[0] + ".usda")]
+    return [s for s in todo if cry_converter.conversion_reason(s, cry_converter.existing_usda(s))]
 
 
 def _sources(character):
@@ -346,7 +346,7 @@ def _merge_bones(armature, skeleton):
 
 
 def _usd_path(basedir, game_path):
-    return os.path.normpath(os.path.join(basedir, os.path.splitext(game_path)[0] + ".usda"))
+    return cry_converter.existing_usda(os.path.normpath(os.path.join(basedir, game_path)))
 
 
 def _read_xml(basedir, game_path):

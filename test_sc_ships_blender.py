@@ -623,6 +623,16 @@ class TestInteriorEntities(TestInterior):
         self.assertEqual(["parts"], [c.name.split(".")[0] for c in extinguisher.children if c.type == 'MESH'])
         self.assertFalse([s for s in self.report.skipped if "extinguisher" in str(s).lower()], self.report.skipped)
 
+    def test_a_characters_skeleton_is_found_beside_a_cgf_of_the_same_name(self):
+        # Converted with -keepext: extinguisher.chr.usda, while extinguisher.usda is the .cgf's (no skeleton)
+        chr_file = os.path.join(self.game, EXTINGUISHER)
+        os.replace(chr_file + ".usda", chr_file + ".chr.usda")
+        self.model(EXTINGUISHER, model_usda("extinguisher"))
+        self.run_import()
+        extinguisher = bpy.data.objects["extinguisher-006"]
+        self.assertEqual('ARMATURE', extinguisher.type)
+        self.assertEqual(["parts"], [c.name.split(".")[0] for c in extinguisher.children if c.type == 'MESH'])
+
     def test_a_character_definitions_models_are_converted_in_the_ships_run(self):
         skin = os.path.join(self.game, EXTINGUISHER + "_parts")
         os.replace(skin + ".usda", skin + ".fixture")
@@ -699,7 +709,7 @@ class TestConversion(ShipTestCase):
         with open(os.path.join(self.game, "runs.txt"), encoding="utf-8") as f:
             runs = f.read().splitlines()
         self.assertEqual([f"{os.path.normpath(os.path.join(self.game, GATLING))}.cga "
-                          "-mtl Objects/Spaceships/Weapons/GATS/gats.mtl"], runs)
+                          "-keepext -mtl Objects/Spaceships/Weapons/GATS/gats.mtl"], runs)
 
     def test_without_a_converter_says_how_many(self):
         os.remove(os.path.join(self.game, GATLING) + ".usda")
@@ -854,7 +864,7 @@ class TestSocpakImport(ShipTestCase):
         self.run_socpak(converter=[sys.executable, script])
         with open(os.path.join(self.game, "runs.txt"), encoding="utf-8") as f:
             runs = f.read().splitlines()
-        self.assertEqual([f"{os.path.normpath(os.path.join(self.game, DOOR))}.cga -mtl Objects/Doors/door_red.mtl"],
+        self.assertEqual([f"{os.path.normpath(os.path.join(self.game, DOOR))}.cga -keepext -mtl Objects/Doors/door_red.mtl"],
                          runs)
 
 

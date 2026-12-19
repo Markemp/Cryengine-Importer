@@ -250,6 +250,28 @@ NIGHT = "Objects/environments/city/rivercity_floodlight/rivercity_floodlight_nig
 DAY = "Objects/environments/city/rivercity_floodlight/rivercity_floodlight.mtl"
 
 
+class TestRelativeTextures(unittest.TestCase):
+    """KCD2 writes most texture paths from the .mtl's own folder: ./rock_tiling_03_diff.tif."""
+    ROCK = ET.fromstring('<Material Name="rock" Shader="Illum"><Textures>'
+                         '<Texture Map="Diffuse" File="./rock_tiling_03_diff.tif"/>'
+                         '<Texture Map="Bumpmap" File=".\\rock_tiling_03_ddna.tif"/>'
+                         '<Texture Map="Detail" File="objects/natural/rocks/rock_dt.tif"/></Textures></Material>')
+
+    def test_a_dot_slash_path_is_relative_to_the_mtl(self):
+        textures = read_material(self.ROCK, "objects/natural/rocks/kutnohorsko_rocks/rock_cliff_kh_a.mtl").textures
+        self.assertEqual("objects/natural/rocks/kutnohorsko_rocks/rock_tiling_03_diff.tif", textures["Diffuse"])
+        self.assertEqual("objects/natural/rocks/kutnohorsko_rocks/rock_tiling_03_ddna.tif", textures["Bumpmap"])
+        self.assertEqual("objects/natural/rocks/rock_dt.tif", textures["Detail"])
+
+    def test_an_absolute_mtl_works_too(self):
+        # Old converter output and .cdf overrides give the .mtl as a full path
+        textures = read_material(self.ROCK, "D:\\depot\\KCD2\\objects\\rocks\\rock.mtl").textures
+        self.assertEqual("D:/depot/KCD2/objects/rocks/rock_tiling_03_diff.tif", textures["Diffuse"])
+
+    def test_without_the_mtl_paths_are_left_as_they_are(self):
+        self.assertEqual("./rock_tiling_03_diff.tif", read_material(self.ROCK).textures["Diffuse"])
+
+
 class TestOverrideTargets(unittest.TestCase):
     """A prefab brush's Material= swaps each slot for the override .mtl's
     submaterial at the same index (or with the same name)."""

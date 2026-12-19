@@ -23,24 +23,34 @@ def _color(text):
 SLOT_MAPS = {"TexSlot1": "Diffuse", "TexSlot2": "Bumpmap", "TexSlot4": "Specular"}
 
 
-def read_material(material_xml):
+def read_material(material_xml, mtl=None):
     """What a .mtl <Material> asks for: shader (lowercased; the files mix
     MechCockpit/Mechcockpit/mechcockpit), StringGenMask flags, the first file
     of each texture map, the three paint colors, the Diffuse/Specular colors
-    CryEngine multiplies onto their maps, GlowAmount, and the glass TintColor."""
+    CryEngine multiplies onto their maps, GlowAmount, and the glass TintColor.
+    Given the .mtl's path, texture paths written from its folder (./) are made full."""
     attrib = material_xml.attrib
     flags = frozenset(f for f in attrib.get("StringGenMask", "").split("%") if f)
     textures = {}
     for texture in material_xml.iter("Texture"):
-        textures.setdefault(texture.get("Map"), texture.get("File"))
+        file = _from_mtl(texture.get("File"), mtl)
+        textures.setdefault(texture.get("Map"), file)
         if texture.get("Map") in SLOT_MAPS:
-            textures.setdefault(SLOT_MAPS[texture.get("Map")], texture.get("File"))
+            textures.setdefault(SLOT_MAPS[texture.get("Map")], file)
     params = material_xml.find("PublicParams")
     params = params.attrib if params is not None else {}
     skin_colors = tuple(_color(params[p]) if p in params else DEFAULT_SKIN_COLOR for p in SKIN_COLOR_PARAMS)
     return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
                         _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
                         float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")))
+
+def _from_mtl(file, mtl):
+    """file with a leading ./ (KCD2: most of its .mtls) put in mtl's folder."""
+    if not file or not mtl or not file.startswith(("./", ".\\")):
+        return file
+    folder = mtl.replace("\\", "/").rpartition("/")[0]
+    return f"{folder}/{file[2:]}" if folder else file[2:]
+
 
 # Where the converter (2.1.1+) says each USD material came from.
 MaterialSource = namedtuple('MaterialSource', 'mtl index name')
@@ -181,7 +191,7 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
             material = bpy.data.materials.new(blender_material_name(matfile, mat_name))
             materials[mat_name] = material
             material.use_nodes = True
-            info = read_material(material_xml)
+            info = read_material(material_xml, matfile)
             if info.shader == "nodraw":
                 create_nodraw_shader_material(material_xml, material, file_extension)
             elif info.shader == "glass":
@@ -781,7 +791,7 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     False, leaving it alone, if its shader isn't one we handle. A painted (mech)
     material uses the paint group paint_name, else the one named after the .mtl's mech;
     a Star Citizen one the palette palette_name, else its .mtl's DefaultPalette."""
-    info = read_material(material_xml)
+    info = read_material(material_xml, mtl)
     shader = "nodraw" if is_hidden_material(material_xml) else info.shader
     if shader not in REBUILT_SHADERS:
         return False

@@ -78,6 +78,17 @@ With a character's armature selected, **File → Import → Import Cryengine Cha
 
 Facial clips (KCD2's `facials.dba`) become actions on the head's shape keys, so import the character with **Facial Poses** on. To play one, assign it to the head's shape keys in the Dope Sheet's *Shape Key Editor*, or add it as an NLA strip there.
 
+### Cast and Wardrobe (Cryengine sidebar tab)
+
+The **Cast** panel builds a scene of characters: **Add Character** imports one at the scene origin (the *Cast Origin* empty), and the cast is recorded in the *Cast Recipe* text block, so **Rebuild** brings it all back. Select a character to see its outfit: **Wear Clothing** searches its game's clothing (Kingdom Come: Deliverance 2), **Wear File** puts on any `.skin` or `.cdf`, one item per slot.
+
+KCD2 clothing is coloured at runtime from a shared set of materials, the *material atlas*, which lives in the game's `Engine/Engine.pak`. To see it:
+
+1. Extract `Engine.pak`'s `EngineAssets` folder into your extracted game folder (beside `Objects` and `Libs`).
+2. Install [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter/releases) 1.2.0 or newer, and set its path in the add-on preferences (or put it on your `PATH`). It makes textures Blender can't read (split, or BC5 SNORM normal maps) readable.
+
+Clothing shows as new: the game's grime, scratches and blood aren't drawn.
+
 ## Known limits
 
 - Mech, Asset and Prefab imports need the models converted beforehand.

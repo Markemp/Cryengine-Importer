@@ -41,6 +41,7 @@ from . import bones
 from . import sc_lights
 from . import material_sets
 from . import cast
+from . import unsplitter
 from .import_report import ImportReport
 
 # Handoff state for the modal animation import operator
@@ -396,9 +397,19 @@ class CryengineImporterPreferences(bpy.types.AddonPreferences):
         description="cgf-converter.exe, used to convert missing or outdated models on import. "
                     "Leave empty to find it automatically (installer, PATH)",
         subtype='FILE_PATH')
+    unsplitter_path: StringProperty(
+        name="DDS-Unsplitter",
+        description="DDS-Unsplitter.exe (1.2.0 or newer), used to make textures Blender can't read (split, SNORM) "
+                    "readable, such as KCD2's clothing atlas. Leave empty to find it on PATH",
+        subtype='FILE_PATH')
 
     def draw(self, context):
         layout = self.layout
+        layout.prop(self, "unsplitter_path")
+        found_unsplitter = unsplitter.find(self.unsplitter_path)
+        layout.label(text=f"Using {found_unsplitter}" if found_unsplitter
+                     else f"DDS-Unsplitter not found: get it from {unsplitter.DOWNLOAD_URL}",
+                     icon='CHECKMARK' if found_unsplitter else 'INFO')
         layout.prop(self, "converter_path")
         found = converter.find_converter(self.converter_path)
         version = found and _cached_version(found)
@@ -1038,9 +1049,16 @@ class CastRebuild(bpy.types.Operator):
     def execute(self, context):
         report = ImportReport()
         converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
-        cast.rebuild(converter=converter, report=report)
+        cast.rebuild(converter=converter, unsplitter=_unsplitter_command(context), report=report)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
+
+
+def _unsplitter_command(context):
+    """[DDS-Unsplitter] from the preference or PATH, or None."""
+    addon = context.preferences.addons.get(__package__)
+    found = unsplitter.find(addon.preferences.unsplitter_path if addon else "")
+    return [found] if found else None
 
 
 _wearable_items = {}  # Character name -> enum items: Blender keeps no references to returned strings
@@ -1068,7 +1086,7 @@ class CastWear(bpy.types.Operator):
     def execute(self, context):
         report = ImportReport()
         converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
-        cast.wear(self.name, self.item, converter=converter, report=report)
+        cast.wear(self.name, self.item, converter=converter, unsplitter=_unsplitter_command(context), report=report)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -1090,7 +1108,8 @@ class CastWearFile(bpy.types.Operator, ImportHelper):
             return {'CANCELLED'}
         report = ImportReport()
         converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
-        cast.wear(self.name, self.properties.filepath, slot=self.slot or None, converter=converter, report=report)
+        cast.wear(self.name, self.properties.filepath, slot=self.slot or None, converter=converter,
+                  unsplitter=_unsplitter_command(context), report=report)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 

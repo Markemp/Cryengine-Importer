@@ -322,9 +322,10 @@ def wear(armature, elements, slot, name, basedir, converter, report):
     """Bind elements (game-relative (model, material) pairs) to the armature as one item in slot,
     taking off what was there; its meshes are named <name>_<model> and say their slot. Returns them."""
     take_off(armature, slot)
-    sources = [os.path.normpath(os.path.join(basedir, model)) for model, _ in elements]
-    conversion.convert_models([s for s in sources if os.path.isfile(s) and cry_converter.conversion_reason(
-        s, cry_converter.existing_usda(s))], basedir, converter, report)
+    for material in dict.fromkeys(m for _, m in elements):  # One run per .mtl: -mtl applies to the whole run
+        sources = [os.path.normpath(os.path.join(basedir, model)) for model, m in elements if m == material]
+        conversion.convert_models([s for s in sources if os.path.isfile(s) and _needs_converting_with(s, material)],
+                                  basedir, converter, report, arguments=("-mtl", material) if material else ())
     bpy.context.view_layer.update()
     placed = armature.matrix_world.copy()
     meshes = []
@@ -336,6 +337,18 @@ def wear(armature, elements, slot, name, basedir, converter, report):
         mesh[SLOT_PROPERTY] = slot
         mesh.matrix_basis = placed @ mesh.matrix_basis  # Skins are in character space; binding kept them at the origin
     return meshes
+
+
+def _needs_converting_with(source, material):
+    """Whether source's .usda is missing or outdated, or wasn't written with material (an item's .mtl,
+    which its model doesn't name: without it the converter writes placeholders and leaves its textures split)."""
+    usda = cry_converter.existing_usda(source)
+    if cry_converter.conversion_reason(source, usda):
+        return True
+    if not material:
+        return False
+    with open(usda, encoding="utf-8", errors="replace") as f:
+        return f'cryengine:mtl = "{material.lower()}"' not in f.read().lower()
 
 
 def take_off(armature, slot):

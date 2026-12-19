@@ -19,6 +19,9 @@ MOVED = 1e-6  # Metres a vertex must move for a pose to give a mesh a shape key
 CHR_PROPERTY = "cryengine_chr"  # On a character's armature: its .chr, whose .chrparams lists its animations
 
 
+SLOT_PROPERTY = "cryengine_slot"  # On a worn item's meshes: the wardrobe slot it fills
+
+
 def import_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True):
     """Import the .cdf, .skin or .chr at path (under the game folder basedir) into a
     collection named after it. converter (a command list) first converts its models
@@ -315,12 +318,39 @@ def _layer_collection(layer, collection):
     return next((found for child in layer.children if (found := _layer_collection(child, collection))), None)
 
 
+def wear(armature, elements, slot, name, basedir, converter, report):
+    """Bind elements (game-relative (model, material) pairs) to the armature as one item in slot,
+    taking off what was there; its meshes are named <name>_<model> and say their slot. Returns them."""
+    take_off(armature, slot)
+    sources = [os.path.normpath(os.path.join(basedir, model)) for model, _ in elements]
+    conversion.convert_models([s for s in sources if os.path.isfile(s) and cry_converter.conversion_reason(
+        s, cry_converter.existing_usda(s))], basedir, converter, report)
+    bpy.context.view_layer.update()
+    placed = armature.matrix_world.copy()
+    meshes = []
+    for model, material in elements:
+        stem = os.path.splitext(os.path.basename(model))[0]
+        meshes += _add_skin(characters.Attachment(f"{name}_{stem}", "CA_SKIN", model, material or None),
+                            armature, armature.users_collection[0], basedir, report)
+    for mesh in meshes:
+        mesh[SLOT_PROPERTY] = slot
+        mesh.matrix_basis = placed @ mesh.matrix_basis  # Skins are in character space; binding kept them at the origin
+    return meshes
+
+
+def take_off(armature, slot):
+    """Remove the armature's meshes worn in slot (the bones they brought stay)."""
+    for mesh in [o for o in bpy.data.objects if o.parent == armature and o.get(SLOT_PROPERTY) == slot]:
+        bpy.data.objects.remove(mesh)
+
+
 def _add_skin(attachment, armature, root, basedir, report):
+    """Import the attachment's skin bound to the armature; returns its meshes."""
     usda = _usd_path(basedir, attachment.binding)
     imported = utilities.import_usd_objects(usda)
     if imported is None:
         report.add_skipped(attachment.name, f"no .usda for {attachment.binding}")
-        return
+        return []
     meshes = [o for o in imported if o.type == 'MESH']
     for skeleton in (o for o in imported if o.type == 'ARMATURE'):
         _merge_bones(armature, skeleton)
@@ -334,6 +364,7 @@ def _add_skin(attachment, armature, root, basedir, report):
         materials.apply_mtl_override(usda, meshes, os.path.join(basedir, attachment.material),
                                      constants.texture_extension)
     report.add_imported(attachment.name)
+    return meshes
 
 
 def _merge_bones(armature, skeleton):

@@ -1,0 +1,98 @@
+"""KCD2's wardrobe data: the clothing a character can wear (Libs/Tables/Character/
+CharacterComponent.xml) and the equipment slot each piece goes in (Libs/Tables/item/
+equipment_slot.xml). Pure Python."""
+
+import xml.etree.ElementTree as ElementTree
+from collections import namedtuple
+
+COMPONENTS = "Libs/Tables/Character/CharacterComponent.xml"
+EQUIPMENT_SLOTS = "Libs/Tables/item/equipment_slot.xml"
+MODEL_FOLDER = "Objects/characters/"  # Components' FilePaths are relative to it
+
+# elements: ((model, material), ...) game-relative; variant_of: the clothing whose models a
+# derived _mNN variant wears (only its tints differ); folder: its component's FilePath
+Clothing = namedtuple("Clothing", "name elements variant_of folder")
+Rules = namedtuple("Rules", "slots requires")  # armour type -> slot; slot -> (filled, empty)
+
+# Armour types equipment_slot.xml gives no slot (the game maps them in code)
+EXTRA_SLOTS = {
+    "Coat": "body_coat", "Waffenrock": "body_coat", "Habit": "body_coat",
+    "Gloves": "gloves", "Gauntlets": "gloves",
+    "Shoes": "boot", "F_Shoes": "boot", "BootsAnkle": "boot", "BootsKnee": "boot",
+    "CollarPadded": "collar", "CollarMail": "collar", "Hood": "head_hood",
+    "Belt": "belt", "Pouch": "pouch", "Ring": "ring", "Necklace": "necklace", "Spurs": "spur",
+    "Bridle": "horse_head", "Saddle": "horse_saddle", "HorseShoe": "horse_shoe",
+    "Caparison": "horse_torso", "HorsePlate": "horse_torso", "HorsePadded": "horse_torso",
+}
+
+
+def catalogue(text):
+    """Every clothing piece in CharacterComponent.xml's text, variants included."""
+    found = []
+
+    def visit(element, folder):
+        for child in element:
+            if child.tag == "Component":
+                visit(child, child.get("FilePath", folder))
+            elif child.tag == "Clothing":
+                add(child, folder, None, ())
+            else:
+                visit(child, folder)
+
+    def add(element, folder, base, inherited):
+        """base: the nearest enclosing clothing with models of its own (groupings like Decor have none)."""
+        own = tuple((MODEL_FOLDER + folder + e.get("Model"), MODEL_FOLDER + folder + e.get("Material", ""))
+                    for e in element.iterfind("Elements/*") if e.get("Model"))
+        found.append(Clothing(element.get("Name"), own or inherited, None if own else base, folder))
+        for derived in element.iterfind("DerivedComponents/Clothing"):
+            add(derived, folder, element.get("Name") if own else base, own or inherited)
+
+    visit(ElementTree.fromstring(text.lstrip("\ufeff").encode("utf-8")), "")
+    return found
+
+
+def _owner(folder):
+    """The model folder a clothing folder's wearers live in: humans/male/clothing/ → humans/male/."""
+    return folder.lower().rsplit("clothing/", 1)[0]
+
+
+def names(clothes, chr_path):
+    """The clothing a character (by its .chr) can wear: its race's and gender's."""
+    path = chr_path.replace("\\", "/").lower()
+    return [c.name for c in clothes if c.elements and _owner(c.folder) and f"characters/{_owner(c.folder)}" in path]
+
+
+def find(clothes, name, chr_path):
+    """The clothing called name that the character (by its .chr) can wear, or None."""
+    return next((c for c in clothes if c.name == name and c.name in names([c], chr_path)), None)
+
+
+def slot_rules(text):
+    """equipment_slot.xml's text as Rules, with EXTRA_SLOTS for the types it leaves out."""
+    slots, requires = dict(EXTRA_SLOTS), {}
+    for slot in ElementTree.fromstring(text.encode("utf-8")).iter("EquipmentSlot"):
+        name = slot.get("Name")
+        slots.update((t, name) for t in slot.get("ArmorTypes", "").split())
+        requires[name] = (tuple(slot.get("RequiresFilledSlot", "").split()), tuple(slot.get("RequiresEmptySlot", "").split()))
+    return Rules(slots, requires)
+
+
+def armor_type(name, rules):
+    """A clothing name's armour type: the longest the name starts with (TunicShort05_m09 →
+    TunicShort, HoodGodwin_m01 → Hood), or None."""
+    return max((t for t in rules.slots if name.startswith(t)), key=len, default=None)
+
+
+def slot_for(name, rules):
+    """The slot a clothing piece goes in; one the game doesn't place keeps its own name."""
+    return rules.slots.get(armor_type(name, rules), name)
+
+
+def broken_rules(worn, rules):
+    """Descriptions of the game's slot rules the worn slots break (they're still worn)."""
+    problems = []
+    for slot in sorted(worn):
+        filled, empty = rules.requires.get(slot, ((), ()))
+        problems += [f"{slot} needs {s} filled" for s in filled if s not in worn]
+        problems += [f"{slot} needs {s} empty" for s in empty if s in worn]
+    return problems

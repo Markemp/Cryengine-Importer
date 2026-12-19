@@ -72,6 +72,10 @@ class CryXmlReaderTests(unittest.TestCase):
         tree = self.read('<PrefabsLibrary Name="hangar"><Prefab Name="pad"/></PrefabsLibrary>'.encode("utf-8"))
         self.assertEqual(["pad"], [p.get("Name") for p in tree.getroot()])
 
+    def test_text_xml_may_start_with_a_byte_order_mark(self):  # MWO's Libs/Items/PaintStats.xml
+        tree = self.read('\ufeff<PaintStats DefaultSkinPath="objects/mechs/skins/"/>'.encode("utf-8"))
+        self.assertEqual("objects/mechs/skins/", tree.getroot().get("DefaultSkinPath"))
+
     def test_xml_in_memory_reads_like_a_file(self):  # a .soc's entity chunk
         data = cryxmlb([("Entities", {}, -1), ("Entity", {"Name": "door"}, 0)])
         root = CryXmlSerializer().read_bytes(data)

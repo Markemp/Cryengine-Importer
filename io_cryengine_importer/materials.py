@@ -759,9 +759,10 @@ def _load_mtl(mtl):
     return _read_mtl(path) if path and os.path.isfile(path) else None
 
 
-def _build_from_mtl(material, material_xml, mtl, file_extension):
+def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None):
     """Rebuild a material from its .mtl <Material> and mark it with the .mtl.
-    False, leaving it alone, if its shader isn't one we handle."""
+    False, leaving it alone, if its shader isn't one we handle. A painted (mech)
+    material uses the paint group paint_name, else the one named after the .mtl's mech."""
     info = read_material(material_xml)
     shader = "nodraw" if is_hidden_material(material_xml) else info.shader
     if shader not in REBUILT_SHADERS:
@@ -785,7 +786,7 @@ def _build_from_mtl(material, material_xml, mtl, file_extension):
                 surface = dataclasses.replace(surface, layers=surface.layers[:1])
             build_hard_surface(material, surface, palette, file_extension)
     else:
-        paint = (paint_group(f"{mech_name(mtl)} Paint", info.skin_colors)
+        paint = (paint_group(paint_name or f"{mech_name(mtl)} Paint", info.skin_colors)
                  if "CUSTOMIZEDSKIN" in info.flags else None)
         build_material(material, info, file_extension, paint)
     material["cryengine_mtl"] = mtl

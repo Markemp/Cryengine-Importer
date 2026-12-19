@@ -39,6 +39,7 @@ from . import converter
 from . import animations
 from . import bones
 from . import sc_lights
+from . import material_sets
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
@@ -898,6 +899,83 @@ class SCShipPanel(bpy.types.Panel):
             row.operator(SCLightState.bl_idname, text=text, depress=current == state.lower()).state = state
 
 
+_set_items = []  # Blender needs the enum items kept alive while the menu is open
+
+
+def _material_set_items(self, context):
+    host = material_sets.host_of(context.object)
+    _set_items[:] = [(name, name, "") for name in material_sets.names(host)] if host else []
+    return _set_items
+
+
+class ApplyMaterialSet(bpy.types.Operator):
+    """Put a material set (an MWO camo) on the active object's mech"""
+    bl_idname = "object.cryengine_material_set"
+    bl_label = "Material Set"
+    bl_options = {'REGISTER', 'UNDO'}
+    material_set: EnumProperty(name="Material Set", items=_material_set_items)
+
+    @classmethod
+    def poll(cls, context):
+        return material_sets.host_of(context.object) is not None
+
+    def execute(self, context):
+        material_sets.apply(material_sets.host_of(context.object), self.material_set)
+        return {'FINISHED'}
+
+
+_preset_items = []  # Kept alive while the search popup is open
+
+
+def _paint_preset_items(self, context):
+    host = material_sets.host_of(context.object)
+    _preset_items[:] = [(name, name, "") for name in material_sets.presets(host)] if host else []
+    return _preset_items
+
+
+class PaintPreset(bpy.types.Operator):
+    """Colour this paint zone with one of the game's colours"""
+    bl_idname = "object.cryengine_paint_preset"
+    bl_label = "Paint Colour"
+    bl_options = {'REGISTER', 'UNDO'}
+    bl_property = "preset"
+    zone: StringProperty(options={'HIDDEN'})
+    preset: EnumProperty(name="Colour", items=_paint_preset_items)
+
+    @classmethod
+    def poll(cls, context):
+        host = material_sets.host_of(context.object)
+        return host is not None and bool(material_sets.presets(host))
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        material_sets.set_paint(material_sets.host_of(context.object), self.zone, self.preset)
+        return {'FINISHED'}
+
+
+class MaterialSetsPanel(bpy.types.Panel):
+    bl_label = "Material Sets"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return material_sets.host_of(context.object) is not None
+
+    def draw(self, context):
+        host = material_sets.host_of(context.object)
+        self.layout.label(text=host.name)
+        self.layout.operator_menu_enum(ApplyMaterialSet.bl_idname, "material_set", text=material_sets.current(host))
+        for zone, socket in material_sets.paint_zones(host):
+            row = self.layout.row(align=True)
+            row.prop(socket, "default_value", text=zone)
+            row.operator(PaintPreset.bl_idname, text="", icon='COLOR').zone = zone
+
+
 def menu_func_mech_import(self, context):
     self.layout.operator(MechImporter.bl_idname, text="Import Mech")
 
@@ -936,6 +1014,9 @@ classes = (
      MechRigPanel,
      SCLightState,
      SCShipPanel,
+     ApplyMaterialSet,
+     PaintPreset,
+     MaterialSetsPanel,
      MessageOperator
  )
 

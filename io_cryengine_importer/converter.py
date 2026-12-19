@@ -102,10 +102,10 @@ def conversion_reason(source_path, usda_path, minimum=MINIMUM_VERSION):
 CONVERT_BATCH = 100  # Files per converter run: it converts many at once, each combining its textures
 
 
-def run_converter(command, sources, gamedir, progress=None, batch=CONVERT_BATCH):
+def run_converter(command, sources, gamedir, progress=None, batch=CONVERT_BATCH, arguments=()):
     """Convert sources (.cgf/.cga paths) to .usda next to them, in converter runs of batch files
     (a run of a thousand ran out of memory), combining the split .dds textures their materials
-    use (-ut) in place. progress(n) is called as each file is reported converted. Returns (converted,
+    use (-ut) in place, with arguments added to each run. progress(n) is called as each file is reported converted. Returns (converted,
     failed): a source counts as converted if its .usda was written during the run,
     since the converter exits non-zero when any one file fails. Raises OSError if
     the converter can't be started."""
@@ -118,7 +118,7 @@ def run_converter(command, sources, gamedir, progress=None, batch=CONVERT_BATCH)
         for start in range(0, len(sources), batch):
             with open(listfile, "w", encoding="utf-8") as f:
                 f.write("\n".join(sources[start:start + batch]) + "\n")
-            process = subprocess.Popen([*command, "@" + listfile, "-usd", "-ut", "-gamedir", gamedir],
+            process = subprocess.Popen([*command, "@" + listfile, "-usd", "-ut", "-gamedir", gamedir, *arguments],
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             for line in process.stdout:
                 if line.startswith("Converted:"):

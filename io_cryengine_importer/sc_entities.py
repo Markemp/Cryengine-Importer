@@ -110,15 +110,22 @@ def is_hull_internal(entry):
 
 def ship_models(model, loadout):
     """The models a ship import needs, its own first, each once, in loadout order."""
-    models = [model.geometry] if model else []
+    return list(dict.fromkeys(geometry for geometry, _ in _models(model, loadout)))
 
-    def walk(entries):
-        for entry in entries:
-            if entry.geometry and entry.geometry not in models:
-                models.append(entry.geometry)
-            walk(entry.entries)
-    walk(loadout)
-    return models
+
+def model_materials(model, loadout):
+    """{model: the .mtl DataForge names for it} for the ship's and its items' models that have one."""
+    return {geometry: material for geometry, material in _models(model, loadout) if material}
+
+
+def _models(model, loadout):
+    """(geometry, DataForge .mtl or "") of the ship and every item with a model, in loadout order."""
+    if model and model.geometry:
+        yield model.geometry, model.material
+    for entry in loadout:
+        if entry.geometry:
+            yield entry.geometry, entry.material
+        yield from _models(None, entry.entries)
 
 
 def entity_model(dcb, name_or_id):

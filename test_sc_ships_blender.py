@@ -655,6 +655,17 @@ for line in open(listfile, encoding="utf-8"):
         print("Converted: " + source, flush=True)
 """
 
+RECORDING_CONVERTER = """
+import sys
+args = sys.argv[1:]
+listfile = next(a[1:] for a in args if a.startswith("@"))
+sources = [line.strip() for line in open(listfile, encoding="utf-8") if line.strip()]
+extra = args[args.index("-gamedir") + 2:]
+gamedir = args[args.index("-gamedir") + 1]
+with open(gamedir + "/runs.txt", "a", encoding="utf-8") as f:
+    f.write(" ".join(sources + extra) + "\\n")
+"""
+
 
 class TestConversion(ShipTestCase):
     """The converter stand-in writes <model>.usda from <model>.fixture."""
@@ -667,6 +678,17 @@ class TestConversion(ShipTestCase):
             f.write(FAKE_CONVERTER)
         self.run_import(converter=[sys.executable, script])
         self.assertEqual(1, len(self.on_port("hardpoint_class_2")))
+
+    def test_a_model_with_made_up_materials_is_converted_again_with_its_items_dataforge_mtl(self):
+        # The gatling's .usda has placeholders (its model names a .mtl that isn't there); DataForge names gats.mtl.
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(RECORDING_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        with open(os.path.join(self.game, "runs.txt"), encoding="utf-8") as f:
+            runs = f.read().splitlines()
+        self.assertEqual([f"{os.path.normpath(os.path.join(self.game, GATLING))}.cga "
+                          "-mtl Objects/Spaceships/Weapons/GATS/gats.mtl"], runs)
 
     def test_without_a_converter_says_how_many(self):
         os.remove(os.path.join(self.game, GATLING) + ".usda")
@@ -700,7 +722,7 @@ class TestSocpakImport(ShipTestCase):
 
     def game_data(self):
         g = super().game_data()
-        g.entity("Door_RN", DOOR_ID, g.model(DOOR + ".cga"))
+        g.entity("Door_RN", DOOR_ID, g.model(DOOR + ".cga", "Objects/Doors/door_red.mtl"))
         return g
 
     def setUp(self):
@@ -813,6 +835,16 @@ class TestSocpakImport(ShipTestCase):
             f.write(FAKE_CONVERTER)
         self.run_socpak(converter=[sys.executable, script])
         self.assertEqual(1, len(self.meshes("elevator")))
+
+    def test_an_entity_with_made_up_materials_is_converted_again_with_its_classs_dataforge_mtl(self):
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(RECORDING_CONVERTER)
+        self.run_socpak(converter=[sys.executable, script])
+        with open(os.path.join(self.game, "runs.txt"), encoding="utf-8") as f:
+            runs = f.read().splitlines()
+        self.assertEqual([f"{os.path.normpath(os.path.join(self.game, DOOR))}.cga -mtl Objects/Doors/door_red.mtl"],
+                         runs)
 
 
 if __name__ == "__main__":

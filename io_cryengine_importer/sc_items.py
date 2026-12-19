@@ -9,7 +9,7 @@ import os
 
 from mathutils import Euler, Matrix
 
-from . import character_import, constants, materials, sc_entities, utilities
+from . import character_import, constants, conversion, converter as cry_converter, materials, sc_entities, utilities
 
 PORT_PROPERTY = "sc_item_port"  # The port an item fills, on each object placed there
 
@@ -101,6 +101,35 @@ def import_model(basedir, game_path, name, collection, report, material="", help
     if material:
         materials.apply_mtl_to_placeholders(usda, meshes, material, constants.texture_extension)
     return imported
+
+
+def convert_models(basedir, game_paths, mtls, converter, report):
+    """Convert the models at game_paths whose .usda is missing or outdated. Then convert again, with
+    the .mtl DataForge names for it (mtls: {game path: .mtl}), each model whose .usda came out with
+    made-up materials (its own .mtl isn't there), so the converter writes that .mtl's materials and
+    combines its textures; one run per .mtl, since the converter's -mtl applies to a whole run."""
+    sources = model_sources(basedir, game_paths)
+    minimum = cry_converter.SC_MINIMUM_VERSION
+    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, usda_path(s), minimum)],
+                              basedir, converter, report, minimum)
+    if not converter:
+        return
+    runs = {}
+    for game_path, mtl in mtls.items():
+        source = os.path.normpath(os.path.join(basedir, game_path))
+        if not game_path.lower().endswith(".cdf") and _has_placeholders(usda_path(source)):
+            runs.setdefault(mtl, []).append(source)
+    for mtl, todo in sorted(runs.items()):
+        conversion.convert_models(todo, basedir, converter, report, minimum, ["-mtl", mtl])
+
+
+def _has_placeholders(usda):
+    """Whether the .usda holds materials the converter made up for a .mtl it couldn't find."""
+    try:
+        with open(usda, encoding="utf-8", errors="replace") as f:
+            return bool(materials.placeholder_sources(f.read(), ""))
+    except OSError:
+        return False
 
 
 def model_sources(basedir, game_paths):

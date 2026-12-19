@@ -14,8 +14,7 @@ from dataclasses import dataclass
 
 import bpy
 
-from . import (conversion, converter as cry_converter, instancing, placements, sc_entities, sc_items, sc_lights, socpak,
-               utilities)
+from . import instancing, placements, sc_entities, sc_items, sc_lights, socpak, utilities
 from .collections import _find_layer_collection
 from .placements import Placement
 from .prefabs import override_mtl_path
@@ -45,6 +44,12 @@ class Container:
         return ([b.model for b in self.brushes]
                 + [m for e in self.entities
                    for m in sc_entities.ship_models(sc_entities.EntityModel(e.geometry, "", ""), e.items)])
+
+    def materials(self):
+        """{model: the .mtl DataForge names for it} for its entities and their items."""
+        return {m: mtl for e in self.entities
+                for m, mtl in sc_entities.model_materials(sc_entities.EntityModel(e.geometry, e.material, ""),
+                                                           e.items).items()}
 
 
 def read_container(dcb, path, file, lights=True, classes=None):
@@ -151,10 +156,8 @@ def import_socpak(path, basedir, report, dcb=None, converter=None, children=True
     tree = _read_tree(dcb, path, os.path.relpath(path, basedir).replace("\\", "/"), basedir, report, children,
                       lights)
     models = {m for container, _, _ in tree for m in container.models()}
-    sources = sc_items.model_sources(basedir, sorted(models))
-    minimum = cry_converter.SC_MINIMUM_VERSION
-    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, sc_items.usda_path(s), minimum)],
-                              basedir, converter, report, minimum)
+    mtls = {m: mtl for container, _, _ in tree for m, mtl in container.materials().items()}
+    sc_items.convert_models(basedir, sorted(models), mtls, converter, report)
 
     stem = os.path.splitext(os.path.basename(path))[0]
     root = bpy.data.collections.new(stem)

@@ -4,6 +4,9 @@ A container's brushes go in its collection, as Geometry Nodes instances or as ob
 entities it places (doors, seats, props) in an "Entities" child collection, as instances too
 except an entity whose class has items of its own (a cabinet's extinguisher), which comes in as
 objects carrying them; its lights in a "Lights" child collection (see sc_lights).
+
+A .socpak imported on its own (import_socpak) comes in under an empty named after it, with its
+child containers in nested collections, as objects or, past placements.INSTANCES_THRESHOLD, instances.
 """
 
 import os
@@ -11,7 +14,7 @@ from dataclasses import dataclass
 
 import bpy
 
-from . import instancing, sc_entities, sc_items, sc_lights, socpak
+from . import conversion, converter as cry_converter, instancing, placements, sc_entities, sc_items, sc_lights, socpak
 from .collections import _find_layer_collection
 from .placements import Placement
 from .prefabs import override_mtl_path
@@ -136,3 +139,72 @@ def place_container(dcb, container, collection, where, parent, prototypes, based
         for light in container.lights:
             hang(sc_lights.make_light(light, target), where @ instancing.to_matrix(light.matrix) @ sc_lights.AIM)
     return count, len(container.lights)
+
+
+def import_socpak(path, basedir, report, dcb=None, converter=None, children=True, lights=True):
+    """Import the .socpak at path (under the game folder basedir) and, if children, the containers
+    it places, recursively. dcb (the DataForge database, or None) gives entities their class's model
+    and items. converter (a command list) first converts the models whose .usda is missing or
+    outdated. Returns the root empty's name."""
+    tree = _read_tree(dcb, path, os.path.relpath(path, basedir).replace("\\", "/"), basedir, report, children,
+                      lights)
+    models = {m for container, _, _ in tree for m in container.models()}
+    sources = sorted({os.path.normpath(os.path.join(basedir, m)) for m in models})
+    minimum = cry_converter.SC_MINIMUM_VERSION
+    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, sc_items.usda_path(s), minimum)],
+                              basedir, converter, report, minimum)
+
+    stem = os.path.splitext(os.path.basename(path))[0]
+    root = bpy.data.collections.new(stem)
+    bpy.context.scene.collection.children.link(root)
+    host = bpy.data.objects.new(stem, None)
+    root.objects.link(host)
+    count = sum(len(c.brushes) + sum(not e.items for e in c.entities) for c, _, _ in tree)
+    instances = placements.use_instances('AUTO', count)
+    prototypes = Prototypes(root, basedir, report)
+    collections = {-1: None}
+    for index, (container, matrix, parent_index) in enumerate(tree):
+        if parent_index < 0:
+            collection = root
+        else:
+            collection = bpy.data.collections.new(os.path.splitext(os.path.basename(container.file))[0])
+            collections[parent_index].children.link(collection)
+        collections[index] = collection
+        placed, lit = place_container(dcb, container, collection, instancing.to_matrix(matrix),
+                                      lambda obj: setattr(obj, "parent", host), prototypes, basedir, report, instances)
+        if lit:
+            host[sc_lights.STATE_PROPERTY] = "default"
+        report.add_imported(f"{collection.name} ({placed} objects, {lit} lights)")
+    prototypes.report_missing()
+    return host.name
+
+
+def _read_tree(dcb, path, file, basedir, report, children, lights):
+    """[(Container, 3x4 matrix in the root's space, parent's index or -1)], parents first."""
+    tree, classes, pending = [], {}, [(path, file, placements.IDENTITY, -1)]
+    while pending:
+        path, file, matrix, parent = pending.pop(0)
+        container = read_container(dcb, path, file, lights, classes)
+        tree.append((container, matrix, parent))
+        for child in container.children if children else ():
+            child_path = _find_file(basedir, child.file)
+            if child_path is None:
+                report.add_warning(f"{child.file}: child container not found")
+            else:
+                pending.append((child_path, child.file, placements.multiply(matrix, child.matrix), len(tree) - 1))
+    return tree
+
+
+def _find_file(basedir, game_path):
+    """game_path under basedir, matching case as the game does not; None if it isn't there."""
+    path = basedir
+    for part in game_path.split("/"):
+        exact = os.path.join(path, part)
+        if os.path.exists(exact):
+            path = exact
+            continue
+        found = next((e for e in os.listdir(path) if e.lower() == part.lower()), None) if os.path.isdir(path) else None
+        if found is None:
+            return None
+        path = os.path.join(path, found)
+    return path

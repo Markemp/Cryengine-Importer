@@ -12,7 +12,8 @@ default_texture_file = os.path.join(os.path.dirname(os.path.realpath(__file__)),
 DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
 SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
 
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint')
+# blend: an Illum blend layer's BlendFactor, BlendFalloff and BlendLayer2Tiling
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend')
 
 
 def _color(text):
@@ -42,7 +43,8 @@ def read_material(material_xml, mtl=None):
     skin_colors = tuple(_color(params[p]) if p in params else DEFAULT_SKIN_COLOR for p in SKIN_COLOR_PARAMS)
     return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
                         _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
-                        float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")))
+                        float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")),
+                        tuple(float(params.get(p, 1)) for p in ("BlendFactor", "BlendFalloff", "BlendLayer2Tiling")))
 
 def _from_mtl(file, mtl):
     """file with a leading ./ (KCD2: most of its .mtls) put in mtl's folder."""
@@ -442,6 +444,10 @@ def build_material(material, info, file_extension, paint=None):
             mask = _image(tree, textures["SubSurface"], file_extension, 'Non-Color', (-900, 900))
             base = _node(tree, 'ShaderNodeGroup', {0: base, 1: mask.outputs['Color']},
                          node_tree=paint, location=(-250, 700)).outputs[0]
+    layer = _blend_layer(tree, info, file_extension) if isinstance(base, bpy.types.NodeSocket) else None
+    if layer is not None:
+        base = _node(tree, 'ShaderNodeMix', {0: layer.factor, 6: base, 7: layer.diffuse}, data_type='RGBA',
+                     location=(-120, 600)).outputs[2]
     if isinstance(base, tuple):
         bsdf.inputs['Base Color'].default_value = base
     else:
@@ -454,9 +460,56 @@ def build_material(material, info, file_extension, paint=None):
         for output, target in (("IOR", "IOR"), ("Tint", "Specular Tint"), ("Roughness", "Roughness")):
             tree.links.new(group.outputs[output], bsdf.inputs[target])
     if "Bumpmap" in textures:
-        normal = _image(tree, textures["Bumpmap"], file_extension, 'Non-Color', (-900, -100))
-        group = _node(tree, 'ShaderNodeGroup', {0: normal.outputs['Color']}, node_tree=normal_group(), location=(-250, -100))
+        normal = _image(tree, textures["Bumpmap"], file_extension, 'Non-Color', (-900, -100)).outputs['Color']
+        if layer is not None and layer.normal is not None:
+            normal = _node(tree, 'ShaderNodeMix', {0: layer.factor, 6: normal, 7: layer.normal}, data_type='RGBA',
+                           location=(-500, -100)).outputs[2]
+        group = _node(tree, 'ShaderNodeGroup', {0: normal}, node_tree=normal_group(), location=(-250, -100))
         tree.links.new(group.outputs[0], bsdf.inputs['Normal'])
+
+
+BlendLayer = namedtuple('BlendLayer', 'factor diffuse normal')
+BLEND_MASK = "displayOpacity"  # The vertex alpha that says where the second layer shows
+
+
+def _blend_layer(tree, info, file_extension):
+    """An Illum blend layer (%BLENDLAYER: MWO's snow and moss variants), or None: the second
+    layer's diffuse (Custom) and normal map ([1] Custom), tiled by BlendLayer2Tiling, and how
+    much of it shows (the shared "CryEngine Blend Layer" group). The Mech shader's blend layer
+    is a runtime damage/dirt layer, so it's left out."""
+    textures = info.textures
+    if info.shader != "illum" or "BLENDLAYER" not in info.flags or "Custom" not in textures:
+        return None
+    factor, falloff, tiling = info.blend
+    uv = _node(tree, 'ShaderNodeMapping', {'Vector': _node(tree, 'ShaderNodeTexCoord').outputs['UV'],
+                                           'Scale': (tiling,) * 3}, location=(-1300, 1000)).outputs[0]
+    diffuse = _image(tree, textures["Custom"], file_extension, 'sRGB', (-900, 1100))
+    tree.links.new(uv, diffuse.inputs['Vector'])
+    normal = None
+    if "[1] Custom" in textures:
+        normal = _image(tree, textures["[1] Custom"], file_extension, 'Non-Color', (-900, -400))
+        tree.links.new(uv, normal.inputs['Vector'])
+        normal = normal.outputs['Color']
+    mask = _node(tree, 'ShaderNodeAttribute', attribute_name=BLEND_MASK, location=(-900, 1400)).outputs['Fac']
+    group = _node(tree, 'ShaderNodeGroup', {"Mask": mask, "Factor": factor, "Falloff": falloff,
+                                           "Along Z": 1.0 if "BLENDLAYER_BLENDALONGZ" in info.flags else 0.0},
+                  node_tree=blend_layer_group(), location=(-550, 1300))
+    return BlendLayer(group.outputs[0], diffuse.outputs['Color'], normal)
+
+
+def blend_layer_group():
+    """How much of an Illum blend layer shows: vertex alpha raised to Falloff, scaled by Factor;
+    with Along Z only on surfaces facing up. An approximation of the engine's blend (its shader
+    source isn't available), kept in one group so it can be tuned in one place."""
+    def build(tree, given, result):
+        up = _math(tree, 'MAXIMUM', _node(tree, 'ShaderNodeSeparateXYZ',
+                                          {0: _node(tree, 'ShaderNodeNewGeometry').outputs['Normal']}).outputs['Z'])
+        facing = _math(tree, 'ADD', 1.0, _math(tree, 'MULTIPLY', given["Along Z"], _math(tree, 'SUBTRACT', up, 1.0)))
+        shown = _math(tree, 'POWER', _math(tree, 'MULTIPLY', given["Mask"], facing), given["Falloff"])
+        tree.links.new(_math(tree, 'MULTIPLY', shown, given["Factor"], clamp=True), result["Factor"])
+    return _group("CryEngine Blend Layer", [("Mask", 'NodeSocketFloat'), ("Along Z", 'NodeSocketFloat'),
+                                            ("Factor", 'NodeSocketFloat'), ("Falloff", 'NodeSocketFloat')],
+                  [("Factor", 'NodeSocketFloat')], build)
 
 
 def build_glass(material, info, file_extension):

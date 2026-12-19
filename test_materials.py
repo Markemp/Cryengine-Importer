@@ -50,6 +50,12 @@ class TestReadMaterial(unittest.TestCase):
     def read(self, xml):
         return read_material(ET.fromstring(xml))
 
+    def test_a_blend_layers_factor_falloff_and_tiling(self):
+        info = self.read('<Material Shader="Illum" StringGenMask="%BLENDLAYER"><PublicParams BlendFactor="8" '
+                         'BlendFalloff="32" BlendLayer2Tiling="4"/></Material>')
+        self.assertEqual((8.0, 32.0, 4.0), info.blend)
+        self.assertEqual((1.0, 1.0, 1.0), self.read('<Material Shader="Illum"/>').blend)
+
     def test_shader_name_is_lowercased(self):
         for name in ("MechCockpit", "Mechcockpit", "mechcockpit"):
             self.assertEqual(self.read(f'<Material Shader="{name}"/>').shader, "mechcockpit")

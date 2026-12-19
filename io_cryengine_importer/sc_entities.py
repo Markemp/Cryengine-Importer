@@ -210,6 +210,8 @@ def game_path(path):
     """Game-relative with forward slashes. A few records write paths from the SC root (Data/...),
     one .soc even data/data/... (the Carrack's captain's monitor)."""
     path = path.replace("\\", "/")
+    while "//" in path:  # A container's Designer brushes: <container>//Brush/designer_N.cgf
+        path = path.replace("//", "/")
     while path.lower().startswith("data/"):
         path = path[5:]
     return path

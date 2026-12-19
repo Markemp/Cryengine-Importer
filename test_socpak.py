@@ -28,8 +28,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.socpak import (LightState, SocChild, container_children, read_socpak, SocEntity, soc_brushes,
-                                          soc_entities, soc_lights)
+from io_cryengine_importer.socpak import (LightState, SocChild, container_children, extract_meshes, read_socpak, SocEntity,
+                                          soc_brushes, soc_entities, soc_lights)
 
 from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, entities, instance_record, soc_file, write_socpak
 
@@ -59,6 +59,41 @@ class ReadSocpakTests(unittest.TestCase):
     def test_other_files_on_request(self):
         files = read_socpak(self.path, (".dds",))
         self.assertEqual({"front/cubemaps/probe_cm.dds": b"DDS cubemap data"}, files)
+
+
+class ExtractMeshesTests(unittest.TestCase):
+    """A container's Designer brushes are meshes inside it: front/brush/designer_N.cgf, with a .cgfm."""
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.folder.name, "front.socpak")
+        write_socpak(self.path, {"front.soc": b"CrCh", "front/brush/designer_7.cgf": b"mesh",
+                                 "front/brush/designer_7.cgfm": b"mesh more", "front/cubemaps/probe_cm.dds": b"DDS"})
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def brush(self, name):
+        return os.path.join(self.folder.name, "front", "brush", name)
+
+    def test_its_meshes_are_written_beside_it(self):
+        written = extract_meshes(self.path)
+        self.assertEqual(sorted([self.brush("designer_7.cgf"), self.brush("designer_7.cgfm")]), sorted(written))
+        with open(self.brush("designer_7.cgfm"), "rb") as f:
+            self.assertEqual(b"mesh more", f.read())
+        self.assertFalse(os.path.exists(os.path.join(self.folder.name, "front", "cubemaps")))
+
+    def test_meshes_already_there_are_left_alone(self):
+        os.makedirs(os.path.dirname(self.brush("designer_7.cgf")))
+        with open(self.brush("designer_7.cgf"), "wb") as f:
+            f.write(b"converted earlier")
+        self.assertEqual([self.brush("designer_7.cgfm")], extract_meshes(self.path))
+        with open(self.brush("designer_7.cgf"), "rb") as f:
+            self.assertEqual(b"converted earlier", f.read())
+
+    def test_an_entry_reaching_outside_its_folder_is_not_written(self):
+        write_socpak(self.path, {"front.soc": b"CrCh", "../evil.cgf": b"x"})
+        self.assertEqual([], extract_meshes(self.path))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.folder.name), "evil.cgf")))
 
 
 class SocBrushesTests(unittest.TestCase):
@@ -128,6 +163,10 @@ class SocEntitiesTests(unittest.TestCase):
         self.assertEqual("objects/props/notebook.cgf", notebook.geometry)
         brush, = soc_brushes(soc_file(["Data/objects/a.cgf"], [brush_record(0, IDENTITY)]))
         self.assertEqual("objects/a.cgf", brush.model)
+
+    def test_a_designer_brushs_doubled_slash_is_collapsed(self):
+        brush, = soc_brushes(soc_file(["ObjectContainers/PU/hangar//Brush/designer_72.cgf"], [brush_record(0, IDENTITY)]))
+        self.assertEqual("ObjectContainers/PU/hangar/Brush/designer_72.cgf", brush.model)
 
     def test_only_top_level_entities_count(self):
         # An area shape lists the entities inside it by id

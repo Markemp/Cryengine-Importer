@@ -708,6 +708,20 @@ class TestSocpakImport(ShipTestCase):
         self.assertNotIn("hangar Entities", bpy.data.collections)
         self.assertEqual(2, len(self.meshes("hangar")))
 
+    def test_its_designer_brushes_are_unpacked_beside_it(self):
+        # Meshes stored in the .socpak itself, named <container>//Brush/designer_N.cgf by its brushes
+        write_socpak(os.path.join(self.game, HANGAR), {
+            "hangar.soc": soc_file(["ObjectContainers/PU/hangar//Brush/designer_1.cgf"], [brush_record(0, IDENTITY)]),
+            "hangar/brush/designer_1.cgf": b"designer mesh"})
+        brush = os.path.join(self.game, "ObjectContainers", "PU", "hangar", "brush", "designer_1")
+        os.makedirs(os.path.dirname(brush))
+        with open(brush + ".usda", "w", encoding="utf-8") as f:  # converted when it was last unpacked
+            f.write(model_usda("designer_1"))
+        self.run_socpak()
+        self.assertTrue(os.path.isfile(brush + ".cgf"))
+        self.assertEqual(1, len(self.meshes("hangar")))
+        self.assertEqual([], self.report.skipped)
+
     def test_the_prefab_importer_takes_a_socpak_with_dataforge_and_its_options(self):
         from unittest import mock
         import io_cryengine_importer as addon

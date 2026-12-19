@@ -49,8 +49,10 @@ class Container:
 def read_container(dcb, path, file, lights=True, classes=None):
     """The Container at path (file: its game path). Entity classes come from the DataForge
     database dcb (None: only entities naming their own model, without items); classes caches
-    them across calls. Entities with no model (sounds, rooms, shapes: most of them) are left out."""
+    them across calls. Entities with no model (sounds, rooms, shapes: most of them) are left out.
+    The meshes the .socpak holds itself (Designer brushes) are unpacked beside it for converting."""
     classes = {} if classes is None else classes
+    socpak.extract_meshes(path)
     files = socpak.read_socpak(path)
     socs = [data for name, data in files.items() if name.lower().endswith(".soc")]
     stem = os.path.splitext(os.path.basename(path))[0].lower()

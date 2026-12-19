@@ -273,7 +273,8 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
     )
     convert_models: BoolProperty(
         name="Convert Models",
-        description="Star Citizen .socpak: convert the models whose .usda is missing or from an older converter",
+        description="Convert the models whose .usda is missing or from an older converter "
+                    "with Cryengine Converter (set in the add-on preferences, or found automatically)",
         default=True)
     child_containers: BoolProperty(
         name="Child Containers",
@@ -315,7 +316,7 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
                 path=self.filepath)
             self.report({report.severity}, report.summary())
             return {'FINISHED'}
-        keywords = self.as_keywords(ignore=("texture_type", "convert_models", "child_containers", "lights", 
+        keywords = self.as_keywords(ignore=("texture_type", "child_containers", "lights", 
                                             "filter_glob",
                                             "path_mode",
                                             "filepath",
@@ -338,9 +339,9 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         row.prop(self, "texture_type", expand = True)
         row = layout.row(align=True)
         row.prop(self, "auto_save_file")
+        layout.prop(self, "convert_models")
         box = layout.box()
         box.label(text="Star Citizen .socpak")
-        box.prop(self, "convert_models")
         box.prop(self, "child_containers")
         box.prop(self, "lights")
 

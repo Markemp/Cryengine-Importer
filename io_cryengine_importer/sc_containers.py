@@ -14,7 +14,8 @@ from dataclasses import dataclass
 
 import bpy
 
-from . import conversion, converter as cry_converter, instancing, placements, sc_entities, sc_items, sc_lights, socpak
+from . import (conversion, converter as cry_converter, instancing, placements, sc_entities, sc_items, sc_lights, socpak,
+               utilities)
 from .collections import _find_layer_collection
 from .placements import Placement
 from .prefabs import override_mtl_path
@@ -189,24 +190,9 @@ def _read_tree(dcb, path, file, basedir, report, children, lights):
         container = read_container(dcb, path, file, lights, classes)
         tree.append((container, matrix, parent))
         for child in container.children if children else ():
-            child_path = _find_file(basedir, child.file)
+            child_path = utilities.find_file(basedir, child.file)
             if child_path is None:
                 report.add_warning(f"{child.file}: child container not found")
             else:
                 pending.append((child_path, child.file, placements.multiply(matrix, child.matrix), len(tree) - 1))
     return tree
-
-
-def _find_file(basedir, game_path):
-    """game_path under basedir, matching case as the game does not; None if it isn't there."""
-    path = basedir
-    for part in game_path.split("/"):
-        exact = os.path.join(path, part)
-        if os.path.exists(exact):
-            path = exact
-            continue
-        found = next((e for e in os.listdir(path) if e.lower() == part.lower()), None) if os.path.isdir(path) else None
-        if found is None:
-            return None
-        path = os.path.join(path, found)
-    return path

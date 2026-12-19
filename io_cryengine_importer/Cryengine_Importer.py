@@ -933,9 +933,9 @@ def import_character_animations(context, armature, databases, in_place=False):
 
 
 def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                  auto_generate_preview=False, path):
-    """Import a Cryengine PrefabsLibrary XML. Materials the converter tagged
-    with their .mtl are rebuilt from it, using .tif or .dds textures."""
+                  auto_generate_preview=False, convert_models=True, path):
+    """Import a Cryengine PrefabsLibrary XML, converting its models first if convert_models.
+    Materials the converter tagged with their .mtl are rebuilt from it, using .tif or .dds textures."""
     report = ImportReport()
     basedir = get_base_dir(path)
     if basedir is None:
@@ -947,7 +947,17 @@ def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     constants.basedir = basedir
     constants.texture_extension = ".tif" if use_tif else ".dds"
 
-    library_name = prefabs.import_prefab_library(path, basedir, report)
+    # Star Citizen (its Game2.dcb in the game folder) needs a newer converter's output
+    minimum = (cry_converter.SC_MINIMUM_VERSION if os.path.isfile(os.path.join(basedir, "Game2.dcb"))
+               else cry_converter.MINIMUM_VERSION)
+    converter = converter_command(context, report, minimum=minimum) if convert_models else None
+    dcb_path = os.path.join(basedir, "Game2.dcb")
+    dcb = dataforge.open_dataforge(dcb_path) if os.path.isfile(dcb_path) else None
+    try:
+        library_name = prefabs.import_prefab_library(path, basedir, report, converter=converter, minimum=minimum, dcb=dcb)
+    finally:
+        if dcb is not None:
+            dcb.close()
 
     if auto_save_file and library_name is not None:
         save_file(path)

@@ -322,3 +322,18 @@ def assign_submaterials(obj, materials, fallback=None):
             obj.data.materials[i] = materials[name]
         elif i == 0 and fallback is not None:
             obj.data.materials[0] = fallback
+
+
+def find_file(basedir, game_path):
+    """game_path under basedir, matching case as the game does not; None if it isn't there."""
+    path = basedir
+    for part in game_path.split("/"):
+        exact = os.path.join(path, part)
+        if os.path.exists(exact):
+            path = exact
+            continue
+        found = next((e for e in os.listdir(path) if e.lower() == part.lower()), None) if os.path.isdir(path) else None
+        if found is None:
+            return None
+        path = os.path.join(path, found)
+    return path

@@ -20,7 +20,10 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.prefabs import _parse_object, override_mtl_path
+import tempfile
+from io_cryengine_importer.prefabs import (ParsedPrefab, _parse_object, archetype_classes, expand_references,
+                                         override_mtl_path, resolve_archetypes)
+from io_cryengine_importer.placements import flatten
 
 FLOODLIGHT_BRUSH = """<Object Type="Brush" Name="rivercity_military_base_building_a_11"
     Id="{B58BEEC3}" Pos="4.27,3.15,0" Rotate="1,0,0,0"
@@ -45,6 +48,117 @@ class TestBrushMaterialOverride(unittest.TestCase):
 
     def test_no_override(self):
         self.assertIsNone(override_mtl_path(None))
+
+
+
+
+def prefab(library, name, guid, *objects):
+    return ParsedPrefab(id=guid, name=name, library=library, objects=[_parse_object(ET.fromstring(o)) for o in objects])
+
+
+def reference(name, guid, pos="0,0,0", ident="{REF1}"):
+    return (f'<Object Type="Prefab" Name="ref" Id="{ident}" Pos="{pos}" Rotate="1,0,0,0" PrefabGUID="{guid}" '
+            f'PrefabName="{name}"/>')
+
+
+CRATE = '<Object Type="Brush" Name="crate" Id="{C1}" Pos="1,0,0" Rotate="1,0,0,0" Prefab="objects/crate.cgf"/>'
+PAD = prefab("ACLandingPad", "LandingPad.base", "{PAD}", CRATE)
+
+
+class TestNestedPrefabs(unittest.TestCase):
+    """SC prefabs place other prefabs: Type="Prefab" with PrefabGUID and PrefabName (<library>.<prefab>)."""
+
+    def no_library(self, name):
+        self.fail(f"loaded {name}")
+
+    def test_a_reference_places_the_prefab_it_names_relative_to_itself(self):
+        hangar = prefab("ACLandingPad", "hangar", "{H}", reference("ACLandingPad.LandingPad.base", "{PAD}", "0,10,0"))
+        expanded, _ = expand_references([hangar, PAD], self.no_library)
+        placements, _ = flatten(expanded[0].objects)
+        self.assertEqual(["objects/crate.cgf"], [p.mesh for p in placements])
+        self.assertEqual((1, 10, 0), placements[0].matrix[3::4])
+
+    def test_a_prefab_in_another_library_is_loaded_by_the_name_its_reference_gives(self):
+        hangar = prefab("Hangars", "hangar", "{H}", reference("ACLandingPad.LandingPad.base", "{PAD}"))
+        loaded = []
+        expanded, missing = expand_references([hangar], lambda name: loaded.append(name) or [PAD])
+        self.assertEqual((["ACLandingPad"], []), (loaded, missing))
+        self.assertEqual(1, len(flatten(expanded[0].objects)[0]))
+
+    def test_a_reference_whose_guid_is_unknown_is_found_by_name(self):
+        hangar = prefab("ACLandingPad", "hangar", "{H}", reference("ACLandingPad.LandingPad.base", "{STALE}"))
+        expanded, missing = expand_references([hangar, PAD], self.no_library)
+        self.assertEqual(1, len(flatten(expanded[0].objects)[0]))
+
+    def test_a_prefab_placed_twice_keeps_its_objects_apart(self):
+        hangar = prefab("ACLandingPad", "hangar", "{H}", reference("ACLandingPad.LandingPad.base", "{PAD}", "0,10,0"),
+                        reference("ACLandingPad.LandingPad.base", "{PAD}", "0,20,0", ident="{REF2}"))
+        expanded, _ = expand_references([hangar, PAD], self.no_library)
+        self.assertEqual([(1, 10, 0), (1, 20, 0)], [p.matrix[3::4] for p in flatten(expanded[0].objects)[0]])
+
+    def test_references_nest(self):
+        outer = prefab("ACLandingPad", "outer", "{O}", reference("ACLandingPad.hangar", "{H}", "100,0,0"))
+        hangar = prefab("ACLandingPad", "hangar", "{H}", reference("ACLandingPad.LandingPad.base", "{PAD}", "0,10,0"))
+        expanded, _ = expand_references([outer, hangar, PAD], self.no_library)
+        self.assertEqual([(101, 10, 0)], [p.matrix[3::4] for p in flatten(expanded[0].objects)[0]])
+
+    def test_a_reference_that_cannot_be_found_or_loops_is_reported_and_left_empty(self):
+        loop = prefab("ACLandingPad", "loop", "{L}", reference("ACLandingPad.loop", "{L}"))
+        lost = prefab("ACLandingPad", "lost", "{X}", reference("Gone.thing", "{GONE}"))
+        expanded, missing = expand_references([loop, lost], lambda name: [])
+        self.assertEqual(["ACLandingPad.loop", "Gone.thing"], missing)
+        self.assertEqual([[], []], [flatten(p.objects)[0] for p in expanded])
+
+
+SHIP_ARCHETYPE = ('<Object Type="EntityArchetype" Name="ANVL.ANVL_Hornet_F7CM-002" Id="{E1}" Pos="58,55,36.5" '
+                  'Rotate="1,0,0,0" Prototype="{201F6921}" PrototypeName="DefaultSpaceShips.ORIG.ORIG_350r"/>')
+ARCHETYPE_LIBRARY = """<EntityPrototypeLibrary Name="DefaultSpaceShips">
+ <EntityPrototype Name="ORIG.ORIG_350r" Id="{201F6921}" Library="DefaultSpaceShips" Class="ORIG_350r"/>
+ <EntityPrototype Name="AEGS.AEGS_Gladius" Id="{743552FD}" Library="DefaultSpaceShips" Class="AEGS_Gladius"/>
+</EntityPrototypeLibrary>"""
+
+
+class TestEntityArchetypes(unittest.TestCase):
+    """SC prefabs place DataForge entities through archetypes: Libs/EntityArchetypes/<library>.xml
+    names each one's entity class; the class's model is placed."""
+
+    def test_a_library_maps_ids_and_full_names_to_classes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "DefaultSpaceShips.xml"), "w", encoding="utf-8") as f:
+                f.write(ARCHETYPE_LIBRARY)
+            classes = archetype_classes(folder)
+        self.assertEqual("ORIG_350r", classes["{201f6921}"])
+        self.assertEqual("AEGS_Gladius", classes["defaultspaceships.aegs.aegs_gladius"])
+
+    def test_no_folder_means_no_classes(self):
+        self.assertEqual({}, archetype_classes(os.path.join(tempfile.gettempdir(), "no_such_folder")))
+
+    def test_an_archetype_gets_its_class_model(self):
+        ship = prefab("Hangar", "hangar", "{H}", SHIP_ARCHETYPE)
+        resolved, missing = resolve_archetypes([ship], {"{201f6921}": "ORIG_350r"},
+                                               {"ORIG_350r": "objects/ships/orig_350r.cga"}.get)
+        placements, _ = flatten(resolved[0].objects)
+        self.assertEqual((["objects/ships/orig_350r.cga"], []), ([p.mesh for p in placements], missing))
+        self.assertEqual((58, 55, 36.5), placements[0].matrix[3::4])
+
+    def test_the_full_name_finds_the_class_when_the_id_does_not(self):
+        ship = prefab("Hangar", "hangar", "{H}", SHIP_ARCHETYPE)
+        resolved, _ = resolve_archetypes([ship], {"defaultspaceships.orig.orig_350r": "ORIG_350r"},
+                                         {"ORIG_350r": "ship.cga"}.get)
+        self.assertEqual(["ship.cga"], [p.mesh for p in flatten(resolved[0].objects)[0]])
+
+    def test_archetypes_inside_groups_and_references_are_resolved(self):
+        group = ('<Object Type="Group" Name="g" Id="{G}"><Objects>' + SHIP_ARCHETYPE + '</Objects></Object>')
+        resolved, _ = resolve_archetypes([prefab("Hangar", "hangar", "{H}", group)], {"{201f6921}": "ORIG_350r"},
+                                         {"ORIG_350r": "ship.cga"}.get)
+        self.assertEqual(["ship.cga"], [p.mesh for p in flatten(resolved[0].objects)[0]])
+
+    def test_an_archetype_without_a_class_or_model_is_named_as_missing(self):
+        nameless = '<Object Type="EntityArchetype" Name="x" Id="{E2}" Prototype="{0}" PrototypeName=""/>'
+        resolved, missing = resolve_archetypes([prefab("Hangar", "hangar", "{H}", SHIP_ARCHETYPE, nameless)],
+                                               {"{201f6921}": "ORIG_350r"}, lambda cls: None)
+        self.assertEqual(["DefaultSpaceShips.ORIG.ORIG_350r", "x"], missing)
+        self.assertEqual([], flatten(resolved[0].objects)[0])
 
 
 if __name__ == "__main__":

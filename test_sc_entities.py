@@ -24,7 +24,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from sc_fixtures import GATLING_ID, NO_REF, Game, gladius_game
 from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, ObjectContainer, default_loadout,
-                                               entity_model, is_hull_internal, item_ports, object_containers,
+                                               entity_model, is_hull_internal, item_ports, model_materials, object_containers,
                                                ship_models, ship_names, TintEntry, tint_palette)
 
 class EntityModelTests(unittest.TestCase):
@@ -185,6 +185,12 @@ class ModelsTests(unittest.TestCase):
                           "Objects/Spaceships/Missiles/misl_s02.cga",
                           "Objects/Spaceships/Coolers/cool_aegs_s01.cga"],
                          ship_models(entity_model(dcb, "AEGS_Gladius"), default_loadout(dcb, "AEGS_Gladius")))
+
+    def test_the_models_dataforge_names_a_material_for_give_it(self):
+        dcb = gladius_game()
+
+        self.assertEqual({"Objects/Spaceships/Weapons/GATS/gats_s3.cga": "Objects/Spaceships/Weapons/GATS/gats.mtl"},
+                         model_materials(entity_model(dcb, "AEGS_Gladius"), default_loadout(dcb, "AEGS_Gladius")))
 
 
 if __name__ == "__main__":

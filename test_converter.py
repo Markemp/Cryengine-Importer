@@ -201,6 +201,12 @@ class TestRunConverter(TempDirTestCase):
         self.assertTrue(args[0].startswith("@"))
         self.assertEqual(args[1:], ["-usd", "-ut", "-gamedir", self.dir])  # -ut: combine split .dds (KCD2) in place
 
+    def test_extra_arguments_go_to_every_run(self):
+        # -mtl <file>: Star Citizen items whose model names a .mtl that isn't there
+        run_converter(self.command, self.sources[:1], self.dir, arguments=["-mtl", "objects/a.mtl"])
+        with open(os.path.join(self.dir, "args.txt")) as f:
+            self.assertEqual(["-mtl", "objects/a.mtl"], f.read().split("\n")[-2:])
+
     def test_a_long_list_is_converted_in_runs_of_a_batch_each(self):
         # Each run converts several files at once, each combining its textures: a thousand in one run ran out of memory
         sources = self.sources + [self.write("objects/c.cgf", "c")]

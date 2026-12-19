@@ -8,8 +8,8 @@ import bpy
 from . import converter as cry_converter
 
 
-def convert_models(todo, basedir, converter, report, minimum=cry_converter.MINIMUM_VERSION):
-    """Convert todo (source paths), in runs of converter.CONVERT_BATCH. Without a converter, one
+def convert_models(todo, basedir, converter, report, minimum=cry_converter.MINIMUM_VERSION, arguments=()):
+    """Convert todo (source paths), in runs of converter.CONVERT_BATCH, with arguments added. Without a converter, one
     warning says how many need it. Failures are one warning; they import with
     their old .usda, or not at all if they have none."""
     if not todo:
@@ -22,7 +22,8 @@ def convert_models(todo, basedir, converter, report, minimum=cry_converter.MINIM
     window_manager = bpy.context.window_manager
     window_manager.progress_begin(0, len(todo))
     try:
-        converted, failed = cry_converter.run_converter(converter, todo, basedir, progress=window_manager.progress_update)
+        converted, failed = cry_converter.run_converter(converter, todo, basedir, progress=window_manager.progress_update,
+                                                       arguments=arguments)
     except OSError as e:
         report.add_warning(f"Cryengine Converter could not be started: {e}")
         return

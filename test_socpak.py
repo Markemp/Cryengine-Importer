@@ -28,7 +28,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.socpak import LightState, SocEntity, read_socpak, soc_brushes, soc_entities, soc_lights
+from io_cryengine_importer.socpak import (LightState, SocChild, container_children, read_socpak, SocEntity, soc_brushes,
+                                          soc_entities, soc_lights)
 
 from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, entities, instance_record, soc_file, write_socpak
 
@@ -169,6 +170,39 @@ class SocLightsTests(unittest.TestCase):
 
     def test_a_soc_without_entities_has_no_lights(self):
         self.assertEqual([], soc_lights(soc_file(["a.cgf"], [brush_record(0, IDENTITY)])))
+
+
+HANGAR_XML = b"""<ObjectContainer version="12" name="hangar_medfrnt_001">
+  <ChildObjectContainers>
+    <Child external="1" name="Data/objectcontainers/setup/elevator_setup/playerhangar/elev_gateway.socpak"
+        entityName="elev-023" class="ObjectContainer" pos="21,-136,0" rot="0.70710678,0,0,0.70710678"/>
+    <Child external="1" name="Data/objectcontainers/pu/loc/turret_a.socpak" entityName="ObjectContainer-106"
+        class="ObjectContainer" pos="-67.5,6.5,0.5" rot="1,0,0,0" hasAdditionalData="1"/>
+  </ChildObjectContainers>
+  <StreamingOCs><OC name="hangar_medfrnt_001.soc"/></StreamingOCs>
+</ObjectContainer>"""
+
+
+class ContainerChildrenTests(unittest.TestCase):
+    def test_a_container_places_child_containers_game_relative(self):
+        elevator, turret = container_children(HANGAR_XML)
+        self.assertEqual("objectcontainers/setup/elevator_setup/playerhangar/elev_gateway.socpak", elevator.file)
+        self.assertEqual(SocChild("objectcontainers/pu/loc/turret_a.socpak", (1, 0, 0, -67.5, 0, 1, 0, 6.5, 0, 0, 1, 0.5)),
+                         turret)
+
+    def test_a_childs_rotation_is_w_x_y_z(self):
+        elevator = container_children(HANGAR_XML)[0]
+        for got, want in zip(elevator.matrix, (0, -1, 0, 21, 1, 0, 0, -136, 0, 0, 1, 0)):  # 90 degrees about z
+            self.assertAlmostEqual(want, got)
+
+    def test_procedural_locations_are_left_out(self):
+        # A planet's locations (class RastarLocationEntity) name no .socpak: planets come later
+        xml = HANGAR_XML.replace(b"<ChildObjectContainers>", b'<ChildObjectContainers><Child name="" '
+                                 b'entityName="HDRSO-Pearce" class="RastarLocationEntity" pos="1,2,3" rot="1,0,0,0"/>')
+        self.assertEqual(2, len(container_children(xml)))
+
+    def test_a_container_without_children_has_none(self):
+        self.assertEqual([], container_children(b'<ObjectContainer name="a"><StreamingOCs/></ObjectContainer>'))
 
 
 if __name__ == "__main__":

@@ -84,6 +84,22 @@ class SocLight:
     emergency: LightState
 
 
+@dataclass(frozen=True)
+class SocChild:
+    """A container placed inside another: its .socpak (game path) and 3x4 matrix in its parent."""
+    file: str
+    matrix: tuple
+
+
+def container_children(xml):
+    """The child containers a container's own .xml (bytes, CryXmlB or text) places. Children
+    naming no .socpak (a planet's procedural locations) are left out."""
+    root = CryXmlSerializer().read_bytes(xml)
+    root = root.getroot() if hasattr(root, "getroot") else root
+    return [SocChild(game_path(c.get("name", "")), trs_matrix(_floats(c.get("pos")), _floats(c.get("rot")), None))
+            for c in root.findall("ChildObjectContainers/Child") if c.get("name")]
+
+
 def soc_brushes(data):
     """The brushes and instances in a .soc's IncludedObjects chunk. Records carry a tail whose
     length varies and isn't decoded, so after each one the walk moves on to the next valid record."""

@@ -14,7 +14,7 @@ reuse the Blender layer here. Objects are flattened into world placements
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import bpy
@@ -51,6 +51,8 @@ def _parse_object(elem):
             properties = _parse_properties(props_elem)
         # Entity may carry a model in Properties (objModel / object_Model)
         geometry = properties.get("objModel") or properties.get("object_Model")
+    elif obj_type == "Prefab":  # Star Citizen: a prefab placing another (see expand_references)
+        properties = {"PrefabGUID": elem.attrib.get("PrefabGUID", ""), "PrefabName": elem.attrib.get("PrefabName", "")}
 
     children = []
     if obj_type == "Group":
@@ -80,6 +82,55 @@ def override_mtl_path(material):
     if not material:
         return None
     return material if material.lower().endswith(".mtl") else material + ".mtl"
+
+
+def expand_references(prefabs, load_library):
+    """The prefabs with each Type="Prefab" object (a reference) holding copies of the objects of
+    the prefab it names, as a Group holds its members: found by PrefabGUID, else by PrefabName
+    (<library>.<prefab>), among prefabs and then in the library load_library(name) returns.
+    Copies' ids are prefixed with the reference's, so a prefab placed twice stays apart.
+    Returns (prefabs, [names of references not found or looping back on themselves])."""
+    by_id, by_name, loaded, missing = {}, {}, set(), []
+
+    def index(found):
+        for p in found:
+            by_id.setdefault(p.id.lower(), p)
+            by_name.setdefault(f"{p.library}.{p.name}".lower(), p)
+
+    def find(guid, name):
+        target = by_id.get(guid.lower()) or by_name.get(name.lower())
+        library = name.split(".")[0]
+        if target is None and library and library.lower() not in loaded:
+            loaded.add(library.lower())
+            index(load_library(library))
+            target = by_id.get(guid.lower()) or by_name.get(name.lower())
+        return target
+
+    def expand(objects, chain):
+        result = []
+        for obj in objects:
+            if obj.type == "Prefab":
+                guid, name = obj.properties.get("PrefabGUID", ""), obj.properties.get("PrefabName", "")
+                target = find(guid, name)
+                if target is None or target.id.lower() in chain:
+                    missing.append(name)
+                    obj = replace(obj, children=[])
+                else:
+                    inner = expand(target.objects, chain + (target.id.lower(),))
+                    obj = replace(obj, children=[_prefixed(o, obj.id) for o in inner])
+            elif obj.children:
+                obj = replace(obj, children=expand(obj.children, chain))
+            result.append(obj)
+        return result
+
+    index(prefabs)
+    loaded.update(p.library.lower() for p in prefabs)
+    return [replace(p, objects=expand(p.objects, (p.id.lower(),))) for p in prefabs], missing
+
+
+def _prefixed(obj, prefix):
+    return replace(obj, id=f"{prefix}/{obj.id}", parent_id=f"{prefix}/{obj.parent_id}" if obj.parent_id else None,
+                   children=[_prefixed(c, prefix) for c in obj.children])
 
 
 def parse_prefabs_library(xml_path):

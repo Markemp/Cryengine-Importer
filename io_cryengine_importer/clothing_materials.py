@@ -89,4 +89,15 @@ def atlas_file(basedir, kind, texture_id):
     except OSError:
         return None
     prefix = f"{texture_id:03d}_"
-    return next((f"{folder}/{n}" for n in sorted(names) if n.startswith(prefix) and n.lower().endswith(".dds")), None)
+    return next((f"{folder}/{n}" for n in sorted(names) if n.startswith(prefix) and n.lower().endswith(".dds")
+                 and not n.lower().endswith("_gloss.dds")), None)
+
+
+def atlas_gloss(basedir, texture_id):
+    """A layer's smoothness map: the gloss attached to its atlas _ddna, which DDS-Unsplitter 1.3.0+
+    writes beside it as _ddna_gloss.dds when it fixes the normal map. None if there's none."""
+    normal = atlas_file(basedir, "Normal", texture_id)
+    if normal is None:
+        return None
+    gloss = normal[:-4] + "_gloss.dds"
+    return gloss if os.path.isfile(os.path.join(basedir, gloss)) else None

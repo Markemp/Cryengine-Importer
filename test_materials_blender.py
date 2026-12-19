@@ -129,10 +129,20 @@ class TestClothing(unittest.TestCase):
                           "031_wool_ddna.dds", "031_wool_diff.dds", "031_wool_spec.dds",
                           "coat_ddna.dds", "coat_ddna_gloss.dds", "coat_diff.dds", "coat_id.dds"], self.images(self.build()))
 
-    def test_smoothness_is_the_features_times_an_assumed_atlas_smoothness(self):
-        # The atlas's own smoothness map isn't readable yet (DDS-Unsplitter drops its attached gloss)
+    def test_without_its_atlas_gloss_smoothness_is_the_features_times_an_assumed_one(self):
+        # DDS-Unsplitter before 1.3.0 drops the gloss attached to each atlas _ddna
         values = {round(n.inputs[3].default_value, 4) for n in self.nodes(self.build({5: WOOL}), 'MIX') if n.data_type == 'FLOAT'}
         self.assertIn(round(WOOL.smoothness * materials.ATLAS_SMOOTHNESS, 4), values)
+
+    def test_smoothness_is_the_features_times_its_atlas_gloss(self):
+        self.write(f"{ATLAS}Normal/031_wool_ddna_gloss.dds")
+        material = self.build({5: WOOL})
+        gloss = next(n for n in self.nodes(material, 'TEX_IMAGE') if n.image.filepath.endswith("031_wool_ddna_gloss.dds"))
+        self.assertEqual('Non-Color', gloss.image.colorspace_settings.name)
+        scaled = next(link.to_node for link in material.node_tree.links if link.from_node == gloss)
+        self.assertEqual(('MATH', 'MULTIPLY'), (scaled.type, scaled.operation))
+        self.assertAlmostEqual(WOOL.smoothness, scaled.inputs[1].default_value, places=5)
+        self.assertEqual(gloss.inputs['Vector'].links[0].from_node.type, 'MAPPING')  # tiled like the region's other maps
 
     def test_a_regions_atlas_is_tiled_rotated_and_offset(self):
         mappings = {tuple(round(v, 3) for v in m.inputs["Scale"].default_value): m for m in self.nodes(self.build(), 'MAPPING')}

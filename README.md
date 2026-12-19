@@ -85,7 +85,7 @@ The **Cast** panel builds a scene of characters: **Add Character** imports one a
 KCD2 clothing is coloured at runtime from a shared set of materials, the *material atlas*, which lives in the game's `Engine/Engine.pak`. To see it:
 
 1. Extract `Engine.pak`'s `EngineAssets` folder into your extracted game folder (beside `Objects` and `Libs`).
-2. Install [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter/releases) 1.2.0 or newer, and set its path in the add-on preferences (or put it on your `PATH`). It makes textures Blender can't read (split, or BC5 SNORM normal maps) readable.
+2. Install [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter/releases) 1.3.0 or newer, and set its path in the add-on preferences (or put it on your `PATH`). It makes textures Blender can't read (split, or BC5 SNORM normal maps) readable.
 
 Clothing shows as new: the game's grime, scratches and blood aren't drawn.
 

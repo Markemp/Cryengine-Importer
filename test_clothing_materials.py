@@ -131,6 +131,17 @@ class TestAtlas(unittest.TestCase):
             self.assertIsNone(cm.atlas_file(game, "Diffuse", 32))
             self.assertIsNone(cm.atlas_file(game, "Normal", 31))
 
+    def test_atlas_gloss_is_written_beside_its_normal_map(self):
+        with tempfile.TemporaryDirectory() as game:
+            folder = os.path.join(game, "EngineAssets", "Textures", "MaterialAtlas", "Normal")
+            os.makedirs(folder)
+            open(os.path.join(folder, "031_wool_ddna.dds"), "w").close()
+            self.assertIsNone(cm.atlas_gloss(game, 31))  # DDS-Unsplitter before 1.3.0 writes none
+            open(os.path.join(folder, "031_wool_ddna_gloss.dds"), "w").close()
+            self.assertEqual("EngineAssets/Textures/MaterialAtlas/Normal/031_wool_ddna.dds", cm.atlas_file(game, "Normal", 31))
+            self.assertEqual("EngineAssets/Textures/MaterialAtlas/Normal/031_wool_ddna_gloss.dds", cm.atlas_gloss(game, 31))
+            self.assertIsNone(cm.atlas_gloss(game, 32))
+
 
 if __name__ == "__main__":
     unittest.main()

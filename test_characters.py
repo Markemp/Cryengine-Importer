@@ -23,7 +23,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
                                               pose_label, without_material_overrides, animation_databases,
-                                              facial_weights)
+                                              facial_weights, clip_folders)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -185,6 +185,46 @@ class TestAnimationDatabases(unittest.TestCase):
 
     def test_none_without_an_animation_list(self):
         self.assertEqual(animation_databases(ET.fromstring("<Params/>"), self.folder.name), [])
+
+
+class TestClipFolders(unittest.TestCase):
+    """Loose .caf clips a .chrparams takes by folder (KCD2: "*/*.caf" under its #filepath)."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        for name in ("Animations/humans/male/male_a.dba", "Animations/humans/male/top.caf",
+                     "Animations/humans/male/aimposes/aim_bow.caf", "Animations/humans/male/aimposes/aim_sword.caf",
+                     "Animations/humans/male/cinematics/cin_intro/cin_intro_henry.caf",
+                     "Animations/humans/male/blendspace/walk.bspace", "Animations/other/walk.caf"):
+            path = os.path.join(self.folder.name, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").close()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def folders(self, entries):
+        return clip_folders(ET.fromstring(f"<Params><AnimationList>{entries}</AnimationList></Params>"), self.folder.name)
+
+    def test_a_wildcard_under_the_filepath_gives_each_folder_and_its_clip_count(self):
+        self.assertEqual(self.folders(r"""
+            <Animation name="$TracksDatabase" path="Animations\humans\male\*.dba"/>
+            <Animation name="#filepath" path="Animations\humans\male"/>
+            <Animation name="*" path="*\*.caf"/>
+            <Animation name="#filepath" path="Animations\humans\male\blendspace"/>
+            <Animation name="*" path="*\*.bspace"/>"""),
+            [("Animations/humans/male", 1), ("Animations/humans/male/aimposes", 2),
+             ("Animations/humans/male/cinematics/cin_intro", 1)])  # Recursive, the folder itself included, as the converter
+
+    def test_a_named_clip_brings_its_folder(self):
+        self.assertEqual(self.folders('<Animation name="walk" path="Animations/other/walk.caf"/>'),
+                         [("Animations/other", 1)])
+
+    def test_folders_without_clips_and_missing_files_are_left_out(self):
+        self.assertEqual(self.folders("""
+            <Animation name="#filepath" path="Animations/humans/facials"/>
+            <Animation name="*" path="*/*.caf"/>
+            <Animation name="gone" path="Animations/gone.caf"/>"""), [])
 
 
 def clip_usda(joints, frames):

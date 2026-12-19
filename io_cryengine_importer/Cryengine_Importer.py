@@ -925,14 +925,26 @@ def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
 def character_animation_databases(armature):
     """The game-relative .dba files the .chrparams next to the armature's .chr lists."""
+    root, basedir = _chrparams(armature)
+    return characters.animation_databases(root, basedir) if root is not None else []
+
+
+def character_clip_folders(armature):
+    """The loose .caf clips the armature's .chrparams takes, by folder: [(game-relative
+    "<folder>/*.caf", clip count)], each pattern ready for the converter's -animdb."""
+    root, basedir = _chrparams(armature)
+    return [(f"{folder}/*.caf", count) for folder, count in characters.clip_folders(root, basedir)] if root is not None else []
+
+
+def _chrparams(armature):
+    """(root, game directory) of the .chrparams next to the armature's .chr, or (None, None)."""
     chr_path = armature[character_import.CHR_PROPERTY]
     chrparams = os.path.splitext(chr_path)[0] + ".chrparams"
     basedir = get_base_dir(chr_path)
     if basedir is None or not os.path.isfile(chrparams):
-        return []
+        return None, None
     tree = CryXmlSerializer().read_file(chrparams)
-    root = tree.getroot() if hasattr(tree, "getroot") else tree
-    return characters.animation_databases(root, basedir)
+    return (tree.getroot() if hasattr(tree, "getroot") else tree), basedir
 
 
 def import_character_animations(context, armature, databases, in_place=False):

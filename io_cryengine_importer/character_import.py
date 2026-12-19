@@ -83,7 +83,7 @@ def import_cdf(game_path, name, collection, basedir, report):
 
 
 def import_animations(armature, databases, basedir, converter, report, in_place=False):
-    """Convert the chosen animation databases (game-relative .dba paths) for the
+    """Convert the chosen animation databases (game-relative .dba paths) and loose clips (.caf paths or wildcards) for the
     armature's .chr and add each clip as an action, kept with a fake user for the NLA."""
     try:
         clips = cry_converter.convert_animations(converter, armature[CHR_PROPERTY], databases, basedir)

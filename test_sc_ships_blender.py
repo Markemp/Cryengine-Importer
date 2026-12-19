@@ -16,9 +16,9 @@ from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sc_fixtures import GATLING_ID, NO_REF, Ref, gladius_builder
-from socpak_fixtures import IDENTITY, brush_record, soc_file, write_socpak
+from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, entities, soc_file, write_socpak
 from io_cryengine_importer.dataforge import open_dataforge
-from io_cryengine_importer import constants
+from io_cryengine_importer import constants, sc_lights
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.sc_ship_import import PORT_PROPERTY, import_ship
 
@@ -173,9 +173,9 @@ class ShipTestCase(unittest.TestCase):
         with open(full + ".usda", "w", encoding="utf-8") as f:
             f.write(usda)
 
-    def run_import(self, converter=None, interiors=True):
+    def run_import(self, converter=None, interiors=True, lights=True):
         return import_ship(self.dcb, "AEGS_Gladius", self.game, self.report, converter=converter,
-                           interiors=interiors)
+                           interiors=interiors, lights=lights)
 
     def on_port(self, port):
         return [o for o in bpy.data.objects if o.get(PORT_PROPERTY) == port]
@@ -306,6 +306,25 @@ class TestShipOperator(ShipTestCase):
             self.assertEqual(interiors, import_ship.call_args.kwargs["interiors"])
         self.assertTrue(bpy.ops.import_scene.sc_ship.get_rna_type().properties["interiors"].default)
 
+    def test_lights_come_in_unless_turned_off(self):
+        from unittest import mock
+        from io_cryengine_importer import sc_ship_import
+        for lights in (True, False):
+            with mock.patch.object(sc_ship_import, "import_ship", return_value=None) as import_ship:
+                bpy.ops.import_scene.sc_ship(filepath=self.dcb_path(), ship="AEGS_Gladius", convert_models=False,
+                                             auto_save_file=False, lights=lights)
+            self.assertEqual(lights, import_ship.call_args.kwargs["lights"])
+        self.assertTrue(bpy.ops.import_scene.sc_ship.get_rna_type().properties["lights"].default)
+
+    def test_the_light_switch_operator_sets_the_active_ships_lights(self):
+        from unittest import mock
+        ship = bpy.data.objects.new("Ship", None)
+        bpy.context.scene.collection.objects.link(ship)
+        bpy.context.view_layer.objects.active = ship
+        with mock.patch.object(sc_lights, "set_state") as set_state:
+            bpy.ops.object.sc_light_state(state='EMERGENCY')
+        set_state.assert_called_once_with(ship, "emergency")
+
     def test_the_file_browser_says_which_file_to_pick(self):
         from unittest import mock
         layout = mock.MagicMock()
@@ -412,6 +431,79 @@ SOC_ENTITIES = f"""<Entities>
   <Entity Name="cabinet-003" Pos="-1,0,0" EntityClass="Cabinet" EntityClassGUID="{CABINET_ID}"/>
   <Entity Name="sound-004" Pos="0,0,0" EntityClass="AudioTriggerSpot" EntityClassGUID="a0000000-0000-0000-0000-000000000003"/>
 </Entities>""".encode()
+
+
+class TestInteriorLights(TestInterior):
+    """The container also holds a light group (a spot on in normal running, a strip only in an
+    emergency, one dark in both) and a standalone light that's off."""
+    entities = entities(LIGHT_GROUP, LONE_LIGHT)
+
+    def lights(self):
+        collection = bpy.data.collections.get("AEGS_Gladius interior Lights")
+        return {o.name: o for o in collection.objects} if collection else {}
+
+    def test_lights_are_real_lights_in_a_collection_of_their_own(self):
+        self.run_import()
+        self.assertIn(bpy.data.collections["AEGS_Gladius interior Lights"], list(self.interior().children))
+        self.assertEqual({"LightGroup_Bridge_1": 'SPOT', "LightGroup_Bridge_3": 'AREA', "Light-626": 'POINT'},
+                         {name: o.data.type for name, o in self.lights().items()})
+
+    def test_lights_move_with_the_containers_bone(self):
+        self.run_import()
+        spot = self.lights()["LightGroup_Bridge_1"]
+        self.assertEqual(("AEGS_Gladius", 'BONE', "animated_interior"), (spot.parent.name, spot.parent_type, spot.parent_bone))
+        self.assertEqual((10, 4, 3), spot.matrix_world.translation.to_tuple(4))  # group 10 m out, light 2 m on, container 2 m forward
+
+    def test_a_light_keeps_its_cone_size_and_range(self):
+        self.run_import()
+        spot, strip, lone = (self.lights()[n].data for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3", "Light-626"))
+        self.assertAlmostEqual(math.radians(140), spot.spot_size, places=5)
+        self.assertEqual(('RECTANGLE', 2.0, 0.5), (strip.shape, strip.size, round(strip.size_y, 5)))  # height along x
+        self.assertAlmostEqual(0.05, lone.shadow_soft_size, places=5)
+        self.assertTrue(spot.use_custom_distance)
+        self.assertEqual(4.0, spot.cutoff_distance)
+
+    def test_lights_shine_along_their_x_axis(self):
+        # As in Cryengine; Blender's lights shine along their -z. The group turns the spot about x.
+        self.run_import()
+        lights = self.lights()
+        self.assertEqual((1, 0, 0), (lights["LightGroup_Bridge_1"].matrix_world.to_3x3() @ Vector((0, 0, -1))).to_tuple(4))
+        self.assertEqual((1, 0, 0), (lights["LightGroup_Bridge_3"].matrix_world.to_3x3() @ Vector((0, 0, -1))).to_tuple(4))
+
+    def test_only_lights_that_cast_shadows_in_the_game_do_so(self):
+        self.run_import()
+        self.assertEqual([True, False], [self.lights()[n].data.use_shadow for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3")])
+
+    def test_lights_come_in_as_in_normal_running(self):
+        self.run_import()
+        spot, strip, lone = (self.lights()[n].data for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3", "Light-626"))
+        self.assertAlmostEqual(0.5 * sc_lights.ENERGY_SCALE, spot.energy, places=4)
+        self.assertEqual((0.1, 0.2, 0.5), tuple(round(c, 5) for c in spot.color))
+        self.assertEqual(0, strip.energy)
+        self.assertEqual((True, 2000), (lone.use_temperature, round(lone.temperature)))
+        self.assertEqual("default", bpy.data.objects["AEGS_Gladius"][sc_lights.STATE_PROPERTY])
+
+    def test_a_light_that_is_off_comes_in_hidden(self):
+        self.run_import()
+        lights = self.lights()
+        self.assertEqual((True, True), (lights["Light-626"].hide_render, lights["Light-626"].hide_viewport))
+        self.assertFalse(lights["LightGroup_Bridge_1"].hide_render)
+
+    def test_a_ships_lights_switch_to_emergency_and_back(self):
+        self.run_import()
+        ship = bpy.data.objects["AEGS_Gladius"]
+        spot, strip = (self.lights()[n].data for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3"))
+        sc_lights.set_state(ship, "emergency")
+        self.assertEqual((0, round(2.0 * sc_lights.ENERGY_SCALE, 4)), (spot.energy, round(strip.energy, 4)))
+        self.assertEqual((0.9, 0.3, 0.1), tuple(round(c, 5) for c in strip.color))
+        self.assertEqual("emergency", ship[sc_lights.STATE_PROPERTY])
+        sc_lights.set_state(ship, "default")
+        self.assertAlmostEqual(0.5 * sc_lights.ENERGY_SCALE, spot.energy, places=4)
+
+    def test_lights_can_be_left_out(self):
+        self.run_import(lights=False)
+        self.assertEqual({}, self.lights())
+        self.assertNotIn(sc_lights.STATE_PROPERTY, bpy.data.objects["AEGS_Gladius"])
 
 
 class TestInteriorEntities(TestInterior):

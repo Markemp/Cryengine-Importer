@@ -9,7 +9,8 @@ Its object containers (.socpak: interiors, lights) each get a "<ship> <container
 Geometry Nodes instances on the container's bone; their models' prototypes sit in an excluded
 "<ship> Prototypes" collection. The entities a container places (doors, seats, props) go in its
 "<ship> <container> Entities" child collection: instances too, except an entity whose class has
-items of its own (a cabinet's extinguisher), which comes in as objects carrying them.
+items of its own (a cabinet's extinguisher), which comes in as objects carrying them. Its lights
+go in "<ship> <container> Lights" as real lights (see sc_lights).
 """
 
 import math
@@ -18,8 +19,8 @@ import os
 import bpy
 import mathutils
 
-from . import (constants, conversion, converter as cry_converter, instancing, materials, sc_entities, socpak,
-               utilities)
+from . import (constants, conversion, converter as cry_converter, instancing, materials, sc_entities, sc_lights,
+               socpak, utilities)
 from .collections import _find_layer_collection
 from .placements import Placement
 from .prefabs import override_mtl_path
@@ -28,10 +29,10 @@ PORT_PROPERTY = "sc_item_port"  # The port an item fills, on each object placed 
 COMPONENTS = "{} Components"
 
 
-def import_ship(dcb, name, basedir, report, converter=None, interiors=True):
+def import_ship(dcb, name, basedir, report, converter=None, interiors=True, lights=True):
     """Import the ship called name (a short name, full record name or class id) from the
     DataForge database dcb, under the game folder basedir, with its object containers unless
-    interiors is False. converter (a command list) first converts, in one run, the models whose
+    interiors is False, and their lights unless lights is False. converter (a command list) first converts, in one run, the models whose
     .usda is missing or outdated. Returns the ship's name, or None after report.fail()."""
     record = sc_entities.find_entity(dcb, name)
     model = sc_entities.entity_model(dcb, name) if record else None
@@ -40,10 +41,10 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True):
         return None
     name = record.name[len(sc_entities.ENTITY_PREFIX):]
     loadout = sc_entities.default_loadout(dcb, name)
-    containers = _read_containers(dcb, name, basedir, report) if interiors else []
+    containers = _read_containers(dcb, name, basedir, report, lights) if interiors else []
     models = sc_entities.ship_models(model, loadout)
-    models += sorted({b.model for _, brushes, _ in containers for b in brushes})
-    models += sorted({m for _, _, entities in containers for e in entities
+    models += sorted({b.model for _, brushes, _, _ in containers for b in brushes})
+    models += sorted({m for _, _, entities, _ in containers for e in entities
                       for m in sc_entities.ship_models(sc_entities.EntityModel(e.geometry, "", ""), e.items)})
     sources = list(dict.fromkeys(os.path.normpath(os.path.join(basedir, p)) for p in models))
     minimum = cry_converter.SC_MINIMUM_VERSION
@@ -133,9 +134,9 @@ class _Entity:
         self.entity, self.geometry, self.material, self.items = entity, geometry, material, items
 
 
-def _read_containers(dcb, name, basedir, report):
-    """[(ObjectContainer, [Brush], [_Entity])] for the ship's containers that are there to read.
-    Entities with no model (sounds, rooms, shapes: most of them) are left out."""
+def _read_containers(dcb, name, basedir, report, lights=True):
+    """[(ObjectContainer, [Brush], [_Entity], [SocLight])] for the ship's containers that are there
+    to read; no lights unless lights. Entities with no model (sounds, rooms, shapes: most of them) are left out."""
     result, classes = [], {}
     for container in sc_entities.object_containers(dcb, name):
         path = os.path.join(basedir, container.file)
@@ -154,7 +155,8 @@ def _read_containers(dcb, name, basedir, report):
             geometry = entity.geometry or (model.geometry if model else "")
             if geometry:
                 entities.append(_Entity(entity, geometry, model.material if model else "", items))
-        result.append((container, brushes, entities))
+        found = [light for data in files.values() for light in socpak.soc_lights(data)] if lights else []
+        result.append((container, brushes, entities, found))
     return result
 
 
@@ -173,7 +175,7 @@ def _place_containers(dcb, containers, ship, root, basedir, report):
         return instancing.load_prototype(_usda(os.path.join(basedir, placement.mesh)), prototypes, cache,
                                          override=override_mtl_path(placement.material), report=report)
 
-    for container, brushes, entities in containers:
+    for container, brushes, entities, lights in containers:
         stem = os.path.splitext(os.path.basename(container.file))[0]
         collection = bpy.data.collections.new(f"{root.name} {stem}")
         root.children.link(collection)
@@ -222,7 +224,13 @@ def _place_containers(dcb, containers, ship, root, basedir, report):
                 else:
                     report.add_warning(f"{e.entity.name}: no hardpoints to hang its own items on")
                 placed += 1
-        report.add_imported(f"{stem} ({placed} objects)")
+        if lights:
+            target = bpy.data.collections.new(f"{collection.name} Lights")
+            collection.children.link(target)
+            for light in lights:
+                hang(sc_lights.make_light(light, target), where @ instancing.to_matrix(light.matrix) @ sc_lights.AIM)
+            ship[sc_lights.STATE_PROPERTY] = "default"
+        report.add_imported(f"{stem} ({placed} objects, {len(lights)} lights)")
     for model in sorted(missing):
         report.add_skipped(model, "no .usda")
 

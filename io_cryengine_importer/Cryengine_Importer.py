@@ -843,9 +843,9 @@ def sc_ship_names(path):
 
 
 def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True, convert_models=True, interiors=True,
-                   path, ship):
+                   lights=True, path, ship):
     """Import a Star Citizen ship or ground vehicle with its default loadout, and its object
-    containers if interiors. path is the game's Game2.dcb, in its Data folder (the game folder)."""
+    containers if interiors (with their lights if lights). path is the game's Game2.dcb, in its Data folder (the game folder)."""
     report = ImportReport()
     try:
         dcb = dataforge.open_dataforge(path)
@@ -859,7 +859,8 @@ def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     with dcb:
         converter = (converter_command(context, report, minimum=cry_converter.SC_MINIMUM_VERSION,
                                        purpose="convert Star Citizen models") if convert_models else None)
-        name = sc_ship_import.import_ship(dcb, ship, basedir, report, converter=converter, interiors=interiors)
+        name = sc_ship_import.import_ship(dcb, ship, basedir, report, converter=converter, interiors=interiors,
+                                            lights=lights)
         model = sc_entities.entity_model(dcb, ship) if name else None
     if auto_save_file and model and not bpy.path.abspath("//"):
         blend_path = os.path.join(basedir, os.path.dirname(model.geometry), name + ".blend")

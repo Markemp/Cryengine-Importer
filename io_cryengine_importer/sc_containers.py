@@ -29,6 +29,11 @@ class Entity:
     material: str
     items: list
 
+    def is_object(self):
+        """Whether it comes in as an object, never an instance: it carries items, or its model is
+        a character definition (an armature)."""
+        return bool(self.items) or self.geometry.lower().endswith(".cdf")
+
 
 @dataclass
 class Container:
@@ -125,9 +130,9 @@ def place_container(dcb, container, collection, where, parent, prototypes, based
         target = bpy.data.collections.new(f"{collection.name} Entities")
         collection.children.link(target)
         count += place([Placement(e.geometry, e.entity.matrix, "entity", e.entity.name,
-                                  material=e.entity.material or None) for e in container.entities if not e.items],
+                                  material=e.entity.material or None) for e in container.entities if not e.is_object()],
                        target)
-        for e in (e for e in container.entities if e.items):
+        for e in (e for e in container.entities if e.is_object()):
             helpers = {}
             objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, report, e.material, helpers)
             if objects is None:
@@ -164,7 +169,7 @@ def import_socpak(path, basedir, report, dcb=None, converter=None, children=True
     bpy.context.scene.collection.children.link(root)
     host = bpy.data.objects.new(stem, None)
     root.objects.link(host)
-    count = sum(len(c.brushes) + sum(not e.items for e in c.entities) for c, _, _ in tree)
+    count = sum(len(c.brushes) + sum(not e.is_object() for e in c.entities) for c, _, _ in tree)
     instances = placements.use_instances('AUTO', count)
     prototypes = Prototypes(root, basedir, report)
     collections = {-1: None}

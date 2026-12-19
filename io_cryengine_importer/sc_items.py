@@ -143,5 +143,5 @@ def model_sources(basedir, game_paths):
 
 
 def usda_path(source):
-    """The .usda the converter writes for a source model."""
-    return os.path.splitext(source)[0] + ".usda"
+    """The .usda to read for a source model."""
+    return cry_converter.existing_usda(source)

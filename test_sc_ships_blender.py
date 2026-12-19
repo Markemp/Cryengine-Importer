@@ -460,6 +460,7 @@ SOC_ENTITIES = f"""<Entities>
   <Entity Name="cabinet-003" Pos="-1,0,0" EntityClass="Cabinet" EntityClassGUID="{CABINET_ID}"/>
   <Entity Name="sound-004" Pos="0,0,0" EntityClass="AudioTriggerSpot" EntityClassGUID="a0000000-0000-0000-0000-000000000003"/>
   <Entity Name="extinguisher_cabinet-005" Pos="2,0,0" EntityClass="ExtinguisherCabinet" EntityClassGUID="{EXTINGUISHER_CABINET_ID}"/>
+  <Entity Name="extinguisher-006" Pos="3,0,0" EntityClass="Extinguisher" EntityClassGUID="{EXTINGUISHER_ID}"/>
 </Entities>""".encode()
 
 
@@ -582,7 +583,7 @@ class TestInteriorEntities(TestInterior):
     def test_entities_move_with_the_containers_bone(self):
         self.run_import()
         on_ship = [o for o in self.entities_collection().objects if o.parent.name == "AEGS_Gladius"]
-        self.assertEqual(4, len(on_ship))  # door and notebook instances, the cabinets' armature and mesh
+        self.assertEqual(5, len(on_ship))  # door and notebook instances, the cabinets' armature and mesh, the extinguisher
         for obj in on_ship:
             self.assertEqual(('BONE', "animated_interior"), (obj.parent_type, obj.parent_bone))
 
@@ -611,6 +612,26 @@ class TestInteriorEntities(TestInterior):
         self.assertEqual(["parts"], [c.name for c in extinguisher.children if c.type == 'MESH'])
         self.assertIn(extinguisher.users_collection[0], (self.entities_collection(),))
         self.assertIn(extinguisher.children[0].users_collection[0], (self.entities_collection(),))
+
+    def test_an_entity_whose_model_is_a_character_definition_comes_in_as_its_armature_and_skins(self):
+        # Armatures can't be Geometry Nodes instances: always an object
+        self.run_import()
+        extinguisher = bpy.data.objects["extinguisher-006"]
+        self.assertEqual(('ARMATURE', 'BONE', "animated_interior"),
+                         (extinguisher.type, extinguisher.parent_type, extinguisher.parent_bone))
+        self.assertEqual((3, 2, 0), extinguisher.matrix_world.translation.to_tuple(4))
+        self.assertEqual(["parts"], [c.name.split(".")[0] for c in extinguisher.children if c.type == 'MESH'])
+        self.assertFalse([s for s in self.report.skipped if "extinguisher" in str(s).lower()], self.report.skipped)
+
+    def test_a_characters_skeleton_is_found_beside_a_cgf_of_the_same_name(self):
+        # Converted with -keepext: extinguisher.chr.usda, while extinguisher.usda is the .cgf's (no skeleton)
+        chr_file = os.path.join(self.game, EXTINGUISHER)
+        os.replace(chr_file + ".usda", chr_file + ".chr.usda")
+        self.model(EXTINGUISHER, model_usda("extinguisher"))
+        self.run_import()
+        extinguisher = bpy.data.objects["extinguisher-006"]
+        self.assertEqual('ARMATURE', extinguisher.type)
+        self.assertEqual(["parts"], [c.name.split(".")[0] for c in extinguisher.children if c.type == 'MESH'])
 
     def test_a_character_definitions_models_are_converted_in_the_ships_run(self):
         skin = os.path.join(self.game, EXTINGUISHER + "_parts")
@@ -688,7 +709,7 @@ class TestConversion(ShipTestCase):
         with open(os.path.join(self.game, "runs.txt"), encoding="utf-8") as f:
             runs = f.read().splitlines()
         self.assertEqual([f"{os.path.normpath(os.path.join(self.game, GATLING))}.cga "
-                          "-mtl Objects/Spaceships/Weapons/GATS/gats.mtl"], runs)
+                          "-keepext -mtl Objects/Spaceships/Weapons/GATS/gats.mtl"], runs)
 
     def test_without_a_converter_says_how_many(self):
         os.remove(os.path.join(self.game, GATLING) + ".usda")
@@ -843,7 +864,7 @@ class TestSocpakImport(ShipTestCase):
         self.run_socpak(converter=[sys.executable, script])
         with open(os.path.join(self.game, "runs.txt"), encoding="utf-8") as f:
             runs = f.read().splitlines()
-        self.assertEqual([f"{os.path.normpath(os.path.join(self.game, DOOR))}.cga -mtl Objects/Doors/door_red.mtl"],
+        self.assertEqual([f"{os.path.normpath(os.path.join(self.game, DOOR))}.cga -keepext -mtl Objects/Doors/door_red.mtl"],
                          runs)
 
 

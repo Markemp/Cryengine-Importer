@@ -206,6 +206,10 @@ What the importer relies on from the converter's USD output. Change both sides t
 
 - `.mtl` texture paths starting `./` are relative to the `.mtl`'s folder (3,761 of KCD2's 4,831 text `.mtl`s; none in MWO or SC). `materials.read_material(material_xml, mtl)` makes them full (before that they came in as the warning texture); pass the `.mtl` wherever a `<Material>` is read.
 
+### Legacy specular (backlog, 2026-12-19)
+
+- MWO's Illum materials use CryEngine 3's older specular model, but the importer reads every game's `Specular` as physically based F0 (KCD2: median 0.038, never above 1). MWO's median is 0.415, with 63 values above 1 (up to 4.0) and `Shininess` exponents around 110: a highlight strength and a Phong-style exponent. Read as F0, MWO materials come out about 10× too reflective (buildings look metallic), and a bright spec map times `Specular` > 1 hits the IOR cap: the River City ship's helipad (`radar_tile`, 1.24 × its own `_sdf`) is a mirror. MWO's `Illum.ext` also has flags we ignore: `%GLOSS_DIFFUSEALPHA` (specular mask in diffuse alpha), `%GLOSS_MAP` (separate gloss texture). Its `Shaders.pak` holds only `.ext` files (code is compiled), so any mapping is an approximation. Geoff put it in the backlog (how to tell the games apart isn't settled); the importer has no game detection yet.
+
 ### Illum blend layers
 
 - `%BLENDLAYER` on Illum (409 MWO submaterials, mostly snow/moss/sulphur variants; 117 add `BLENDLAYER_BLENDALONGZ`): a second diffuse in `Custom` and its normal map in `[1] Custom`, tiled by `BlendLayer2Tiling`, shown by vertex alpha (`displayOpacity`) through the shared "CryEngine Blend Layer" group: `clamp(alpha^BlendFalloff × BlendFactor)`, times the upward-facing normal's Z when along Z. The engine's formula isn't available: this is an approximation, judged by renders (snow settles on a wall's tops, sides stay bare; 83% of that wall's vertices are at the unpainted alpha 1). The layer needs converter 2.2.0 output: older `.usda`s drop vertex alpha, so the layer never shows.

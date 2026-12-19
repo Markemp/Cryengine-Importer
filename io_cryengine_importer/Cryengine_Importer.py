@@ -30,7 +30,7 @@ import bpy.utils
 import mathutils
 
 from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
-from . import dataforge, sc_entities, sc_ship_import
+from . import dataforge, sc_containers, sc_entities, sc_ship_import
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -47,11 +47,11 @@ def strip_slash(line_split):
     return False
 
 def get_base_dir(filepath):
-    """The game root: the parent of the nearest 'Objects' or 'Prefabs'
-    directory above filepath, or None if there isn't one."""
+    """The game root: the parent of the nearest 'Objects', 'Prefabs' or 'ObjectContainers'
+    (Star Citizen) directory above filepath, or None if there isn't one."""
     dirpath = os.path.abspath(os.path.dirname(filepath) if os.path.isfile(filepath) else filepath)
     while True:
-        if os.path.basename(dirpath).lower() in ('objects', 'prefabs'):
+        if os.path.basename(dirpath).lower() in ('objects', 'prefabs', 'objectcontainers'):
             return os.path.dirname(dirpath)
         parent = os.path.dirname(dirpath)
         if parent == dirpath:  # reached the drive root
@@ -840,6 +840,38 @@ def sc_ship_names(path):
             return sc_entities.ship_names(dcb)
     except DATAFORGE_ERRORS:
         return []
+
+
+def import_socpak(context, *, use_dds=True, use_tif=False, auto_save_file=True, convert_models=True,
+                  child_containers=True, lights=True, path):
+    """Import a Star Citizen object container (.socpak) on its own, with the containers it places
+    if child_containers. Entities get their class's model from the game folder's Game2.dcb."""
+    report = ImportReport()
+    basedir = get_base_dir(path)
+    if basedir is None:
+        report.fail(f"{path} is not under an ObjectContainers folder. Import it from the game's "
+                    f"Data folder (…/Data/ObjectContainers/…/<name>.socpak).")
+        return report
+    set_viewport_shading()
+    constants.basedir = basedir
+    constants.texture_extension = ".tif" if use_tif else ".dds"
+    dcb_path = os.path.join(basedir, "Game2.dcb")
+    try:
+        dcb = dataforge.open_dataforge(dcb_path)
+    except DATAFORGE_ERRORS:
+        dcb = None
+        report.add_warning(f"No Game2.dcb in {basedir}: entities come in only if they name their own model")
+    try:
+        converter = (converter_command(context, report, minimum=cry_converter.SC_MINIMUM_VERSION,
+                                       purpose="convert Star Citizen models") if convert_models else None)
+        name = sc_containers.import_socpak(path, basedir, report, dcb=dcb, converter=converter,
+                                           children=child_containers, lights=lights)
+    finally:
+        if dcb is not None:
+            dcb.close()
+    if auto_save_file and name:
+        save_file(path)
+    return report
 
 
 def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True, convert_models=True, interiors=True,

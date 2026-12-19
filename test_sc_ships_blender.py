@@ -708,6 +708,21 @@ class TestSocpakImport(ShipTestCase):
         self.assertNotIn("hangar Entities", bpy.data.collections)
         self.assertEqual(2, len(self.meshes("hangar")))
 
+    def test_the_prefab_importer_takes_a_socpak_with_dataforge_and_its_options(self):
+        from unittest import mock
+        import io_cryengine_importer as addon
+        addon.register()
+        self.addCleanup(addon.unregister)
+        for children, lights in ((True, True), (False, False)):
+            with mock.patch.object(sc_containers, "import_socpak", return_value="hangar") as import_socpak:
+                result = bpy.ops.import_scene.prefab(filepath=os.path.join(self.game, HANGAR), convert_models=False,
+                                                     auto_save_file=False, child_containers=children, lights=lights)
+            self.assertEqual({'FINISHED'}, result)
+            args, kwargs = import_socpak.call_args
+            self.assertEqual((os.path.join(self.game, HANGAR), self.game), args[:2])
+            self.assertEqual((children, lights, None), (kwargs["children"], kwargs["lights"], kwargs["converter"]))
+            self.assertIsNotNone(kwargs["dcb"])  # Game2.dcb in the game folder
+
     def test_its_models_are_converted_first_childrens_included(self):
         panel = os.path.join(self.game, PANEL)
         os.replace(panel + ".usda", panel + ".fixture")

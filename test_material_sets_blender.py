@@ -252,6 +252,22 @@ class TestOverrideSlots(unittest.TestCase):
         self.assertEqual([{"mtl": "Objects/rock_preview.mtl", "index": 1, "name": "stone"}, {}],
                          [dict(s) for s in self.rock["cryengine_slots"]])
 
+    def test_an_override_fills_the_slots_of_a_model_whose_own_mtl_is_missing(self):
+        # MWO's rivercity_blocks_nuclearplant_01 names a .mtl that isn't there, so the converter wrote
+        # placeholders (material<i>, an index, no cryengine:mtl); the level's Material= is the real one.
+        with open(self.usda, "w", encoding="utf-8") as f:
+            f.write('def Material "material0"\n{\n uniform int cryengine:submaterialIndex = 0\n'
+                    ' uniform string cryengine:submaterialName = "material0"\n}\n'
+                    'def Material "material1"\n{\n uniform int cryengine:submaterialIndex = 1\n'
+                    ' uniform string cryengine:submaterialName = "material1"\n}\n')
+        mesh = bpy.data.meshes.new("plant")
+        for name in ("material1", "material0"):
+            mesh.materials.append(bpy.data.materials.new(name))
+        plant = bpy.data.objects.new("plant", mesh)
+        override = os.path.join(self.game, "Objects", "rock_preview.mtl")
+        self.assertTrue(materials.apply_mtl_override(self.usda, [plant], override, ".dds"))
+        self.assertEqual(["rock_preview_mtl_stone", "rock_preview_mtl_moss"], [m.name for m in plant.data.materials])
+
 
 SHIP = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.mtl"
 SHIP_CAMO = "Objects/Spaceships/Ships/AEGS/Gladius/aegs_gladius_camo_fw21.mtl"

@@ -770,11 +770,16 @@ def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
     """Give the objects (a prefab brush with Material=) the override .mtl's
     materials, slot by slot, named <override stem>_mtl_<name> so the model's
     other copies keep their own. The replaced materials are kept (fake user)
-    so either set can be chosen later. False if the .mtl can't be read."""
+    so either set can be chosen later. Slots the converter made up, because the model's
+    own .mtl wasn't found (MWO's rivercity_blocks_nuclearplant_01), take the override's
+    by index. False if the .mtl can't be read."""
     root = _load_mtl(override_mtl)
     if root is None:
         return False
-    _assign_from_mtl(objects, _usd_material_sources(usd_file), root, override_mtl, file_extension)
+    with open(usd_file, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    sources = {**placeholder_sources(text, override_mtl), **read_material_sources(text)}
+    _assign_from_mtl(objects, sources, root, override_mtl, file_extension)
     return True
 
 

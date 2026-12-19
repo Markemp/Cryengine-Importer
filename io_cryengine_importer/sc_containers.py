@@ -123,18 +123,17 @@ def place_container(dcb, container, collection, where, parent, prototypes, based
                                   material=e.entity.material or None) for e in container.entities if not e.items],
                        target)
         for e in (e for e in container.entities if e.items):
-            objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, e.material)
+            helpers = {}
+            objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, e.material, helpers)
             if objects is None:
                 prototypes.missing.add(e.geometry)
                 continue
             matrix = where @ instancing.to_matrix(e.entity.matrix)
             for obj in (o for o in objects if o.parent is None):
                 hang(obj, matrix @ obj.matrix_world)
-            host = next((o for o in objects if o.type == 'ARMATURE'), None)
+            host = sc_items.host_of(objects)
             if host is not None:
-                sc_items.attach(dcb, e.items, host, e.entity.class_id, basedir, target, lambda: target, report)
-            else:
-                report.add_warning(f"{e.entity.name}: no hardpoints to hang its own items on")
+                sc_items.attach(dcb, e.items, host, e.entity.class_id, basedir, target, lambda: target, report, helpers)
             count += 1
     if container.lights:
         target = bpy.data.collections.new(f"{collection.name} Lights")

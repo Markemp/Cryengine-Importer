@@ -122,6 +122,17 @@ def Xform "root"
 """
 
 
+def static_host_usda(name, helper, matrix):
+    """model_usda with a helper node beside the mesh (a .cgf hardpoint: an Xform, not a joint)."""
+    return model_usda(name).replace('    }\n    def Scope "_materials"', f"""        def Xform "{helper}"
+        {{
+            matrix4d xformOp:transform = {usd_matrix(matrix)}
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+        }}
+    }}
+    def Scope "_materials\"""", 1)
+
+
 I = Matrix.Identity(4)
 T = Matrix.Translation
 
@@ -432,6 +443,8 @@ DOOR = "Objects/Doors/door_double_a"
 NOTEBOOK = "Objects/Props/notebook"
 DOOR_ID = "d0000000-0000-0000-0000-000000000001"
 CABINET_ID = "c0000000-0000-0000-0000-000000000002"
+EXTINGUISHER_CABINET = "Objects/Props/extinguisher_cabinet"
+EXTINGUISHER_CABINET_ID = "c0000000-0000-0000-0000-000000000005"
 SOC_ENTITIES = f"""<Entities>
   <Entity Name="door-001" Pos="0,1,0" EntityClass="Door_RN" EntityClassGUID="{DOOR_ID}" Material="Objects/Doors/door_red"/>
   <Entity Name="notebook-002" Pos="0.5,0,0" EntityClass="GeomEntity" EntityClassGUID="01817445-e0c4-49a1-821d-e17740b5ffcc">
@@ -441,6 +454,7 @@ SOC_ENTITIES = f"""<Entities>
   </Entity>
   <Entity Name="cabinet-003" Pos="-1,0,0" EntityClass="Cabinet" EntityClassGUID="{CABINET_ID}"/>
   <Entity Name="sound-004" Pos="0,0,0" EntityClass="AudioTriggerSpot" EntityClassGUID="a0000000-0000-0000-0000-000000000003"/>
+  <Entity Name="extinguisher_cabinet-005" Pos="2,0,0" EntityClass="ExtinguisherCabinet" EntityClassGUID="{EXTINGUISHER_CABINET_ID}"/>
 </Entities>""".encode()
 
 
@@ -528,6 +542,9 @@ class TestInteriorEntities(TestInterior):
         g.entity("Cabinet", CABINET_ID, g.model(GIMBAL + ".cga"),
                  g.item_ports(g.port("hardpoint_class_2", "hardpoint_weapon", 2, 3, ("WeaponGun", ("Gun",)))),
                  g.default(g.loadout(("hardpoint_class_2", "", Ref(GATLING_ID), None))))
+        g.entity("ExtinguisherCabinet", EXTINGUISHER_CABINET_ID, g.model(EXTINGUISHER_CABINET + ".cgf"),
+                 g.item_ports(g.port("extinguisher", "cabinet_attach_loc", 1, 1, ("Gadget", ()))),
+                 g.default(g.loadout(("extinguisher", "", Ref(GATLING_ID), None))))
         return g
 
     def setUp(self):
@@ -538,6 +555,7 @@ class TestInteriorEntities(TestInterior):
             'uniform string cryengine:mtl = "Objects/Doors/door_double_a.mtl"\n'
             '            uniform string cryengine:submaterialName = "paint"'))
         self.model(NOTEBOOK, model_usda("notebook"))
+        self.model(EXTINGUISHER_CABINET, static_host_usda("extinguisher_cabinet", "cabinet_attach_loc", T((0, 0, 0.5))))
         os.replace(os.path.join(self.game, NOTEBOOK) + ".cga", os.path.join(self.game, NOTEBOOK) + ".cgf")
 
     def entities_collection(self):
@@ -553,7 +571,7 @@ class TestInteriorEntities(TestInterior):
     def test_entities_move_with_the_containers_bone(self):
         self.run_import()
         on_ship = [o for o in self.entities_collection().objects if o.parent.name == "AEGS_Gladius"]
-        self.assertEqual(3, len(on_ship))  # door and notebook instances, the cabinet's armature
+        self.assertEqual(4, len(on_ship))  # door and notebook instances, the cabinets' armature and mesh
         for obj in on_ship:
             self.assertEqual(('BONE', "animated_interior"), (obj.parent_type, obj.parent_bone))
 
@@ -564,6 +582,16 @@ class TestInteriorEntities(TestInterior):
         self.assertEqual((-1, 2, 0), cabinet.matrix_world.translation.to_tuple(4))
         gun, = [o for o in self.on_port("hardpoint_class_2") if o.parent == cabinet]
         self.assertIn(gun.users_collection[0], (self.entities_collection(),))
+
+    def test_an_entity_with_a_static_model_carries_its_items_on_its_helper_nodes(self):
+        self.run_import()
+        cabinet = bpy.data.objects["extinguisher_cabinet-005"]
+        self.assertEqual('MESH', cabinet.type)
+        gun, = [o for o in self.on_port("extinguisher")]
+        self.assertEqual((cabinet, 'OBJECT'), (gun.parent, gun.parent_type))
+        self.assertEqual((2, 2, 0.5), gun.matrix_world.translation.to_tuple(4))
+        self.assertFalse([w for w in self.report.warnings if "extinguisher" in w], self.report.warnings)
+        self.assertEqual([], [o.name for o in bpy.data.objects if o.type == 'EMPTY' and "cabinet" in o.name])
 
     def test_an_entitys_material_override_is_its_mtl_without_the_extension(self):
         self.model_file("Objects/Doors/door_red.mtl",

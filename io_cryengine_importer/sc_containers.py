@@ -124,7 +124,7 @@ def place_container(dcb, container, collection, where, parent, prototypes, based
                        target)
         for e in (e for e in container.entities if e.items):
             helpers = {}
-            objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, e.material, helpers)
+            objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, report, e.material, helpers)
             if objects is None:
                 prototypes.missing.add(e.geometry)
                 continue
@@ -151,7 +151,7 @@ def import_socpak(path, basedir, report, dcb=None, converter=None, children=True
     tree = _read_tree(dcb, path, os.path.relpath(path, basedir).replace("\\", "/"), basedir, report, children,
                       lights)
     models = {m for container, _, _ in tree for m in container.models()}
-    sources = sorted({os.path.normpath(os.path.join(basedir, m)) for m in models})
+    sources = sc_items.model_sources(basedir, sorted(models))
     minimum = cry_converter.SC_MINIMUM_VERSION
     conversion.convert_models([s for s in sources if cry_converter.conversion_reason(s, sc_items.usda_path(s), minimum)],
                               basedir, converter, report, minimum)

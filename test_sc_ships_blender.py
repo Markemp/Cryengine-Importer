@@ -445,6 +445,11 @@ DOOR_ID = "d0000000-0000-0000-0000-000000000001"
 CABINET_ID = "c0000000-0000-0000-0000-000000000002"
 EXTINGUISHER_CABINET = "Objects/Props/extinguisher_cabinet"
 EXTINGUISHER_CABINET_ID = "c0000000-0000-0000-0000-000000000005"
+EXTINGUISHER = "Objects/Props/extinguisher"  # A .cdf: a .chr skeleton and a .skin
+EXTINGUISHER_ID = "c0000000-0000-0000-0000-000000000006"
+EXTINGUISHER_CDF = """<CharacterDefinition><Model File="objects/props/extinguisher.chr"/><AttachmentList>
+ <Attachment Type="CA_SKIN" AName="parts" Binding="objects/props/extinguisher_parts.skin"/>
+</AttachmentList></CharacterDefinition>"""
 SOC_ENTITIES = f"""<Entities>
   <Entity Name="door-001" Pos="0,1,0" EntityClass="Door_RN" EntityClassGUID="{DOOR_ID}" Material="Objects/Doors/door_red"/>
   <Entity Name="notebook-002" Pos="0.5,0,0" EntityClass="GeomEntity" EntityClassGUID="01817445-e0c4-49a1-821d-e17740b5ffcc">
@@ -542,9 +547,10 @@ class TestInteriorEntities(TestInterior):
         g.entity("Cabinet", CABINET_ID, g.model(GIMBAL + ".cga"),
                  g.item_ports(g.port("hardpoint_class_2", "hardpoint_weapon", 2, 3, ("WeaponGun", ("Gun",)))),
                  g.default(g.loadout(("hardpoint_class_2", "", Ref(GATLING_ID), None))))
+        g.entity("Extinguisher", EXTINGUISHER_ID, g.model(EXTINGUISHER + ".cdf"), g.item_type("Gadget"))
         g.entity("ExtinguisherCabinet", EXTINGUISHER_CABINET_ID, g.model(EXTINGUISHER_CABINET + ".cgf"),
                  g.item_ports(g.port("extinguisher", "cabinet_attach_loc", 1, 1, ("Gadget", ()))),
-                 g.default(g.loadout(("extinguisher", "", Ref(GATLING_ID), None))))
+                 g.default(g.loadout(("extinguisher", "", Ref(EXTINGUISHER_ID), None))))
         return g
 
     def setUp(self):
@@ -556,6 +562,11 @@ class TestInteriorEntities(TestInterior):
             '            uniform string cryengine:submaterialName = "paint"'))
         self.model(NOTEBOOK, model_usda("notebook"))
         self.model(EXTINGUISHER_CABINET, static_host_usda("extinguisher_cabinet", "cabinet_attach_loc", T((0, 0, 0.5))))
+        self.model_file(EXTINGUISHER + ".cdf", EXTINGUISHER_CDF)
+        self.model(EXTINGUISHER, rig_usda("extinguisher", [("root", I), ("root/nozzle", T((0, 0, 0.2)))]))
+        self.model(EXTINGUISHER + "_parts", rig_usda("extinguisher_parts", [("root", I)]))
+        for path, extension in ((EXTINGUISHER, ".chr"), (EXTINGUISHER + "_parts", ".skin")):
+            os.replace(os.path.join(self.game, path) + ".cga", os.path.join(self.game, path) + extension)
         os.replace(os.path.join(self.game, NOTEBOOK) + ".cga", os.path.join(self.game, NOTEBOOK) + ".cgf")
 
     def entities_collection(self):
@@ -587,11 +598,29 @@ class TestInteriorEntities(TestInterior):
         self.run_import()
         cabinet = bpy.data.objects["extinguisher_cabinet-005"]
         self.assertEqual('MESH', cabinet.type)
-        gun, = [o for o in self.on_port("extinguisher")]
-        self.assertEqual((cabinet, 'OBJECT'), (gun.parent, gun.parent_type))
-        self.assertEqual((2, 2, 0.5), gun.matrix_world.translation.to_tuple(4))
+        extinguisher, = [o for o in self.on_port("extinguisher")]
+        self.assertEqual((cabinet, 'OBJECT'), (extinguisher.parent, extinguisher.parent_type))
+        self.assertEqual((2, 2, 0.5), extinguisher.matrix_world.translation.to_tuple(4))
         self.assertFalse([w for w in self.report.warnings if "extinguisher" in w], self.report.warnings)
         self.assertEqual([], [o.name for o in bpy.data.objects if o.type == 'EMPTY' and "cabinet" in o.name])
+
+    def test_an_item_that_is_a_character_definition_comes_in_as_its_armature_and_skins(self):
+        self.run_import()
+        extinguisher, = [o for o in self.on_port("extinguisher")]
+        self.assertEqual(('ARMATURE', "Extinguisher"), (extinguisher.type, extinguisher.name))
+        self.assertEqual(["parts"], [c.name for c in extinguisher.children if c.type == 'MESH'])
+        self.assertIn(extinguisher.users_collection[0], (self.entities_collection(),))
+        self.assertIn(extinguisher.children[0].users_collection[0], (self.entities_collection(),))
+
+    def test_a_character_definitions_models_are_converted_in_the_ships_run(self):
+        skin = os.path.join(self.game, EXTINGUISHER + "_parts")
+        os.replace(skin + ".usda", skin + ".fixture")
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        self.assertIn("parts", bpy.data.objects)
+        self.assertFalse([w for w in self.report.warnings if ".cdf" in w], self.report.warnings)
 
     def test_an_entitys_material_override_is_its_mtl_without_the_extension(self):
         self.model_file("Objects/Doors/door_red.mtl",

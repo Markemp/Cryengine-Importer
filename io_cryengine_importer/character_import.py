@@ -49,6 +49,26 @@ def import_character(path, basedir, report, converter=None, facial_poses=True, m
     return name
 
 
+def cdf_sources(game_path, basedir):
+    """The game paths of the models the .cdf at game_path is built from (nested characters'
+    included), for converting; [] if it can't be read."""
+    character, _ = characters.load_character(game_path, lambda path: _read_xml(basedir, path))
+    return _sources(character) if character else []
+
+
+def import_cdf(game_path, name, collection, basedir, report):
+    """The objects of the .cdf at game_path (an item: no facial poses), its armature named name,
+    in collection; None, after reporting why, if it can't be built."""
+    character, problems = characters.load_character(game_path, lambda path: _read_xml(basedir, path))
+    for problem in problems:
+        report.add_warning(problem)
+    armature = _build(character, name, collection, basedir, report, facial_poses=False) if character else None
+    if armature is None:
+        report.add_skipped(name, f"{game_path}: no skeleton to build it on")
+        return None
+    return [armature] + list(armature.children_recursive)
+
+
 def import_animations(armature, databases, basedir, converter, report, in_place=False):
     """Convert the chosen animation databases (game-relative .dba paths) for the
     armature's .chr and add each clip as an action, kept with a fake user for the NLA."""
@@ -130,13 +150,17 @@ def _lone_character(relative, name):
 def _needs_converting(character, basedir):
     """Source paths of the character's models (nested characters included) whose
     .usda is missing or outdated. Sources not on disk are left to the import's report."""
-    sources = {character.model} | {a.binding for a in character.attachments if a.group and not a.is_character}
-    todo = [os.path.normpath(os.path.join(basedir, s)) for s in sorted(sources)]
-    todo = [s for s in todo if cry_converter.conversion_reason(s, os.path.splitext(s)[0] + ".usda")]
+    todo = [os.path.normpath(os.path.join(basedir, s)) for s in _sources(character)]
+    return [s for s in todo if cry_converter.conversion_reason(s, os.path.splitext(s)[0] + ".usda")]
+
+
+def _sources(character):
+    """Game paths of the character's models, nested characters' included, each once."""
+    sources = sorted({character.model} | {a.binding for a in character.attachments if a.group and not a.is_character})
     for attachment in character.attachments:
         if attachment.child:
-            todo += [s for s in _needs_converting(attachment.child, basedir) if s not in todo]
-    return todo
+            sources += [s for s in _sources(attachment.child) if s not in sources]
+    return sources
 
 
 def _build(character, name, root, basedir, report, facial_poses=True):

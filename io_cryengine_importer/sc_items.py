@@ -9,7 +9,7 @@ import os
 
 from mathutils import Euler, Matrix
 
-from . import constants, materials, sc_entities, utilities
+from . import character_import, constants, materials, sc_entities, utilities
 
 PORT_PROPERTY = "sc_item_port"  # The port an item fills, on each object placed there
 
@@ -30,7 +30,7 @@ def attach(dcb, entries, host, entity, basedir, collection, components, report, 
         bone, matrix = hardpoint
         target = components() if sc_entities.is_hull_internal(entry) else collection
         item_helpers = {}
-        placed = import_model(basedir, entry.geometry, entry.item, target, entry.material, item_helpers)
+        placed = import_model(basedir, entry.geometry, entry.item, target, report, entry.material, item_helpers)
         if placed is None:
             report.add_skipped(entry.item, f"no .usda for {entry.geometry}")
             continue
@@ -71,11 +71,13 @@ def offset_matrix(port):
     return Matrix.Translation(port.position) @ rotation
 
 
-def import_model(basedir, game_path, name, collection, material="", helpers=None):
+def import_model(basedir, game_path, name, collection, report, material="", helpers=None):
     """The model's objects, named after name, in collection: its meshes bound to its skeleton
     if it has one. material (DataForge's .mtl) stands in for a .mtl the converter couldn't find.
     helpers (a dict), if given, gets the model's helper nodes' matrices by name, in the space of
-    its host_of object. None if it has no .usda."""
+    its host_of object. None if it has no .usda (or, for a .cdf, no skeleton: reported)."""
+    if game_path.lower().endswith(".cdf"):  # A character: a .chr skeleton and its attachments
+        return character_import.import_cdf(game_path, name, collection, basedir, report)
     usda = usda_path(os.path.join(basedir, game_path))
     nodes = {}
     imported = utilities.import_usd_objects(usda, nodes)
@@ -99,6 +101,16 @@ def import_model(basedir, game_path, name, collection, material="", helpers=None
     if material:
         materials.apply_mtl_to_placeholders(usda, meshes, material, constants.texture_extension)
     return imported
+
+
+def model_sources(basedir, game_paths):
+    """The source files to convert for models at game_paths, each once: a .cdf's are the
+    models it's built from."""
+    sources = []
+    for path in game_paths:
+        parts = character_import.cdf_sources(path, basedir) if path.lower().endswith(".cdf") else [path]
+        sources += [os.path.normpath(os.path.join(basedir, p)) for p in parts]
+    return list(dict.fromkeys(sources))
 
 
 def usda_path(source):

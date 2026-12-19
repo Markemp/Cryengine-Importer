@@ -232,12 +232,23 @@ class TestLoadout(ShipTestCase):
         self.assertEqual((gimbal, 'BONE', "hardpoint_weapon"), (gun.parent, gun.parent_type, gun.parent_bone))
         self.assertAlmostEqual((gun.matrix_world.translation - Vector((0, 5, 0.3))).length, 0, places=4)
 
-    def test_a_helper_name_the_converter_had_to_clean_is_still_found(self):
-        # USD names can't hold "$": the converter writes the gimbal's $hardpoint_weapon as _hardpoint_weapon
+    def rewrite_game(self, builder):
         self.dcb.close()
         with open(os.path.join(self.game, "Game2.dcb"), "wb") as f:
-            f.write(gladius_builder(gimbal_helper="$hardpoint_weapon").b.build())
+            f.write(builder.b.build())
         self.dcb = open_dataforge(os.path.join(self.game, "Game2.dcb"))
+
+    def test_an_item_sits_at_its_ports_offset_from_the_helper(self):
+        # Offset is in the helper's frame: the gimbal turns the nose's x onto the world's y
+        self.rewrite_game(gladius_builder(gun_offset=((0, 0, 90), (0.1, 0, 0))))
+        self.run_import()
+        [gun] = self.on_port("hardpoint_class_2")
+        self.assertAlmostEqual((gun.matrix_world.translation - Vector((0, 5.1, 0.3))).length, 0, places=4)
+        self.assertAlmostEqual((gun.matrix_world.col[0].xyz - Vector((-1, 0, 0))).length, 0, places=4)
+
+    def test_a_helper_name_the_converter_had_to_clean_is_still_found(self):
+        # USD names can't hold "$": the converter writes the gimbal's $hardpoint_weapon as _hardpoint_weapon
+        self.rewrite_game(gladius_builder(gimbal_helper="$hardpoint_weapon"))
         self.model(GIMBAL, rig_usda("mount_gimbal_s2", [("mount", I), ("mount/_hardpoint_weapon", T((0, 0, 0.3)))]))
         self.run_import()
         self.assertEqual(["_hardpoint_weapon"], [o.parent_bone for o in self.on_port("hardpoint_class_2")

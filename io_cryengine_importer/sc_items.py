@@ -3,7 +3,10 @@
 A host is an armature (a ship, an item, a container entity): its hardpoints are bones. No scene-wide state.
 """
 
+import math
 import os
+
+from mathutils import Euler, Matrix
 
 from . import constants, materials, sc_entities, utilities
 
@@ -14,11 +17,12 @@ def attach(dcb, entries, host, entity, basedir, collection, components, report):
     """Hang each loadout entry's item on the bone of the host's helper for its port (the port's
     own name when DataForge doesn't say: ships define theirs in their vehicle XML), then the
     item's own items on it. entity is the host's entity name."""
-    helpers = {p.name.lower(): p.helper for p in sc_entities.item_ports(dcb, entity)}
+    ports = {p.name.lower(): p for p in sc_entities.item_ports(dcb, entity)}
     for entry in entries:
         if not entry.geometry:
             continue
-        bone = utilities.find_bone(host, helpers.get(entry.port.lower(), entry.port))
+        port = ports.get(entry.port.lower())
+        bone = utilities.find_bone(host, port.helper if port else entry.port)
         if bone is None:
             report.add_warning(f"{entry.item}: {host.name} has no hardpoint {entry.port}")
             continue
@@ -27,7 +31,7 @@ def attach(dcb, entries, host, entity, basedir, collection, components, report):
         if placed is None:
             report.add_skipped(entry.item, f"no .usda for {entry.geometry}")
             continue
-        where = host.matrix_world @ bone.matrix_local
+        where = host.matrix_world @ bone.matrix_local @ offset_matrix(port)
         for obj in (o for o in placed if o.parent is None):
             file_space = obj.matrix_world.copy()
             obj.parent, obj.parent_type, obj.parent_bone = host, 'BONE', bone.name
@@ -39,6 +43,14 @@ def attach(dcb, entries, host, entity, basedir, collection, components, report):
             attach(dcb, entry.entries, item, entry.item, basedir, target, components, report)
         elif any(e.geometry for e in entry.entries):
             report.add_warning(f"{entry.item}: no hardpoints to hang its own items on")
+
+
+def offset_matrix(port):
+    """Where a port puts its item in its helper's frame (identity for no port)."""
+    if port is None:
+        return Matrix.Identity(4)
+    rotation = Euler([math.radians(a) for a in port.rotation], 'XYZ').to_matrix().to_4x4()
+    return Matrix.Translation(port.position) @ rotation
 
 
 def import_model(basedir, game_path, name, collection, material=""):

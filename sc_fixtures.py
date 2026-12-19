@@ -8,6 +8,7 @@ from io_cryengine_importer.dataforge import DataForge
 
 NO_REF = Ref("00000000-0000-0000-0000-000000000000")
 PALETTE_ID = "6048f4e2-cccb-c978-e90a-674923548f91"
+CAMO_PALETTE_ID = "0f0e0d0c-0b0a-0908-0706-050403020100"
 
 
 class Game:
@@ -27,7 +28,10 @@ class Game:
         palette_ref = b.struct("TintPaletteRef", Prop("RootRecord", REFERENCE))
         data = b.struct("SGeometryDataParams", Prop("Geometry", CLASS, path), Prop("Material", CLASS, material),
                         Prop("Palette", CLASS, palette_ref), Prop("Wear", SINGLE))
-        node = b.struct("SGeometryNodeParams", Prop("Geometry", CLASS, data))
+        # SC's SubGeometry entries are SGeometryNodeParams too; the reader only goes by field names.
+        sub_node = b.struct("SGeometrySubNodeParams", Prop("Tags", STRING), Prop("Geometry", CLASS, data))
+        node = b.struct("SGeometryNodeParams", Prop("Geometry", CLASS, data),
+                        Prop("SubGeometry", CLASS, sub_node, array=True))
         self.geometry = b.struct("SGeometryResourceParams", Prop("Geometry", CLASS, node))
 
         self.entry = b.struct("SItemPortLoadoutEntryParams", Prop("itemPortName", STRING),
@@ -62,8 +66,11 @@ class Game:
     def item_type(self, attach_type, sub_type="UNDEFINED"):
         return Ptr(self.attachable, self.b.instance(self.attachable, (attach_type, sub_type)))
 
-    def model(self, geometry, material="", palette=NO_REF, wear=0.0):
-        return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,), wear),)))
+    def model(self, geometry, material="", palette=NO_REF, wear=0.0, paints=()):
+        """paints: its SubGeometry, (tags, material, palette Ref, wear)."""
+        subs = tuple((tags, ((geometry,), (mtl,), (ref,), w)) for tags, mtl, ref, w in paints)
+        return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,), wear),
+                                                                  Arr(subs))))
 
     def loadout(self, *entries):
         """entries: (port, class name, Ref or NO_REF, child loadout Ptr or None)."""
@@ -105,6 +112,9 @@ def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID,
                ("aegs_gladius", ((124, 134, 112), (59, 59, 59), 195), ((72, 76, 66), (59, 59, 59), 131),
                 ((163, 135, 83), (59, 59, 59), 178), (234, 195, 136)))
+    g.b.record("TintPaletteTree.fleetweek_level2_camo", g.palette, CAMO_PALETTE_ID,
+               ("fleetweek_level2_camo", ((240, 240, 240), (59, 59, 59), 200), ((20, 20, 20), (59, 59, 59), 100),
+                ((200, 30, 30), (59, 59, 59), 150), (200, 200, 200)))
     g.entity("GATS_BallisticGatling_S3", GATLING_ID, g.model("Objects\\Spaceships\\Weapons\\GATS\\gats_s3.cga",
                                                              "Objects/Spaceships/Weapons/GATS/gats.mtl"),
              g.item_type("WeaponGun", "Gun"))
@@ -122,7 +132,11 @@ def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=
     missiles = g.loadout(("missile_01_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None),
                          ("missile_02_attach", "MISL_S02_IR_FSKI_Ignite", NO_REF, None))
     g.entity("AEGS_Gladius", None,
-             g.model("Objects\\Spaceships\\Ships\\AEGS\\Gladius\\AEGS_Gladius.cga", "", Ref(PALETTE_ID), 0.25),
+             g.model("Objects\\Spaceships\\Ships\\AEGS\\Gladius\\AEGS_Gladius.cga", "", Ref(PALETTE_ID), 0.25,
+                     paints=(("Paint_Gladius_FW_White_Camo", "Objects/Spaceships/Ships/AEGS/Gladius/aegs_gladius_camo_fw21.mtl",
+                              Ref(CAMO_PALETTE_ID), 0.0),
+                             ("GladiusValiant", "", Ref(PALETTE_ID), 0.5),
+                             ("Paint_Gladius_Nothing", "", NO_REF, 0.0))),
              g.default(g.loadout(("hardpoint_gun_nose", "", Ref(GIMBAL_ID), gun),
                                  ("hardpoint_powerplant", "POWR_AEGS_S01_Charger", NO_REF, None),
                                  ("hardpoint_missilerack_left_wing_outer", "MRCK_S03_BEHR_Dual_S02", NO_REF, missiles),

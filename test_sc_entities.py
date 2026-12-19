@@ -25,7 +25,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from sc_fixtures import GATLING_ID, NO_REF, Game, gladius_game
 from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, ObjectContainer, default_loadout,
                                                entity_model, is_hull_internal, item_ports, model_materials, object_containers,
-                                               ship_models, ship_names, TintEntry, tint_palette)
+                                               ship_models, ship_names, ship_paints, TintEntry, tint_palette)
 
 class EntityModelTests(unittest.TestCase):
 
@@ -162,8 +162,39 @@ class TintPaletteTests(unittest.TestCase):
     def test_the_full_record_name_works_too(self):
         self.assertEqual("aegs_gladius", tint_palette(gladius_game(), "TintPaletteTree.aegs_gladius").name)
 
+    def test_a_palette_is_named_after_its_record_as_mtls_name_it(self):
+        # SC 4.6's fleetweek_level1_military (the Gladius' FW Green Orange paint) leaves its own name empty;
+        # thcn_mining_gadget_1 calls itself tint_palette_test_blue
+        g = Game()
+        white = ((1, 1, 1), (1, 1, 1), 1)
+        g.b.record("TintPaletteTree.fleetweek_level1_military", g.palette, "01010101-0101-0101-0101-010101010101",
+                   ("", white, white, white, (1, 1, 1)))
+        g.b.record("TintPaletteTree.thcn_mining_gadget_1", g.palette, "02020202-0202-0202-0202-020202020202",
+                   ("tint_palette_test_blue", white, white, white, (1, 1, 1)))
+        dcb = g.open()
+        self.assertEqual("fleetweek_level1_military", tint_palette(dcb, "fleetweek_level1_military").name)
+        self.assertEqual("thcn_mining_gadget_1", tint_palette(dcb, "thcn_mining_gadget_1").name)
+
     def test_an_unknown_palette(self):
         self.assertIsNone(tint_palette(gladius_game(), "nope"))
+
+
+class ShipPaintTests(unittest.TestCase):
+
+    def test_each_subgeometry_entry_is_a_paint_named_after_its_tag(self):
+        paints = ship_paints(gladius_game(), "AEGS_Gladius")
+        self.assertEqual(["Gladius FW White Camo", "GladiusValiant"], [p.name for p in paints])
+
+    def test_a_paint_gives_its_material_palette_and_wear(self):
+        camo, valiant = ship_paints(gladius_game(), "AEGS_Gladius")
+        self.assertEqual("Objects/Spaceships/Ships/AEGS/Gladius/aegs_gladius_camo_fw21.mtl", camo.material)
+        self.assertEqual("fleetweek_level2_camo", camo.palette.name)
+        self.assertEqual(200 / 255, camo.palette.entries[0].gloss)
+        self.assertEqual(("", "aegs_gladius", 0.5), (valiant.material, valiant.palette.name, valiant.wear))
+
+    def test_an_entity_without_paints_has_none(self):
+        self.assertEqual([], ship_paints(gladius_game(), "COOL_AEGS_S01_Bracer"))
+        self.assertEqual([], ship_paints(gladius_game(), "POWR_AEGS_S01_Charger"))
 
 
 class ShipNameTests(unittest.TestCase):

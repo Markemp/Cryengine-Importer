@@ -759,10 +759,11 @@ def _load_mtl(mtl):
     return _read_mtl(path) if path and os.path.isfile(path) else None
 
 
-def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None):
+def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None, palette_name=None):
     """Rebuild a material from its .mtl <Material> and mark it with the .mtl.
     False, leaving it alone, if its shader isn't one we handle. A painted (mech)
-    material uses the paint group paint_name, else the one named after the .mtl's mech."""
+    material uses the paint group paint_name, else the one named after the .mtl's mech;
+    a Star Citizen one the palette palette_name, else its .mtl's DefaultPalette."""
     info = read_material(material_xml)
     shader = "nodraw" if is_hidden_material(material_xml) else info.shader
     if shader not in REBUILT_SHADERS:
@@ -776,7 +777,7 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
         build_mesh_decal(material, info, file_extension)
     elif shader in ("hardsurface", "glasspbr", "layerblend_v2"):
         root = _load_mtl(mtl)
-        palette = sc_materials.default_palette(root) if root is not None else ""
+        palette = palette_name or (sc_materials.default_palette(root) if root is not None else "")
         if shader == "glasspbr":
             build_glass_pbr(material, info, palette, file_extension)
         else:

@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sc_fixtures import GATLING_ID, NO_REF, Ref, gladius_builder
 from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, entities, soc_file, write_socpak
 from io_cryengine_importer.dataforge import open_dataforge
-from io_cryengine_importer import constants, placements, sc_containers, sc_lights
+from io_cryengine_importer import constants, material_sets, placements, sc_containers, sc_lights
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.sc_ship_import import PORT_PROPERTY, import_ship
 
@@ -37,9 +37,9 @@ def usd_matrix(m):
     return "( " + ", ".join("(" + ", ".join(f"{v:.6f}" for v in row) + ")" for row in rows) + " )"
 
 
-def rig_usda(name, joints):
+def rig_usda(name, joints, mtl=None):
     """A model with a skeleton, like the converter writes a .cga: joints [(path, world Matrix)],
-    parents first; one triangle bound to the first joint."""
+    parents first; one triangle bound to the first joint, with mtl's first submaterial if given."""
     world = dict(joints)
     paths = [p for p, _ in joints]
     rest = [world[p.rpartition("/")[0]].inverted() @ m if "/" in p else m for p, m in joints]
@@ -78,11 +78,28 @@ def Xform "{name}"
                 elementSize = 1
                 interpolation = "vertex"
             )
-            rel skel:skeleton = </{name}/Armature/Skeleton>
+            rel skel:skeleton = </{name}/Armature/Skeleton>{material_binding(name, mtl)}
         }}
-    }}
+    }}{material_scope(name, mtl)}
 }}
 """
+
+
+def material_binding(name, mtl):
+    return f"\n            rel material:binding = </{name}/_materials/hull>" if mtl else ""
+
+
+def material_scope(name, mtl):
+    return f"""
+    def Scope "_materials"
+    {{
+        def Material "hull"
+        {{
+            uniform string cryengine:mtl = "{mtl}"
+            uniform int cryengine:submaterialIndex = 0
+            uniform string cryengine:submaterialName = "hull"
+        }}
+    }}""" if mtl else ""
 
 
 def model_usda(name):
@@ -139,6 +156,7 @@ T = Matrix.Translation
 
 class ShipTestCase(unittest.TestCase):
     containers = ()  # The Gladius' object containers, as sc_fixtures.Game.vehicle takes them
+    hull_mtl = None  # The .mtl the Gladius' mesh is tagged with, if any
 
     def setUp(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -153,7 +171,7 @@ class ShipTestCase(unittest.TestCase):
             ("AEGS_Gladius", I), ("AEGS_Gladius/Body", I), ("AEGS_Gladius/Body/hardpoint_gun_nose", NOSE),
             ("AEGS_Gladius/Body/hardpoint_missilerack_left_wing_outer", T((-3, 0, 0))),
             ("AEGS_Gladius/Body/Hardpoint_cooler_left", T((0, -1, 0))),
-            ("AEGS_Gladius/Body/animated_interior", T((0, 2, 0)))]))
+            ("AEGS_Gladius/Body/animated_interior", T((0, 2, 0)))], self.hull_mtl))
         self.model(GIMBAL, rig_usda("mount_gimbal_s2", [
             ("mount", I), ("mount/hardpoint_weapon", T((0, 0, 0.3)))]))
         self.model(GATLING, model_usda("gats_s3"))
@@ -225,6 +243,31 @@ class TestShip(ShipTestCase):
     def test_an_unknown_ship_fails(self):
         self.assertIsNone(import_ship(self.dcb, "AEGS_Nonexistent", self.game, self.report))
         self.assertIn("AEGS_Nonexistent", self.report.error)
+
+
+class TestPaints(ShipTestCase):
+    HULL = hull_mtl = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.mtl"
+    CAMO = "Objects/Spaceships/Ships/AEGS/Gladius/aegs_gladius_camo_fw21.mtl"
+
+    def setUp(self):
+        super().setUp()
+        for mtl in (self.HULL, self.CAMO):
+            self.model_file(mtl, '<Material MtlFlags="256"><SubMaterials><Material Name="hull" Shader="Illum"/>'
+                                 '</SubMaterials></Material>')
+
+    def test_the_ship_offers_its_paints(self):
+        self.run_import()
+        ship = bpy.data.objects["AEGS_Gladius"]
+        self.assertEqual(["Default", "Gladius FW White Camo", "GladiusValiant"], material_sets.names(ship))
+
+    def test_a_paint_with_its_own_mtl_puts_it_on_the_hull(self):
+        self.run_import()
+        ship = bpy.data.objects["AEGS_Gladius"]
+        material_sets.apply(ship, "Gladius FW White Camo")
+        hull = next(o for o in ship.children if o.type == 'MESH')
+        self.assertEqual(self.CAMO, hull.material_slots[0].material["cryengine_mtl"])
+        material_sets.apply(ship, "Default")
+        self.assertEqual(self.HULL, hull.material_slots[0].material["cryengine_mtl"])
 
 
 class TestLoadout(ShipTestCase):

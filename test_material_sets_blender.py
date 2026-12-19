@@ -14,6 +14,7 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from io_cryengine_importer import constants, material_sets, materials
+from io_cryengine_importer.sc_entities import TintEntry, TintPalette
 
 BODY = "Objects/mechs/atlas/body/atlas_body.mtl"
 CAMO = "objects/mechs/skins/applejack_a/atlas_applejack_a.mtl"
@@ -150,6 +151,106 @@ class TestPaint(MaterialSetsTestCase):
         other = bpy.data.objects.new("crate", None)
         self.assertEqual([], material_sets.paint_zones(other))
         self.assertEqual([], material_sets.presets(other))
+
+
+SHIP = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.mtl"
+SHIP_CAMO = "Objects/Spaceships/Ships/AEGS/Gladius/aegs_gladius_camo_fw21.mtl"
+
+
+def ship_mtl(palette):
+    return f"""<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/TintPalettes/{palette}"><SubMaterials>
+ <Material Name="primary_hardsurface" Shader="HardSurface" StringGenMask="%VERTCOLORS">
+  <MatLayers><Layer Name="Primary" Path="Materials/layers/painted_base.mtl" TintColor="1,1,1" UVTiling="1" PaletteTint="1"/></MatLayers>
+ </Material>
+</SubMaterials></Material>"""
+
+
+def palette(name, red):
+    entry = TintEntry((red, 0.0, 0.0), (0.2, 0.2, 0.2), 0.5)
+    return TintPalette(name, (entry, entry, entry), (0.5, 0.5, 0.5))
+
+
+class TestShipPaint(unittest.TestCase):
+    """A Star Citizen ship's paints: a palette each, sometimes their own .mtl."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        self.game = constants.basedir = self.folder.name
+        for name, text in ((SHIP, ship_mtl("aegs_gladius")), (SHIP_CAMO, ship_mtl("fleetweek_level2_camo")),
+                           ("Materials/layers/painted_base.mtl", '<Material Shader="Layer"/>')):
+            path = os.path.join(self.game, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        # As the ship import does: the hull's material from its .mtl, its slots recorded, its palette filled
+        self.own = bpy.data.materials.new(materials.blender_material_name(SHIP, "primary_hardsurface"))
+        root = materials._read_mtl(os.path.join(self.game, SHIP))
+        materials._build_from_mtl(self.own, materials.find_submaterial(root, 0, "primary_hardsurface"), SHIP, ".dds")
+        materials.set_sc_palette(materials.sc_palette_group("aegs_gladius"), palette("aegs_gladius", 0.3), 0.25)
+        mesh = bpy.data.meshes.new("hull")
+        mesh.materials.append(self.own)
+        self.hull = bpy.data.objects.new("hull", mesh)
+        self.hull["cryengine_slots"] = [{"mtl": SHIP, "index": 0, "name": "primary_hardsurface"}]
+        self.ship = bpy.data.objects.new("AEGS_Gladius", bpy.data.armatures.new("AEGS_Gladius"))
+        self.hull.parent = self.ship
+        material_sets.store(self.ship, [("Valiant", {SHIP: SHIP}, palette("aegs_gladius", 0.9), 0.5),
+                                        ("FW White Camo", {SHIP: SHIP}, palette("fleetweek_level2_camo", 1.0), 0.0),
+                                        ("FW Camo", {SHIP: SHIP_CAMO}, palette("fleetweek_level2_camo", 1.0), 0.0)],
+                            self.game)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def palette_of(self, material):
+        return next(n.node_tree.name for n in material.node_tree.nodes
+                    if n.type == 'GROUP' and n.node_tree.name.startswith("SC Palette"))
+
+    def test_a_paint_points_the_hull_at_its_palette(self):
+        material_sets.apply(self.ship, "FW White Camo")
+        material = self.hull.data.materials[0]
+        self.assertEqual("SC Palette fleetweek_level2_camo", self.palette_of(material))
+        tint = bpy.data.node_groups["SC Palette fleetweek_level2_camo"].nodes["Tint A"].outputs[0].default_value
+        self.assertAlmostEqual(1.0, tint[0])
+        self.assertEqual("SC Palette aegs_gladius", self.palette_of(self.own))  # untouched, for other ships
+
+    def test_default_brings_back_the_hulls_own_material(self):
+        material_sets.apply(self.ship, "FW White Camo")
+        material_sets.apply(self.ship, "Default")
+        self.assertIs(self.own, self.hull.data.materials[0])
+
+    def test_a_paint_may_swap_the_mtl_too(self):
+        material_sets.apply(self.ship, "FW Camo")
+        material = self.hull.data.materials[0]
+        self.assertEqual(SHIP_CAMO, material["cryengine_mtl"])
+        self.assertEqual("SC Palette fleetweek_level2_camo", self.palette_of(material))
+
+    def test_slots_no_set_swaps_are_left_alone(self):
+        # An item on the ship: its .mtl isn't the hull's, so a paint doesn't touch it
+        gats = os.path.join(self.game, "Objects/Spaceships/Weapons/gats.mtl")
+        os.makedirs(os.path.dirname(gats))
+        with open(gats, "w", encoding="utf-8") as f:
+            f.write('<Material MtlFlags="256"><SubMaterials><Material Name="gun" Shader="Illum"/></SubMaterials></Material>')
+        mine = bpy.data.materials.new("my own")
+        gun = bpy.data.objects.new("gun", bpy.data.meshes.new("gun"))
+        gun.data.materials.append(mine)
+        gun["cryengine_slots"] = [{"mtl": "Objects/Spaceships/Weapons/gats.mtl", "index": 0, "name": "gun"}]
+        gun.parent = self.ship
+        material_sets.apply(self.ship, "FW White Camo")
+        material_sets.apply(self.ship, "Default")
+        self.assertIs(mine, gun.data.materials[0])
+
+    def test_a_host_shows_its_title(self):
+        self.assertEqual("AEGS_Gladius", material_sets.title(self.ship))
+        material_sets.store(self.ship, [], self.game, title="Gladius")
+        self.assertEqual("Gladius", material_sets.title(self.ship))
+
+    def test_a_palette_already_in_the_file_is_left_as_it_is(self):
+        # Valiant names the ship's own palette: other ships may wear it, so its colours and wear stay
+        material_sets.apply(self.ship, "Valiant")
+        nodes = bpy.data.node_groups["SC Palette aegs_gladius"].nodes
+        self.assertAlmostEqual(0.25, nodes["Wear"].outputs[0].default_value)
+        self.assertAlmostEqual(materials._srgb_to_linear(0.3), nodes["Tint A"].outputs[0].default_value[0], places=5)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ import re
 
 import bpy
 
-from . import Cryengine_Importer, character_import, characters as cdfs, constants, wardrobe
+from . import Cryengine_Importer, character_import, characters as cdfs, clothing_materials, constants, materials, wardrobe
 from .import_report import ImportReport
 
 ORIGIN = "Cast Origin"
@@ -25,7 +25,7 @@ CAST_PROPERTY = "cryengine_cast"  # On a character's armature: its name in the r
 VERSION = 1
 SLOT_PROPERTY = character_import.SLOT_PROPERTY
 SKIN_FILES = (".skin", ".cdf")
-_tables = {}  # Game folder -> (clothing catalogue, slot rules); (None, None) for a game without them
+_tables = {}  # Game folder -> (clothing catalogue, slot rules, clothing tints); Nones for a game without them
 
 
 def characters():
@@ -74,7 +74,7 @@ def remove(name):
 def wearable(name):
     """The clothing names the character called name can wear (KCD2's, of its race and gender)."""
     armature = _armature(name)
-    clothes, _ = _wardrobe(_entry(_load(), name)["game"])
+    clothes = _wardrobe(_entry(_load(), name)["game"])[0]
     return wardrobe.names(clothes, armature.get(character_import.CHR_PROPERTY, "")) if clothes else []
 
 
@@ -83,14 +83,16 @@ def outfit(name):
     return dict(_entry(_load(), name).get("outfit", {}))
 
 
-def wear(name, item, slot=None, converter=None, report=None):
+def wear(name, item, slot=None, converter=None, unsplitter=None, report=None):
     """Dress the character called name in item (a KCD2 clothing name or a .skin/.cdf path) in slot
     (by default the game's slot for a clothing name, else the model's name), replacing what's in it.
-    The game's slot rules are reported, not enforced. False (with a warning) if nothing was worn."""
+    A clothing name also brings its look (clothing_materials); unsplitter (DDS-Unsplitter's command)
+    fixes the textures Blender can't read. The game's slot rules are reported, not enforced.
+    False (with a warning) if nothing was worn."""
     report = report or ImportReport()
     recipe = _load()
     entry = _entry(recipe, name)
-    worn = _wear(_armature(name), entry, item, slot, converter, report)
+    worn = _wear(_armature(name), entry, item, slot, converter, unsplitter, report)
     if worn:
         entry.setdefault("outfit", {})[worn] = _recorded(item, entry["game"])
         _report_rules(entry, report)
@@ -106,28 +108,31 @@ def take_off(name, slot):
     _save(recipe)
 
 
-def _wear(armature, entry, item, slot, converter, report):
+def _wear(armature, entry, item, slot, converter, unsplitter, report):
     """Wear item; returns its slot, or None after a warning."""
     basedir = entry["game"]
+    clothing = None
     if item.lower().endswith(SKIN_FILES):
         relative = _recorded(item, basedir)
         elements = _file_elements(basedir, relative)
         slot = slot or os.path.splitext(os.path.basename(relative))[0]
         label = os.path.splitext(os.path.basename(relative))[0]
     else:
-        clothes, rules = _wardrobe(basedir)
+        clothes, rules, _ = _wardrobe(basedir)
         clothing = wardrobe.find(clothes or [], item, armature.get(character_import.CHR_PROPERTY, ""))
         if clothing is None:
             report.add_warning(f"{item}: no such clothing for {entry['name']}")
             return None
-        if clothing.variant_of:
-            report.add_warning(f"{item} wears {clothing.variant_of}'s models; its own tint isn't applied")
         elements, slot, label = clothing.elements, slot or wardrobe.slot_for(item, rules), item
     constants.basedir, constants.texture_extension = basedir, ".dds"
-    if not character_import.wear(armature, elements, slot, label, basedir, converter, report):
+    meshes = character_import.wear(armature, elements, slot, label, basedir, converter, report)
+    if not meshes:
         report.add_warning(f"{item}: nothing to wear (its models aren't converted or are missing)")
         entry.get("outfit", {}).pop(slot, None)
         return None
+    tints = _wardrobe(basedir)[2]
+    if clothing is not None and tints:
+        materials.dress(meshes, item, clothing.features, tints, basedir, unsplitter, report)
     return slot
 
 
@@ -147,30 +152,34 @@ def _recorded(item, basedir):
 
 
 def _report_rules(entry, report):
-    _, rules = _wardrobe(entry["game"])
+    rules = _wardrobe(entry["game"])[1]
     for problem in wardrobe.broken_rules(set(entry.get("outfit", {})), rules) if rules else ():
         report.add_warning(problem)
 
 
 def _wardrobe(basedir):
-    """The game's clothing catalogue and slot rules, read once; (None, None) if it hasn't them."""
+    """The game's clothing catalogue, slot rules and clothing tints, read once; None for those it hasn't."""
     if basedir not in _tables:
-        try:
-            with open(os.path.join(basedir, wardrobe.COMPONENTS), encoding="utf-8-sig") as f:
-                clothes = wardrobe.catalogue(f.read())
-            with open(os.path.join(basedir, wardrobe.EQUIPMENT_SLOTS), encoding="utf-8-sig") as f:
-                rules = wardrobe.slot_rules(f.read())
-            _tables[basedir] = clothes, rules
-        except OSError:
-            _tables[basedir] = None, None
+        clothes = _read_table(basedir, wardrobe.COMPONENTS, wardrobe.catalogue)
+        rules = _read_table(basedir, wardrobe.EQUIPMENT_SLOTS, wardrobe.slot_rules) if clothes is not None else None
+        _tables[basedir] = clothes, rules, _read_table(basedir, clothing_materials.MATERIALS, clothing_materials.tints)
     return _tables[basedir]
+
+
+def _read_table(basedir, path, parse):
+    """A game table parsed, or None if the game hasn't it."""
+    try:
+        with open(os.path.join(basedir, path), encoding="utf-8-sig") as f:
+            return parse(f.read())
+    except OSError:
+        return None
 
 
 def _entry(recipe, name):
     return next(c for c in recipe["characters"] if c["name"] == name)
 
 
-def rebuild(converter=None, report=None):
+def rebuild(converter=None, unsplitter=None, report=None):
     """Bring the scene's cast back to what the recipe says: each character imported again, placed."""
     report = report or ImportReport()
     recipe = _load()
@@ -184,7 +193,7 @@ def rebuild(converter=None, report=None):
         entry = dict(entry, name=armature.name)
         for slot, item in list(entry.get("outfit", {}).items()):
             path = os.path.join(entry["game"], item) if item.lower().endswith(SKIN_FILES) else item
-            _wear(armature, entry, path, slot, converter, report)
+            _wear(armature, entry, path, slot, converter, unsplitter, report)
         kept.append(entry)
     recipe["characters"] = kept
     _save(recipe)

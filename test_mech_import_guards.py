@@ -160,6 +160,11 @@ class TestGetBaseDir(unittest.TestCase):
         xml = self._file("Game", "Prefabs", "lib.xml")
         self.assertEqual(ci.get_base_dir(xml), os.path.join(self.root, "Game"))
 
+    def test_returns_game_root_above_object_containers(self):
+        # Star Citizen's .socpak files live under Data/ObjectContainers
+        socpak = self._file("Data", "ObjectContainers", "PU", "hangar.socpak")
+        self.assertEqual(ci.get_base_dir(socpak), os.path.join(self.root, "Data"))
+
     def test_returns_none_outside_a_game_tree(self):
         cdf = self._file("Desktop", "adder.cdf")
         self.assertIsNone(ci.get_base_dir(cdf))

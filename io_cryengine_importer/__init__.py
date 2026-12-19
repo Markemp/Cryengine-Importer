@@ -255,20 +255,35 @@ class MechImporter(bpy.types.Operator, ImportHelper):
 
 @orientation_helper(axis_forward='Y', axis_up='Z')
 class PrefabImporter(bpy.types.Operator, ImportHelper):
+    """Import a prefab library (Prefabs/*.xml) or a Star Citizen object container (.socpak)"""
     bl_idname = "import_scene.prefab"
     bl_label = "Import Cryengine Prefab"
     bl_options = {'PRESET', 'UNDO'}
     filename_ext = ".xml"
+    extensions = (".xml", ".socpak")
     check_extension: BoolProperty(
-        default=True)
+        default=False)
     auto_save_file: BoolProperty(
         name="Save File",
         description="Automatically save file",
         default=True)
     filter_glob: StringProperty(
-        default="*.xml",
+        default="*.xml;*.socpak",
         options={'HIDDEN'}
     )
+    convert_models: BoolProperty(
+        name="Convert Models",
+        description="Star Citizen .socpak: convert the models whose .usda is missing or from an older converter",
+        default=True)
+    child_containers: BoolProperty(
+        name="Child Containers",
+        description="Star Citizen .socpak: also bring in the containers it places (a hangar's elevators, "
+                    "a station's modules), and theirs",
+        default=True)
+    lights: BoolProperty(
+        name="Lights",
+        description="Star Citizen .socpak: bring in its lights, switchable between normal running and emergency",
+        default=True)
     texture_type: EnumProperty(
         name="Texture Type",
         description="Identify the type of texture file imported into the Texture nodes.",
@@ -293,7 +308,14 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         else:
             self.use_dds = True
             self.use_tif = False
-        keywords = self.as_keywords(ignore=("texture_type", 
+        if self.filepath.lower().endswith(".socpak"):
+            report = Cryengine_Importer.import_socpak(
+                context, use_dds=self.use_dds, use_tif=self.use_tif, auto_save_file=self.auto_save_file,
+                convert_models=self.convert_models, child_containers=self.child_containers, lights=self.lights,
+                path=self.filepath)
+            self.report({report.severity}, report.summary())
+            return {'FINISHED'}
+        keywords = self.as_keywords(ignore=("texture_type", "convert_models", "child_containers", "lights", 
                                             "filter_glob",
                                             "path_mode",
                                             "filepath",
@@ -316,6 +338,11 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         row.prop(self, "texture_type", expand = True)
         row = layout.row(align=True)
         row.prop(self, "auto_save_file")
+        box = layout.box()
+        box.label(text="Star Citizen .socpak")
+        box.prop(self, "convert_models")
+        box.prop(self, "child_containers")
+        box.prop(self, "lights")
 
 def _online_access():
     return bpy.app.online_access

@@ -2,6 +2,7 @@
 .xml (layers, tags, item ports). No bpy."""
 
 import math
+import os
 import struct
 import zipfile
 import zlib
@@ -21,6 +22,9 @@ RECORD_CORE = {BRUSH: 176, INSTANCE: 128}
 LIMIT = 1e7  # metres; anything larger is not a placement
 
 
+MESH_SUFFIXES = (".cgf", ".cgfm", ".cga", ".cgam")
+
+
 def read_socpak(path, suffixes=(".soc", ".xml")):
     """{name: bytes} for the files in the .socpak whose names end with one of suffixes.
     Entries are read straight from their local headers: the game writes those names with
@@ -36,6 +40,24 @@ def read_socpak(path, suffixes=(".soc", ".xml")):
             data = f.read(info.compress_size)
             files[info.filename] = zlib.decompress(data, -15) if info.compress_type == zipfile.ZIP_DEFLATED else data
     return files
+
+
+def extract_meshes(path):
+    """Write the meshes stored in the .socpak (its Designer brushes, <stem>/brush/designer_N.cgf)
+    beside it, where the converter can reach them, as levels do with theirs. Files already
+    there are left alone; entries reaching outside its folder are not written. Returns the
+    paths written."""
+    folder = os.path.realpath(os.path.dirname(path))
+    written = []
+    for name, data in read_socpak(path, MESH_SUFFIXES).items():
+        target = os.path.realpath(os.path.join(folder, name.replace("\\", "/")))
+        if not target.startswith(folder + os.sep) or os.path.exists(target):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as f:
+            f.write(data)
+        written.append(target)
+    return written
 
 
 @dataclass(frozen=True)
@@ -82,6 +104,22 @@ class SocLight:
     shadows: bool
     default: LightState
     emergency: LightState
+
+
+@dataclass(frozen=True)
+class SocChild:
+    """A container placed inside another: its .socpak (game path) and 3x4 matrix in its parent."""
+    file: str
+    matrix: tuple
+
+
+def container_children(xml):
+    """The child containers a container's own .xml (bytes, CryXmlB or text) places. Children
+    naming no .socpak (a planet's procedural locations) are left out."""
+    root = CryXmlSerializer().read_bytes(xml)
+    root = root.getroot() if hasattr(root, "getroot") else root
+    return [SocChild(game_path(c.get("name", "")), trs_matrix(_floats(c.get("pos")), _floats(c.get("rot")), None))
+            for c in root.findall("ChildObjectContainers/Child") if c.get("name")]
 
 
 def soc_brushes(data):

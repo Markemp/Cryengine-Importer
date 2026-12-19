@@ -29,7 +29,8 @@ import subprocess
 from io_cryengine_importer.converter import (ANIMATION_MINIMUM_VERSION, EXE_NAME, MINIMUM_VERSION, SC_MINIMUM_VERSION,
                                              conversion_reason, convert_animations, converter_version,
                                              find_converter, install_latest_converter, installer_asset,
-                                             parse_version, run_converter, signed_by_signpath, usda_version)
+                                             parse_version, run_converter, signed_by_signpath, usda_version,
+                                             CONVERT_BATCH)
 
 FAKE_CONVERTER = r'''
 import os, sys
@@ -37,6 +38,8 @@ args = sys.argv[1:]
 listfile = next(a[1:] for a in args if a.startswith("@"))
 with open(os.path.join(args[args.index("-gamedir") + 1], "args.txt"), "w") as f:
     f.write("\n".join(args))
+with open(os.path.join(args[args.index("-gamedir") + 1], "runs.txt"), "a") as f:
+    f.write(str(sum(1 for line in open(listfile, encoding="utf-8") if line.strip())) + " ")
 failed = False
 for line in open(listfile, encoding="utf-8"):
     source = line.strip()
@@ -197,6 +200,19 @@ class TestRunConverter(TempDirTestCase):
             args = f.read().split("\n")
         self.assertTrue(args[0].startswith("@"))
         self.assertEqual(args[1:], ["-usd", "-ut", "-gamedir", self.dir])  # -ut: combine split .dds (KCD2) in place
+
+    def test_a_long_list_is_converted_in_runs_of_a_batch_each(self):
+        # Each run converts several files at once, each combining its textures: a thousand in one run ran out of memory
+        sources = self.sources + [self.write("objects/c.cgf", "c")]
+        progress = []
+        converted, failed = run_converter(self.command, sources, self.dir, progress=progress.append, batch=2)
+        self.assertEqual((converted, failed), (sources, []))
+        self.assertEqual([1, 2, 3], progress)
+        with open(os.path.join(self.dir, "runs.txt")) as f:
+            self.assertEqual(["2", "1"], f.read().split())
+
+    def test_batches_are_a_hundred_files_by_default(self):
+        self.assertEqual(100, CONVERT_BATCH)
 
     def test_a_failed_file_does_not_stop_the_rest(self):
         broken = self.write("objects/broken.cgf", "x")

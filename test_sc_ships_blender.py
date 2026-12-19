@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sc_fixtures import GATLING_ID, NO_REF, Ref, gladius_builder
 from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, entities, soc_file, write_socpak
 from io_cryengine_importer.dataforge import open_dataforge
-from io_cryengine_importer import constants, sc_lights
+from io_cryengine_importer import constants, placements, sc_containers, sc_lights
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.sc_ship_import import PORT_PROPERTY, import_ship
 
@@ -616,6 +616,135 @@ class TestConversion(ShipTestCase):
         self.run_import()
         self.assertTrue(any("1 models need converting" in w and "2.2.0" in w for w in self.report.warnings),
                         self.report.warnings)
+
+
+HANGAR = "ObjectContainers/PU/hangar.socpak"
+ELEVATOR = "ObjectContainers/PU/elevator.socpak"
+HANGAR_XML = """<ObjectContainer name="hangar"><ChildObjectContainers>
+  <Child name="Data/ObjectContainers/PU/elevator.socpak" pos="0,10,0" rot="0.70710678,0,0,0.70710678"/>
+  <Child name="Data/ObjectContainers/PU/gone.socpak" pos="0,0,0" rot="1,0,0,0"/>
+</ChildObjectContainers></ObjectContainer>"""
+
+
+class TestSocpakImport(ShipTestCase):
+    """A hangar .socpak on its own: two seats, a door (its class's model), a light group, and two
+    child containers, an elevator 10 m along y turned 90 degrees about z, and one that isn't there."""
+
+    def game_data(self):
+        g = super().game_data()
+        g.entity("Door_RN", DOOR_ID, g.model(DOOR + ".cga"))
+        return g
+
+    def setUp(self):
+        super().setUp()
+        self.model(DOOR, model_usda("door_double_a"))
+        for model, name in ((SEAT, "seat"), (PANEL, "panel")):
+            self.model(model, model_usda(name))
+            os.replace(os.path.join(self.game, model) + ".cga", os.path.join(self.game, model) + ".cgf")
+        os.makedirs(os.path.join(self.game, "ObjectContainers", "PU"))
+        door = f'<Entity Name="door-001" Pos="0,1,0" EntityClass="Door_RN" EntityClassGUID="{DOOR_ID}"/>'
+        write_socpak(os.path.join(self.game, HANGAR), {
+            "hangar.soc": soc_file([SEAT.lower() + ".cgf"], [brush_record(0, IDENTITY), brush_record(0, (
+                1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0))], entities=entities(LIGHT_GROUP, door)),
+            "hangar.xml": HANGAR_XML.encode()})
+        write_socpak(os.path.join(self.game, ELEVATOR),
+                     {"elevator.soc": soc_file([PANEL.lower() + ".cgf"], [brush_record(0, IDENTITY)])})
+
+    def run_socpak(self, dcb=True, **options):
+        return sc_containers.import_socpak(os.path.join(self.game, HANGAR), self.game, self.report,
+                                           dcb=self.dcb if dcb else None, **options)
+
+    def meshes(self, collection):
+        return [o for o in bpy.data.collections[collection].objects if o.type == 'MESH']
+
+    def test_a_small_container_comes_in_as_objects_under_an_empty_named_after_it(self):
+        self.assertEqual("hangar", self.run_socpak())
+        root = bpy.data.objects["hangar"]
+        self.assertEqual('EMPTY', root.type)
+        self.assertIn(bpy.data.collections["hangar"], list(bpy.context.scene.collection.children))
+        seats = self.meshes("hangar")
+        self.assertEqual(2, len(seats))
+        self.assertTrue(all(o.parent == root and not o.modifiers for o in seats))
+        self.assertEqual(["door-001"], [o.name for o in bpy.data.collections["hangar Entities"].objects])
+
+    def test_child_containers_come_in_nested_where_they_are_placed(self):
+        self.run_socpak()
+        self.assertIn(bpy.data.collections["elevator"], list(bpy.data.collections["hangar"].children))
+        panel, = self.meshes("elevator")
+        self.assertEqual((0, 10, 0), panel.matrix_world.translation.to_tuple(4))
+        self.assertEqual((0, 1, 0), (panel.matrix_world.to_3x3() @ Vector((1, 0, 0))).to_tuple(4))
+        self.assertEqual(bpy.data.objects["hangar"], panel.parent)
+
+    def test_a_missing_child_is_reported(self):
+        self.run_socpak()
+        self.assertTrue(any("gone.socpak" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_child_containers_can_be_left_out(self):
+        self.run_socpak(children=False)
+        self.assertNotIn("elevator", bpy.data.collections)
+        self.assertFalse(any("gone.socpak" in w for w in self.report.warnings))
+
+    def test_a_big_container_comes_in_as_instances(self):
+        from unittest import mock
+        with mock.patch.object(placements, "INSTANCES_THRESHOLD", 3):  # counts the whole tree: 2 seats, a door, a panel
+            self.run_socpak()
+        points = self.meshes("hangar")
+        self.assertTrue(points and all(o.modifiers[0].type == 'NODES' for o in points))
+
+    def test_its_lights_come_in_switchable(self):
+        self.run_socpak()
+        self.assertEqual(2, len(bpy.data.collections["hangar Lights"].objects))
+        root = bpy.data.objects["hangar"]
+        self.assertEqual("default", root[sc_lights.STATE_PROPERTY])
+        sc_lights.set_state(root, "emergency")
+        self.assertGreater(bpy.data.objects["LightGroup_Bridge_3"].data.energy, 0)
+
+    def test_lights_can_be_left_out(self):
+        self.run_socpak(lights=False)
+        self.assertNotIn("hangar Lights", bpy.data.collections)
+
+    def test_without_dataforge_only_entities_naming_their_own_model_come_in(self):
+        self.run_socpak(dcb=False)
+        self.assertNotIn("hangar Entities", bpy.data.collections)
+        self.assertEqual(2, len(self.meshes("hangar")))
+
+    def test_its_designer_brushes_are_unpacked_beside_it(self):
+        # Meshes stored in the .socpak itself, named <container>//Brush/designer_N.cgf by its brushes
+        write_socpak(os.path.join(self.game, HANGAR), {
+            "hangar.soc": soc_file(["ObjectContainers/PU/hangar//Brush/designer_1.cgf"], [brush_record(0, IDENTITY)]),
+            "hangar/brush/designer_1.cgf": b"designer mesh"})
+        brush = os.path.join(self.game, "ObjectContainers", "PU", "hangar", "brush", "designer_1")
+        os.makedirs(os.path.dirname(brush))
+        with open(brush + ".usda", "w", encoding="utf-8") as f:  # converted when it was last unpacked
+            f.write(model_usda("designer_1"))
+        self.run_socpak()
+        self.assertTrue(os.path.isfile(brush + ".cgf"))
+        self.assertEqual(1, len(self.meshes("hangar")))
+        self.assertEqual([], self.report.skipped)
+
+    def test_the_prefab_importer_takes_a_socpak_with_dataforge_and_its_options(self):
+        from unittest import mock
+        import io_cryengine_importer as addon
+        addon.register()
+        self.addCleanup(addon.unregister)
+        for children, lights in ((True, True), (False, False)):
+            with mock.patch.object(sc_containers, "import_socpak", return_value="hangar") as import_socpak:
+                result = bpy.ops.import_scene.prefab(filepath=os.path.join(self.game, HANGAR), convert_models=False,
+                                                     auto_save_file=False, child_containers=children, lights=lights)
+            self.assertEqual({'FINISHED'}, result)
+            args, kwargs = import_socpak.call_args
+            self.assertEqual((os.path.join(self.game, HANGAR), self.game), args[:2])
+            self.assertEqual((children, lights, None), (kwargs["children"], kwargs["lights"], kwargs["converter"]))
+            self.assertIsNotNone(kwargs["dcb"])  # Game2.dcb in the game folder
+
+    def test_its_models_are_converted_first_childrens_included(self):
+        panel = os.path.join(self.game, PANEL)
+        os.replace(panel + ".usda", panel + ".fixture")
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_CONVERTER)
+        self.run_socpak(converter=[sys.executable, script])
+        self.assertEqual(1, len(self.meshes("elevator")))
 
 
 if __name__ == "__main__":

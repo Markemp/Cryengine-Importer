@@ -9,7 +9,7 @@ from . import converter as cry_converter
 
 
 def convert_models(todo, basedir, converter, report, minimum=cry_converter.MINIMUM_VERSION):
-    """Convert todo (source paths) in one converter run. Without a converter, one
+    """Convert todo (source paths), in runs of converter.CONVERT_BATCH. Without a converter, one
     warning says how many need it. Failures are one warning; they import with
     their old .usda, or not at all if they have none."""
     if not todo:

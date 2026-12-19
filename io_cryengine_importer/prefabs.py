@@ -19,7 +19,7 @@ from typing import Optional
 
 import bpy
 
-from . import collections, constants, conversion, converter as cry_converter, instancing, utilities
+from . import collections, constants, conversion, converter as cry_converter, instancing, sc_entities, utilities
 from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
@@ -51,6 +51,8 @@ def _parse_object(elem):
             properties = _parse_properties(props_elem)
         # Entity may carry a model in Properties (objModel / object_Model)
         geometry = properties.get("objModel") or properties.get("object_Model")
+    elif obj_type == "EntityArchetype":  # Star Citizen: a DataForge entity (see resolve_archetypes)
+        properties = {"Prototype": elem.attrib.get("Prototype", ""), "PrototypeName": elem.attrib.get("PrototypeName", "")}
     elif obj_type == "Prefab":  # Star Citizen: a prefab placing another (see expand_references)
         properties = {"PrefabGUID": elem.attrib.get("PrefabGUID", ""), "PrefabName": elem.attrib.get("PrefabName", "")}
 
@@ -126,6 +128,52 @@ def expand_references(prefabs, load_library):
     index(prefabs)
     loaded.update(p.library.lower() for p in prefabs)
     return [replace(p, objects=expand(p.objects, (p.id.lower(),))) for p in prefabs], missing
+
+
+def archetype_classes(folder):
+    """{prototype id or <library>.<name>, lowercase: entity class} from the EntityPrototypeLibrary
+    files in folder (Star Citizen's Libs/EntityArchetypes), or {} if there is no such folder."""
+    classes = {}
+    if not os.path.isdir(folder):
+        return classes
+    for file in sorted(os.listdir(folder)):
+        if not file.lower().endswith(".xml"):
+            continue
+        tree_or_root = CryXmlSerializer().read_file(os.path.join(folder, file))
+        root = tree_or_root.getroot() if hasattr(tree_or_root, "getroot") else tree_or_root
+        if root is None:
+            continue
+        for prototype in root.iter("EntityPrototype"):
+            cls = prototype.get("Class")
+            if cls:
+                classes[prototype.get("Id", "").lower()] = cls
+                classes[f"{root.get('Name', '')}.{prototype.get('Name', '')}".lower()] = cls
+    return classes
+
+
+def resolve_archetypes(prefabs, classes, model_for):
+    """The prefabs with each EntityArchetype placing its entity class's model: the class from
+    classes (archetype_classes) by Prototype id, else by PrototypeName; model_for(class) gives
+    the model path or None. Returns (prefabs, [names of archetypes left without a model])."""
+    missing = []
+
+    def resolve(objects):
+        result = []
+        for obj in objects:
+            if obj.type == "EntityArchetype":
+                name = obj.properties.get("PrototypeName", "")
+                cls = classes.get(obj.properties.get("Prototype", "").lower()) or classes.get(name.lower())
+                geometry = model_for(cls) if cls else None
+                if geometry:
+                    obj = replace(obj, geometry_path=geometry)
+                else:
+                    missing.append(name or obj.name)
+            elif obj.children:
+                obj = replace(obj, children=resolve(obj.children))
+            result.append(obj)
+        return result
+
+    return [replace(p, objects=resolve(p.objects)) for p in prefabs], missing
 
 
 def _prefixed(obj, prefix):
@@ -225,7 +273,7 @@ def _ensure_collection(name, parent_name=None):
     return coll
 
 
-def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry_converter.MINIMUM_VERSION):
+def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry_converter.MINIMUM_VERSION, dcb=None):
     """Top-level entry: parse a PrefabsLibrary XML and import every <Prefab>
     into its own collection under a library-named root collection. Each prefab
     gets a 'Lights' sub-collection. Each model is imported once into a hidden
@@ -233,7 +281,7 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
     past INSTANCES_THRESHOLD placements in the library, are Geometry Nodes instances.
     Prefabs placing other prefabs (Star Citizen) get them from basedir/Prefabs.
     converter (a command list) first converts the models whose .usda is missing or
-    older than minimum.
+    older than minimum. dcb (Star Citizen's DataForge) gives entity archetypes their model.
 
     Returns the library name on success, None if parsing failed.
     """
@@ -250,6 +298,15 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
     parsed_prefabs, lost = expand_references(parsed_prefabs, lambda name: _load_library(basedir, name, report))
     for name in lost:
         report.add_skipped(name, "prefab not found")
+    if dcb is not None:
+        def model_for(cls):
+            model = sc_entities.entity_model(dcb, cls)
+            return model.geometry if model else None
+
+        classes = archetype_classes(os.path.join(basedir, "Libs", "EntityArchetypes"))
+        parsed_prefabs, lost = resolve_archetypes(parsed_prefabs, classes, model_for)
+        for name in lost:
+            report.add_skipped(name, "entity archetype not found")
     flattened = [(prefab, *flatten(prefab.objects)) for prefab in parsed_prefabs]
     sources = sorted({os.path.normpath(os.path.join(basedir, p.mesh.replace("\\", "/")))
                       for _, placements, _ in flattened for p in placements})

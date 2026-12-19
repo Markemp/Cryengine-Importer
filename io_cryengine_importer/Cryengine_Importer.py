@@ -951,7 +951,13 @@ def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     minimum = (cry_converter.SC_MINIMUM_VERSION if os.path.isfile(os.path.join(basedir, "Game2.dcb"))
                else cry_converter.MINIMUM_VERSION)
     converter = converter_command(context, report, minimum=minimum) if convert_models else None
-    library_name = prefabs.import_prefab_library(path, basedir, report, converter=converter, minimum=minimum)
+    dcb_path = os.path.join(basedir, "Game2.dcb")
+    dcb = dataforge.open_dataforge(dcb_path) if os.path.isfile(dcb_path) else None
+    try:
+        library_name = prefabs.import_prefab_library(path, basedir, report, converter=converter, minimum=minimum, dcb=dcb)
+    finally:
+        if dcb is not None:
+            dcb.close()
 
     if auto_save_file and library_name is not None:
         save_file(path)

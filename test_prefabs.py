@@ -20,7 +20,9 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.prefabs import ParsedPrefab, _parse_object, expand_references, override_mtl_path
+import tempfile
+from io_cryengine_importer.prefabs import (ParsedPrefab, _parse_object, archetype_classes, expand_references,
+                                         override_mtl_path, resolve_archetypes)
 from io_cryengine_importer.placements import flatten
 
 FLOODLIGHT_BRUSH = """<Object Type="Brush" Name="rivercity_military_base_building_a_11"
@@ -106,6 +108,57 @@ class TestNestedPrefabs(unittest.TestCase):
         expanded, missing = expand_references([loop, lost], lambda name: [])
         self.assertEqual(["ACLandingPad.loop", "Gone.thing"], missing)
         self.assertEqual([[], []], [flatten(p.objects)[0] for p in expanded])
+
+
+SHIP_ARCHETYPE = ('<Object Type="EntityArchetype" Name="ANVL.ANVL_Hornet_F7CM-002" Id="{E1}" Pos="58,55,36.5" '
+                  'Rotate="1,0,0,0" Prototype="{201F6921}" PrototypeName="DefaultSpaceShips.ORIG.ORIG_350r"/>')
+ARCHETYPE_LIBRARY = """<EntityPrototypeLibrary Name="DefaultSpaceShips">
+ <EntityPrototype Name="ORIG.ORIG_350r" Id="{201F6921}" Library="DefaultSpaceShips" Class="ORIG_350r"/>
+ <EntityPrototype Name="AEGS.AEGS_Gladius" Id="{743552FD}" Library="DefaultSpaceShips" Class="AEGS_Gladius"/>
+</EntityPrototypeLibrary>"""
+
+
+class TestEntityArchetypes(unittest.TestCase):
+    """SC prefabs place DataForge entities through archetypes: Libs/EntityArchetypes/<library>.xml
+    names each one's entity class; the class's model is placed."""
+
+    def test_a_library_maps_ids_and_full_names_to_classes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "DefaultSpaceShips.xml"), "w", encoding="utf-8") as f:
+                f.write(ARCHETYPE_LIBRARY)
+            classes = archetype_classes(folder)
+        self.assertEqual("ORIG_350r", classes["{201f6921}"])
+        self.assertEqual("AEGS_Gladius", classes["defaultspaceships.aegs.aegs_gladius"])
+
+    def test_no_folder_means_no_classes(self):
+        self.assertEqual({}, archetype_classes(os.path.join(tempfile.gettempdir(), "no_such_folder")))
+
+    def test_an_archetype_gets_its_class_model(self):
+        ship = prefab("Hangar", "hangar", "{H}", SHIP_ARCHETYPE)
+        resolved, missing = resolve_archetypes([ship], {"{201f6921}": "ORIG_350r"},
+                                               {"ORIG_350r": "objects/ships/orig_350r.cga"}.get)
+        placements, _ = flatten(resolved[0].objects)
+        self.assertEqual((["objects/ships/orig_350r.cga"], []), ([p.mesh for p in placements], missing))
+        self.assertEqual((58, 55, 36.5), placements[0].matrix[3::4])
+
+    def test_the_full_name_finds_the_class_when_the_id_does_not(self):
+        ship = prefab("Hangar", "hangar", "{H}", SHIP_ARCHETYPE)
+        resolved, _ = resolve_archetypes([ship], {"defaultspaceships.orig.orig_350r": "ORIG_350r"},
+                                         {"ORIG_350r": "ship.cga"}.get)
+        self.assertEqual(["ship.cga"], [p.mesh for p in flatten(resolved[0].objects)[0]])
+
+    def test_archetypes_inside_groups_and_references_are_resolved(self):
+        group = ('<Object Type="Group" Name="g" Id="{G}"><Objects>' + SHIP_ARCHETYPE + '</Objects></Object>')
+        resolved, _ = resolve_archetypes([prefab("Hangar", "hangar", "{H}", group)], {"{201f6921}": "ORIG_350r"},
+                                         {"ORIG_350r": "ship.cga"}.get)
+        self.assertEqual(["ship.cga"], [p.mesh for p in flatten(resolved[0].objects)[0]])
+
+    def test_an_archetype_without_a_class_or_model_is_named_as_missing(self):
+        nameless = '<Object Type="EntityArchetype" Name="x" Id="{E2}" Prototype="{0}" PrototypeName=""/>'
+        resolved, missing = resolve_archetypes([prefab("Hangar", "hangar", "{H}", SHIP_ARCHETYPE, nameless)],
+                                               {"{201f6921}": "ORIG_350r"}, lambda cls: None)
+        self.assertEqual(["DefaultSpaceShips.ORIG.ORIG_350r", "x"], missing)
+        self.assertEqual([], flatten(resolved[0].objects)[0])
 
 
 if __name__ == "__main__":

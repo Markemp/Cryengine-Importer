@@ -12,7 +12,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
-from io_cryengine_importer import placements, prefabs, utilities
+from io_cryengine_importer import placements, prefabs, sc_entities, utilities
 from io_cryengine_importer.import_report import ImportReport
 
 PREFABS = """<PrefabsLibrary Name="yard">
@@ -90,6 +90,8 @@ HANGAR_LIBRARY = """<PrefabsLibrary Name="hangars/hangar">
  <Prefab Name="hangar" Id="{h}" Library="hangars/hangar">
   <Objects>
    <Object Type="Prefab" Name="pad_ref" Id="{r}" Pos="0,10,0" Rotate="1,0,0,0" PrefabGUID="{pad}" PrefabName="pads.LandingPad"/>
+   <Object Type="EntityArchetype" Name="parked_ship" Id="{s}" Pos="0,0,5" Rotate="1,0,0,0" Prototype="{p350}" PrototypeName="Ships.ORIG_350r"/>
+   <Object Type="EntityArchetype" Name="lost_ship" Id="{t}" Pos="0,0,0" Rotate="1,0,0,0" Prototype="{x}" PrototypeName="Gone.Ship"/>
    <Object Type="Prefab" Name="gone_ref" Id="{q}" Pos="0,0,0" Rotate="1,0,0,0" PrefabGUID="{gone}" PrefabName="pads.Gone"/>
   </Objects>
  </Prefab>
@@ -120,6 +122,9 @@ class TestNestedPrefabImport(BlenderTestCase):
         bpy.data.collections.remove(self.collection)
         os.makedirs(os.path.join(self.folder.name, "objects"))
         os.makedirs(os.path.join(self.folder.name, "Prefabs", "hangars"))
+        os.makedirs(os.path.join(self.folder.name, "Libs", "EntityArchetypes"))
+        self.write("Libs/EntityArchetypes/Ships.xml", '<EntityPrototypeLibrary Name="Ships">'
+                   '<EntityPrototype Name="ORIG_350r" Id="{p350}" Class="ORIG_350r"/></EntityPrototypeLibrary>')
         self.write("objects/crate.cgf", "cgf")
         self.write("objects/crate.usda", usda(("crate", (0, 0, 0))))
         self.write("Prefabs/pads.xml", PADS_LIBRARY)
@@ -139,6 +144,19 @@ class TestNestedPrefabImport(BlenderTestCase):
     def test_a_reference_to_a_prefab_that_is_gone_is_reported(self):
         self.run_import()
         self.assertIn(("pads.Gone", "prefab not found"), self.report.skipped)
+
+    def test_an_entity_archetype_places_its_dataforge_class_model(self):
+        model = sc_entities.EntityModel(geometry="objects/crate.cgf", material="", tint_palette="")
+        with mock.patch.object(sc_entities, "entity_model",
+                               side_effect=lambda dcb, cls: model if cls == "ORIG_350r" else None):
+            self.run_import(dcb=object())
+        self.assertEqual((0, 0, 5), tuple(round(v, 4) for v in bpy.data.objects["parked_ship"].matrix_world.translation))
+        self.assertIn(("Gone.Ship", "entity archetype not found"), self.report.skipped)
+
+    def test_without_dataforge_archetypes_are_reported(self):
+        self.run_import()
+        self.assertNotIn("parked_ship", bpy.data.objects)
+        self.assertIn("parked_ship", [name for name, _ in self.report.skipped])
 
     def test_a_big_library_comes_in_as_instances(self):
         with mock.patch.object(placements, "INSTANCES_THRESHOLD", 0):

@@ -23,7 +23,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.mwo_paints import camo_sets, camos
+from io_cryengine_importer.mwo_paints import camo_sets, camos, colors
 
 PAINT_STATS = """<PaintStats DefaultColor="0x666633" DefaultSkinPath="objects/mechs/skins/">
   <MechPaintGroups>
@@ -101,6 +101,41 @@ class CamoSetsTests(CamosTests):
 
     def test_a_game_without_paint_stats_has_none(self):
         self.assertEqual([], camo_sets(self.game, "atlas", "Objects/mechs/atlas/body/atlas_body.mtl"))
+
+
+COLOR_STATS = """<ColorStats>
+  <ColorCodes>
+    <Color id="10000" label="@ui_Col_Basic_Free_Red" value="0x703737" />
+    <Color id="10305" label="@ui_Col_Impossible_Pink" value="0xF64CD4" />
+    <Color id="10400" value="0xFFFFFF" />
+  </ColorCodes>
+  <ColorPalettes>
+    <Palette label="@ui_Pal_Basic" mask="0" codes="10000" />
+  </ColorPalettes>
+</ColorStats>"""
+
+
+class ColorsTests(unittest.TestCase):
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.game = self.folder.name
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_the_named_colours_in_srgb_named_after_their_labels(self):
+        path = os.path.join(self.game, "Libs", "Items", "ColorStats.xml")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + COLOR_STATS.encode())
+        found = colors(self.game)
+        self.assertEqual(["Basic Free Red", "Impossible Pink", "10400"], [name for name, _ in found])
+        for actual, expected in zip(found[0][1], (0x70 / 255, 0x37 / 255, 0x37 / 255)):
+            self.assertAlmostEqual(expected, actual)
+
+    def test_a_game_without_color_stats_has_none(self):
+        self.assertEqual([], colors(self.game))
 
 
 if __name__ == "__main__":

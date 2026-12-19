@@ -5,6 +5,8 @@ from . import utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 PAINT_STATS = "Libs/Items/PaintStats.xml"
+COLOR_STATS = "Libs/Items/ColorStats.xml"
+COLOR_LABEL = "@ui_Col_"
 
 
 def camos(paint_stats, mech, basedir):
@@ -35,9 +37,28 @@ def camos(paint_stats, mech, basedir):
 def camo_sets(basedir, mech, body_mtl):
     """The mech's camos as material sets, [(name, {body_mtl: camo .mtl})], from the game's
     Libs/Items/PaintStats.xml; none if it isn't there."""
-    path = utilities.find_file(basedir, PAINT_STATS)
-    tree = CryXmlSerializer().read_file(path) if path else None
-    if tree is None:
+    root = _read(basedir, PAINT_STATS)
+    return [] if root is None else [(name, {body_mtl: mtl}) for name, mtl in camos(root, mech, basedir)]
+
+
+def colors(basedir):
+    """[(name, sRGB (r, g, b) 0-1)] of the paint colours in the game's Libs/Items/ColorStats.xml,
+    in file order, named after their labels (@ui_Col_Basic_Free_Red: Basic Free Red; the English
+    names are in Localized/English.pak), else their id. Empty if the file isn't there."""
+    root = _read(basedir, COLOR_STATS)
+    if root is None:
         return []
-    root = tree.getroot() if hasattr(tree, "getroot") else tree
-    return [(name, {body_mtl: mtl}) for name, mtl in camos(root, mech, basedir)]
+    found = []
+    for color in root.iter("Color"):
+        label = color.get("label", "")
+        name = label[len(COLOR_LABEL):].replace("_", " ") if label.startswith(COLOR_LABEL) else color.get("id", "")
+        value = int(color.get("value", "0"), 16)
+        found.append((name, tuple(((value >> shift) & 0xFF) / 255 for shift in (16, 8, 0))))
+    return found
+
+
+def _read(basedir, game_path):
+    """The root element of a game XML file (text or CryXmlB), or None if it isn't there."""
+    path = utilities.find_file(basedir, game_path)
+    tree = CryXmlSerializer().read_file(path) if path else None
+    return tree.getroot() if hasattr(tree, "getroot") else tree

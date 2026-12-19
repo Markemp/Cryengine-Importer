@@ -737,6 +737,7 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     if armature_obj is not None:
         body_mtl = os.path.relpath(matfile, constants.basedir).replace("\\", "/")
         material_sets.store(armature_obj, mwo_paints.camo_sets(constants.basedir, mech, body_mtl), constants.basedir)
+        material_sets.store_paint(armature_obj, f"{mech} Paint", mwo_paints.colors(constants.basedir))
 
     # Advanced Rigging stuff.  Make bone shapes, IKs, etc.
     if add_control_bones == True:

@@ -119,5 +119,38 @@ class TestMaterialSets(MaterialSetsTestCase):
         self.assertTrue(bpy.data.materials["atlas_body_mtl_atlas_body"].use_fake_user)
 
 
+class TestPaint(MaterialSetsTestCase):
+    def setUp(self):
+        super().setUp()
+        material_sets.store_paint(self.host, "atlas Paint", [("Basic Free Red", (0x70 / 255, 0x37 / 255, 0x37 / 255)),
+                                                             ("Snow", (1.0, 1.0, 1.0))])
+
+    def zone(self, name):
+        return bpy.data.node_groups["atlas Paint"].nodes[name].outputs[0].default_value
+
+    def test_a_host_gives_its_three_paint_zones(self):
+        self.assertEqual(["Primary", "Secondary", "Tertiary"], [z for z, _ in material_sets.paint_zones(self.host)])
+        self.assertEqual(bpy.data.node_groups["atlas Paint"].nodes["Primary"].outputs[0], material_sets.paint_zones(self.host)[0][1])
+
+    def test_a_host_lists_its_preset_colours(self):
+        self.assertEqual(["Basic Free Red", "Snow"], material_sets.presets(self.host))
+
+    def test_a_preset_colours_a_zone_in_linear_light(self):
+        material_sets.set_paint(self.host, "Secondary", "Basic Free Red")
+        for actual, expected in zip(self.zone("Secondary"), (0.162, 0.0382, 0.0382, 1.0)):
+            self.assertAlmostEqual(expected, actual, places=3)
+        self.assertEqual((0.0, 1.0, 0.0), tuple(self.zone("Primary"))[:3])
+
+    def test_a_camo_keeps_a_preset(self):
+        material_sets.set_paint(self.host, "Primary", "Snow")
+        material_sets.apply(self.host, "Applejack")
+        self.assertEqual((1.0, 1.0, 1.0), tuple(self.zone("Primary"))[:3])
+
+    def test_a_host_without_paint_has_no_zones(self):
+        other = bpy.data.objects.new("crate", None)
+        self.assertEqual([], material_sets.paint_zones(other))
+        self.assertEqual([], material_sets.presets(other))
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

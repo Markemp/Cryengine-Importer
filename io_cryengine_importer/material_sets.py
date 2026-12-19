@@ -16,7 +16,10 @@ from . import constants, materials, utilities
 SETS = "cryengine_material_sets"
 CURRENT = "cryengine_material_set"
 BASEDIR = "cryengine_basedir"  # The game folder, where a set's .mtl and textures are
+PAINT = "cryengine_paint_group"  # The paint group (materials.paint_group) its painted materials share
+PRESETS = "cryengine_paint_presets"  # [[name, sRGB]] of the colours the game offers
 DEFAULT = "Default"
+ZONES = ("Primary", "Secondary", "Tertiary")  # The paint group's colour nodes, by _rgb mask channel
 
 
 def record_slots(obj, mtl, built):
@@ -38,6 +41,29 @@ def store(host, sets, basedir):
         for material in mesh.data.materials:
             if material is not None:
                 material.use_fake_user = True
+
+
+def store_paint(host, group, presets):
+    """Give host its paint group's name and the preset colours the game offers ([(name, sRGB)])."""
+    host[PAINT] = group
+    host[PRESETS] = json.dumps(presets)
+
+
+def paint_zones(host):
+    """[(zone, its colour socket)] of host's paint group, empty if it has none."""
+    group = bpy.data.node_groups.get(host.get(PAINT, ""))
+    return [(zone, group.nodes[zone].outputs[0]) for zone in ZONES] if group else []
+
+
+def presets(host):
+    """The names of the preset colours host's game offers."""
+    return [name for name, _ in json.loads(host.get(PRESETS, "[]"))]
+
+
+def set_paint(host, zone, preset):
+    """Colour host's paint zone (Primary, Secondary, Tertiary) with a preset."""
+    srgb = next(color for name, color in json.loads(host[PRESETS]) if name == preset)
+    dict(paint_zones(host))[zone].default_value = tuple(map(materials._srgb_to_linear, srgb)) + (1.0,)
 
 
 def host_of(obj):

@@ -153,6 +153,39 @@ class TestPaint(MaterialSetsTestCase):
         self.assertEqual([], material_sets.presets(other))
 
 
+class TestOverrideSlots(unittest.TestCase):
+    """A .cdf or prefab Material= override: its slots then come from the override .mtl, and say so,
+    so material sets swap that .mtl's variants rather than the model's own .mtl's."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        self.game = constants.basedir = self.folder.name
+        self.usda = os.path.join(self.game, "rock.usda")
+        with open(self.usda, "w", encoding="utf-8") as f:
+            f.write('def Material "rock_mtl_stone"\n{\n uniform string cryengine:mtl = "Objects/rock.mtl"\n'
+                    ' uniform int cryengine:submaterialIndex = 1\n uniform string cryengine:submaterialName = "stone"\n}\n')
+        os.makedirs(os.path.join(self.game, "Objects"))
+        with open(os.path.join(self.game, "Objects", "rock_preview.mtl"), "w", encoding="utf-8") as f:
+            f.write('<Material><SubMaterials><Material Name="moss" Shader="Illum"/><Material Name="stone" Shader="Illum"/>'
+                    '</SubMaterials></Material>')
+        mesh = bpy.data.meshes.new("rock")
+        mesh.materials.append(bpy.data.materials.new("rock_mtl_stone"))
+        mesh.materials.append(bpy.data.materials.new("untagged"))
+        self.rock = bpy.data.objects.new("rock", mesh)
+        self.rock["cryengine_slots"] = [{"mtl": "Objects/rock.mtl", "index": 1, "name": "stone"}, {}]
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_overridden_slots_record_the_override_mtl_game_relative(self):
+        override = os.path.join(self.game, "Objects", "rock_preview.mtl")
+        self.assertTrue(materials.apply_mtl_override(self.usda, [self.rock], override, ".dds"))
+        self.assertEqual("rock_preview_mtl_stone", self.rock.data.materials[0].name)
+        self.assertEqual([{"mtl": "Objects/rock_preview.mtl", "index": 1, "name": "stone"}, {}],
+                         [dict(s) for s in self.rock["cryengine_slots"]])
+
+
 SHIP = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius.mtl"
 SHIP_CAMO = "Objects/Spaceships/Ships/AEGS/Gladius/aegs_gladius_camo_fw21.mtl"
 

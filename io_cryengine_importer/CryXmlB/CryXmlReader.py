@@ -37,7 +37,10 @@ class CryXmlSerializer:
 
     def read_stream(self, f):
         """Binary CryXml as an Element, text XML as an ElementTree, from a seekable binary stream."""
-        c = f.peek(1)[:1].decode("utf-8")
+        head = f.peek(4)[:4]
+        if head.startswith(b"\xef\xbb\xbf"):  # A byte-order mark: text XML (ElementTree skips it)
+            head = head[3:] or b"<"
+        c = head[:1].decode("utf-8")
         if not c:
             print("End of file")
             return

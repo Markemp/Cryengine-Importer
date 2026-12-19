@@ -1043,6 +1043,71 @@ class CastRebuild(bpy.types.Operator):
         return {'FINISHED'}
 
 
+_wearable_items = {}  # Character name -> enum items: Blender keeps no references to returned strings
+
+
+def _wearable_enum(self, context):
+    _wearable_items[self.name] = [(n, n, "") for n in sorted(cast.wearable(self.name))] if self.name else []
+    return _wearable_items[self.name]
+
+
+class CastWear(bpy.types.Operator):
+    """Dress this character in one of its game's clothing pieces (KCD2), replacing what's in its slot"""
+    bl_idname = "object.cryengine_cast_wear"
+    bl_label = "Wear Clothing"
+    bl_options = {'UNDO'}
+    bl_property = "item"
+    name: StringProperty(options={'HIDDEN'})
+    item: EnumProperty(name="Clothing", items=_wearable_enum)
+    convert_models: BoolProperty(name="Convert Models", default=True)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        report = ImportReport()
+        converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
+        cast.wear(self.name, self.item, converter=converter, report=report)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
+class CastWearFile(bpy.types.Operator, ImportHelper):
+    """Dress this character in a .skin or a .cdf's skins, replacing what's in the slot"""
+    bl_idname = "object.cryengine_cast_wear_file"
+    bl_label = "Wear File"
+    bl_options = {'UNDO'}
+    filename_ext = ".skin"
+    extensions = (".skin", ".cdf")
+    filter_glob: StringProperty(default="*.skin;*.cdf", options={'HIDDEN'})
+    name: StringProperty(options={'HIDDEN'})
+    slot: StringProperty(name="Slot", description="The slot it fills; empty: the model's name")
+    convert_models: BoolProperty(name="Convert Models", default=True)
+
+    def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
+        report = ImportReport()
+        converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
+        cast.wear(self.name, self.properties.filepath, slot=self.slot or None, converter=converter, report=report)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
+class CastTakeOff(bpy.types.Operator):
+    """Take off what this character wears in this slot"""
+    bl_idname = "object.cryengine_cast_take_off"
+    bl_label = "Take Off"
+    bl_options = {'UNDO'}
+    name: StringProperty()
+    slot: StringProperty()
+
+    def execute(self, context):
+        cast.take_off(self.name, self.slot)
+        return {'FINISHED'}
+
+
 class CRYENGINE_PT_cast(bpy.types.Panel):
     bl_label = "Cast"
     bl_space_type = 'VIEW_3D'
@@ -1050,13 +1115,29 @@ class CRYENGINE_PT_cast(bpy.types.Panel):
     bl_category = "Cryengine"
 
     def draw(self, context):
+        active = context.view_layer.objects.active
         for name in cast.characters():
             row = self.layout.row(align=True)
             row.operator(CastSelect.bl_idname, text=name, icon='ARMATURE_DATA').name = name
             row.operator(CastRemove.bl_idname, text="", icon='X').name = name
+            if active is not None and active.get(cast.CAST_PROPERTY) == name:
+                self.draw_wardrobe(name)
         row = self.layout.row(align=True)
         row.operator(CastAdd.bl_idname, icon='ADD')
         row.operator(CastRebuild.bl_idname, text="Rebuild", icon='FILE_REFRESH')
+
+    def draw_wardrobe(self, name):
+        """The selected character's outfit, one row per slot, and ways to add to it."""
+        box = self.layout.box()
+        for slot, item in sorted(cast.outfit(name).items()):
+            row = box.row(align=True)
+            row.label(text=f"{slot}: {os.path.splitext(os.path.basename(item))[0]}")
+            take_off = row.operator(CastTakeOff.bl_idname, text="", icon='X')
+            take_off.name, take_off.slot = name, slot
+        row = box.row(align=True)
+        if cast.wearable(name):
+            row.operator(CastWear.bl_idname, icon='MOD_CLOTH').name = name
+        row.operator(CastWearFile.bl_idname, icon='FILE').name = name
 
 
 def menu_func_mech_import(self, context):
@@ -1104,6 +1185,9 @@ classes = (
      CastSelect,
      CastRemove,
      CastRebuild,
+     CastWear,
+     CastWearFile,
+     CastTakeOff,
      CRYENGINE_PT_cast,
      MessageOperator
  )

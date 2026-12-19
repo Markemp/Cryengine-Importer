@@ -1,9 +1,11 @@
-"""Blender-side tests for Illum materials (materials.py): blend layers. Run inside Blender:
+"""Blender-side tests for Illum materials (materials.py): blend layers and KCD2 clothing. Run inside Blender:
     blender -b --factory-startup --python-exit-code 1 --python test_materials_blender.py
 Fixtures: an MWO-like snow wall .mtl in a temp game folder; no game data needed.
 """
 
+import math
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -13,7 +15,8 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from io_cryengine_importer import constants, materials
+from io_cryengine_importer import clothing_materials, constants, materials, wardrobe
+from io_cryengine_importer.import_report import ImportReport
 
 
 def wall(shader="Illum", flags="%BLENDLAYER%BLENDLAYER_BLENDALONGZ"):
@@ -72,6 +75,154 @@ class TestBlendLayer(unittest.TestCase):
         material = self.build(wall(shader="Mech", flags="%BLENDLAYER"))
         self.assertIsNone(self.blend(material))
         self.assertNotIn("snow_sdf.dds", self.images(material))
+
+
+ATLAS = "EngineAssets/Textures/MaterialAtlas/"
+CLOTHING_MTL = """<Material Shader="Illum" StringGenMask="%CLOTHING_SYSTEM%NORMAL_MAP%SPECULAR_MAP"><Textures>
+  <Texture Map="Diffuse" File="objects/coat/coat_diff.tif"/>
+  <Texture Map="Bumpmap" File="objects/coat/coat_ddna.tif"/>
+  <Texture Map="Detail" File="objects/coat/coat_id.tif"/>
+ </Textures><PublicParams MacroDiffuseScale="1.47" MacroBumpScale="1.6"/>
+ <FeatureSlots Slot02="BeltBase" Slot05="CoatBase" Slot07="Missing"/></Material>"""
+WOOL = clothing_materials.Tint(31, 245.0, 0.1, 1.5, (0.09, 0.09, 0.09), 1.0, (30.0, 22.5), 90.0, (0.25, 0.0))
+LEATHER = clothing_materials.Tint(1, 348.0, 1.54, 0.75, (0.04, 0.04, 0.04), 0.5, (10.0, 10.0), 0.0, (0.0, 0.0))
+
+
+class TestClothing(unittest.TestCase):
+    """A KCD2 clothing-system piece: regions numbered by vertex colour or its _id map, each an atlas material."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        for name in ("objects/coat/coat_diff", "objects/coat/coat_ddna", "objects/coat/coat_ddna_gloss", "objects/coat/coat_id"):
+            self.write(name + ".dds")
+        for kind, suffix in (("Diffuse", "diff"), ("Normal", "ddna"), ("Specular", "spec")):
+            for layer in ("031_wool", "001_leather"):
+                self.write(f"{ATLAS}{kind}/{layer}_{suffix}.dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def write(self, name):
+        path = os.path.join(self.folder.name, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("dds")
+
+    def build(self, regions=None):
+        material = bpy.data.materials.new("coat")
+        xml = ET.fromstring(CLOTHING_MTL)
+        materials.build_clothing(material, materials.read_material(xml, "objects/coat/coat.mtl"),
+                                 clothing_materials.clothing_mtl(xml), regions or {5: WOOL, 2: LEATHER},
+                                 self.folder.name, ".dds")
+        return material
+
+    def nodes(self, material, kind):
+        return [n for n in material.node_tree.nodes if n.type == kind]
+
+    def images(self, material):
+        return sorted(os.path.basename(n.image.filepath) for n in self.nodes(material, 'TEX_IMAGE'))
+
+    def test_each_region_uses_its_atlas_layer_and_the_pieces_own_maps(self):
+        self.assertEqual(["001_leather_ddna.dds", "001_leather_diff.dds", "001_leather_spec.dds",
+                          "031_wool_ddna.dds", "031_wool_diff.dds", "031_wool_spec.dds",
+                          "coat_ddna.dds", "coat_ddna_gloss.dds", "coat_diff.dds", "coat_id.dds"], self.images(self.build()))
+
+    def test_smoothness_is_the_features_times_an_assumed_atlas_smoothness(self):
+        # The atlas's own smoothness map isn't readable yet (DDS-Unsplitter drops its attached gloss)
+        values = {round(n.inputs[3].default_value, 4) for n in self.nodes(self.build({5: WOOL}), 'MIX') if n.data_type == 'FLOAT'}
+        self.assertIn(round(WOOL.smoothness * materials.ATLAS_SMOOTHNESS, 4), values)
+
+    def test_a_regions_atlas_is_tiled_rotated_and_offset(self):
+        mappings = {tuple(round(v, 3) for v in m.inputs["Scale"].default_value): m for m in self.nodes(self.build(), 'MAPPING')}
+        wool = mappings[(30.0, 22.5, 1.0)]
+        self.assertAlmostEqual(math.radians(90), wool.inputs["Rotation"].default_value[2], places=5)
+        self.assertEqual((0.25, 0.0), tuple(wool.inputs["Location"].default_value)[:2])
+        self.assertIn((10.0, 10.0, 1.0), mappings)
+
+    def test_its_colour_is_the_games_hsv_matrix(self):
+        rows = {tuple(round(v, 4) for v in n.inputs[1].default_value) for n in self.nodes(self.build(), 'VECT_MATH')
+                if n.operation == 'DOT_PRODUCT'}
+        for row in clothing_materials.hsv_matrix(245.0, 0.1, 1.5) + clothing_materials.hsv_matrix(348.0, 1.54, 0.75):
+            self.assertIn(tuple(round(v, 4) for v in row), rows)
+
+    def test_regions_are_picked_by_number(self):
+        compared = sorted(n.inputs[1].default_value for n in self.nodes(self.build(), 'MATH') if n.operation == 'COMPARE')
+        self.assertEqual([2.0, 5.0], compared)  # One mask per region, for all its maps
+
+    def test_the_region_number_comes_from_vertex_colour_and_the_id_map(self):
+        material = self.build()
+        self.assertEqual(["displayColor"], [n.attribute_name for n in self.nodes(material, 'ATTRIBUTE')])
+        self.assertEqual('Closest', next(n for n in self.nodes(material, 'TEX_IMAGE') if "coat_id" in n.image.filepath).interpolation)
+
+    def test_without_an_id_map_only_vertex_colour_counts(self):
+        material = bpy.data.materials.new("plain")
+        xml = ET.fromstring(CLOTHING_MTL.replace('<Texture Map="Detail" File="objects/coat/coat_id.tif"/>', ""))
+        materials.build_clothing(material, materials.read_material(xml, "objects/coat/coat.mtl"),
+                                 clothing_materials.clothing_mtl(xml), {5: WOOL}, self.folder.name, ".dds")
+        self.assertNotIn("coat_id.dds", self.images(material))
+
+
+SNORM_FIXER = """import struct, sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(128)
+    f.write(struct.pack("<I", 83))
+"""
+
+
+class TestDress(TestClothing):
+    """A worn piece's clothing-system slots get its regions' materials."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.folder.name, "objects/coat/coat.mtl"), "w") as f:
+            f.write(CLOTHING_MTL)
+        self.mesh = bpy.data.objects.new("coat", bpy.data.meshes.new("coat"))
+        own = bpy.data.materials.new("coat_mtl_coat")
+        own["cryengine_mtl"] = "objects/coat/coat.mtl"
+        self.mesh.data.materials.append(own)
+        self.features = {"CoatBase": wardrobe.Feature("Wool", (2.0, 2.0), (0.0, 0.0), 0.0),
+                         "BeltBase": wardrobe.Feature("Gone", (1.0, 1.0), (0.0, 0.0), 0.0)}
+        self.report = ImportReport()
+
+    def dress(self, command=None):
+        materials.dress([self.mesh], "Coat_m01", self.features, {"Wool": WOOL}, self.folder.name, command, self.report)
+
+    def test_slots_get_the_pieces_material(self):
+        self.dress()
+        material = self.mesh.data.materials[0]
+        self.assertEqual("coat_mtl_coat (Coat_m01)", material.name)
+        self.assertEqual("objects/coat/coat.mtl", material["cryengine_mtl"])
+        self.assertIn("031_wool_diff.dds", self.images(material))
+
+    def test_features_without_a_known_material_are_reported(self):
+        self.dress()
+        self.assertTrue(any("BeltBase" in w and "Missing" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_textures_blender_cant_read_go_through_dds_unsplitter(self):
+        snorm = os.path.join(self.folder.name, ATLAS + "Normal/031_wool_ddna.dds")
+        with open(snorm, "wb") as f:
+            f.write(b"DDS " + bytes(80) + b"DX10" + bytes(40) + struct.pack("<I", 84) + bytes(16))
+        fixer = os.path.join(self.folder.name, "fixer.py")
+        with open(fixer, "w") as f:
+            f.write(SNORM_FIXER)
+        self.dress([sys.executable, fixer])
+        with open(snorm, "rb") as f:
+            self.assertEqual(83, struct.unpack("<I", f.read()[128:132])[0])
+
+    def test_without_dds_unsplitter_the_report_says_where_to_get_it(self):
+        snorm = os.path.join(self.folder.name, ATLAS + "Normal/031_wool_ddna.dds")
+        with open(snorm, "wb") as f:
+            f.write(b"DDS " + bytes(80) + b"DX10" + bytes(40) + struct.pack("<I", 84) + bytes(16))
+        self.dress(None)
+        self.assertTrue(any("github.com/Markemp/DDS-Unsplitter" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_other_mtls_are_left_alone(self):
+        with open(os.path.join(self.folder.name, "objects/coat/coat.mtl"), "w") as f:
+            f.write('<Material Shader="Illum" StringGenMask="%NORMAL_MAP"/>')
+        self.dress()
+        self.assertEqual("coat_mtl_coat", self.mesh.data.materials[0].name)
 
 
 if __name__ == "__main__":

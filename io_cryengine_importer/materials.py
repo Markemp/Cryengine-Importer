@@ -1,9 +1,10 @@
 import os, os.path
 import dataclasses
+import math
 import re
 from collections import namedtuple
 import bpy
-from . import constants, sc_materials, utilities
+from . import clothing_materials, constants, sc_materials, unsplitter, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 default_texture_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets\\default_mat_warning.png")
@@ -872,6 +873,180 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
         build_material(material, info, file_extension, paint)
     material["cryengine_mtl"] = mtl
     return True
+
+
+NEUTRAL = (0.5, 0.5, 0.5, 1.0)  # A clothing region no feature covers; also the macro maps' "no change"
+ATLAS_MAPS = (("Diffuse", 'sRGB'), ("Specular", 'sRGB'), ("Normal", 'Non-Color'))
+# The atlas's smoothness map (gloss attached to each atlas _ddna) isn't readable yet: DDS-Unsplitter
+# drops it. A feature's smoothness is scaled by this instead, judged by renders.
+ATLAS_SMOOTHNESS = 0.5
+
+
+def build_clothing(material, info, clothing, regions, basedir, file_extension):
+    """A KCD2 clothing-system material (WHMaterialAtlas.cfi): each region (regions: {number: Tint}) is
+    an atlas material, tiled and recoloured, overlaid by the piece's own maps (info: its MaterialInfo;
+    clothing: its ClothingMtl). Grime, scratches and blood (runtime wear) are left out."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {'Metallic': 0.0}, location=(900, 300))
+    _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(1200, 300))
+    uv = _node(tree, 'ShaderNodeTexCoord', location=(-2400, 0)).outputs['UV']
+    number = _clothing_region(tree, info, file_extension)
+    albedo, specular, normal, smoothness = NEUTRAL, (0.04, 0.04, 0.04, 1.0), (0.5, 0.5, 1.0, 1.0), 0.5
+    for row, (region, tint) in enumerate(sorted(regions.items())):
+        y = -row * 700
+        mapped = _node(tree, 'ShaderNodeMapping', {'Vector': uv, 'Location': tint.offset + (0.0,),
+                                                   'Rotation': (0.0, 0.0, math.radians(tint.rotate)),
+                                                   'Scale': tint.tile + (1.0,)}, location=(-2100, y)).outputs[0]
+        maps = {}
+        for i, (kind, colorspace) in enumerate(ATLAS_MAPS):
+            file = clothing_materials.atlas_file(basedir, kind, tint.texture_id)
+            if file is not None:
+                image = _image(tree, file, ".dds", colorspace, (-1800, y - i * 250))
+                tree.links.new(mapped, image.inputs['Vector'])
+                maps[kind] = image.outputs['Color']
+        colour = _hsv(tree, maps["Diffuse"], tint, (-1500, y)) if "Diffuse" in maps else tint_colour(tint)
+        spec = _multiply(tree, maps["Specular"], tint.specular, (-1500, y - 250)) if "Specular" in maps else tint.specular + (1.0,)
+        mask = _math(tree, 'COMPARE', number, float(region), 0.5)
+        albedo = _mix(tree, mask, albedo, colour)
+        specular = _mix(tree, mask, specular, spec)
+        smoothness = _mix(tree, mask, smoothness, tint.smoothness * ATLAS_SMOOTHNESS, 'FLOAT')
+        normal = _mix(tree, mask, normal, maps.get("Normal", (0.5, 0.5, 1.0, 1.0)))
+    textures = info.textures
+    if "Diffuse" in textures:  # The piece's own diffuse shades the atlas: micro + micro * (2 macro - 1) * scale
+        macro = _image(tree, textures["Diffuse"], file_extension, 'sRGB', (-600, 700)).outputs['Color']
+        overlay = _node(tree, 'ShaderNodeVectorMath', {0: macro, 1: (2.0,) * 3, 2: (-1.0,) * 3}, operation='MULTIPLY_ADD').outputs[0]
+        overlay = _node(tree, 'ShaderNodeVectorMath', {0: overlay, 'Scale': clothing.diffuse_scale}, operation='SCALE').outputs[0]
+        shade = _node(tree, 'ShaderNodeVectorMath', {0: overlay, 1: (1.0,) * 3}, operation='ADD').outputs[0]
+        albedo = _node(tree, 'ShaderNodeVectorMath', {0: albedo, 1: shade}, operation='MULTIPLY').outputs[0]
+    _link_or_set(tree, albedo, bsdf.inputs['Base Color'])
+    gloss = _gloss_file(textures.get("Bumpmap"))
+    if gloss:  # The piece's gloss shades the atlas's: micro + micro * (2 macro - 1) * scale
+        macro = _image(tree, gloss, ".dds", 'Non-Color', (-600, 0)).outputs['Color']
+        shade = _math(tree, 'MULTIPLY_ADD', _math(tree, 'MULTIPLY_ADD', macro, 2.0, -1.0), clothing.gloss_scale, 1.0)
+        smoothness = _math(tree, 'MULTIPLY', smoothness, shade, clamp=True)
+    group = _node(tree, 'ShaderNodeGroup', {0: specular, 1: smoothness}, node_tree=specular_group(), location=(500, 200))
+    for output, target in (("IOR", "IOR"), ("Tint", "Specular Tint"), ("Roughness", "Roughness")):
+        tree.links.new(group.outputs[output], bsdf.inputs[target])
+    if "Bumpmap" in textures:  # Tangent space: macro.xy * MacroBumpScale + micro.xy
+        macro = _image(tree, textures["Bumpmap"], file_extension, 'Non-Color', (-600, -300)).outputs['Color']
+        bump = clothing.bump_scale
+        normal = _node(tree, 'ShaderNodeVectorMath', {0: _node(tree, 'ShaderNodeVectorMath', {0: macro, 1: (bump,) * 3,
+                       2: (0.5 - 0.5 * bump,) * 3}, operation='MULTIPLY_ADD').outputs[0], 1: normal}, operation='ADD').outputs[0]
+        normal = _node(tree, 'ShaderNodeVectorMath', {0: normal, 1: (0.5,) * 3}, operation='SUBTRACT').outputs[0]
+    if isinstance(normal, bpy.types.NodeSocket):
+        tree.links.new(_node(tree, 'ShaderNodeGroup', {0: normal}, node_tree=normal_group(), location=(500, -200)).outputs[0],
+                       bsdf.inputs['Normal'])
+
+
+def dress(meshes, clothing_name, features, tints, basedir, unsplitter_command, report):
+    """Give a worn KCD2 piece's clothing-system slots its look: features {name: wardrobe.Feature} pick
+    each region's ClothingMaterial from tints {name: Tint}. Materials are named <material> (<piece>),
+    built once. Textures Blender can't read (split, SNORM) go through DDS-Unsplitter first."""
+    unknown, unreadable = set(), set()
+    for mesh in meshes:
+        records = list(mesh.get("cryengine_slots", ()))
+        for i, slot in enumerate(mesh.data.materials):
+            record = dict(records[i]) if i < len(records) else {}
+            mtl = record.get("mtl") or (slot.get("cryengine_mtl") if slot else None)
+            root = _load_mtl(mtl) if mtl else None
+            if root is None:
+                continue
+            subs = root.find("SubMaterials")
+            xml = next((s for s in subs if s.get("Name") == record.get("name")), root) if subs is not None else root
+            clothing = clothing_materials.clothing_mtl(xml)
+            if clothing is None:
+                continue
+            regions = {}
+            for number, name in clothing.slots.items():
+                feature = features.get(name)
+                if feature is not None and feature.material in tints:
+                    regions[number] = clothing_materials.for_feature(tints[feature.material], feature)
+                else:
+                    unknown.add(name)
+            name = f"{slot.name} ({clothing_name})"
+            material = bpy.data.materials.get(name)
+            if material is None:
+                info = read_material(xml, mtl)
+                unreadable |= _fix_textures(_clothing_textures(info, regions, basedir), unsplitter_command)
+                material = bpy.data.materials.new(name)
+                material.use_nodes = True
+                build_clothing(material, info, clothing, regions, basedir, ".dds")
+                material["cryengine_mtl"] = mtl
+            slot.use_fake_user = True
+            mesh.data.materials[i] = material
+    if unknown:
+        report.add_warning(f"{clothing_name}: no material for its features {', '.join(sorted(unknown))}; they're grey")
+    if unreadable:
+        report.add_warning(f"{clothing_name}: {len(unreadable)} textures Blender can't read (split or SNORM); install "
+                           f"DDS-Unsplitter 1.2.0 or newer ({unsplitter.DOWNLOAD_URL}) and set it in the add-on preferences")
+
+
+def _clothing_textures(info, regions, basedir):
+    """The .dds files a clothing material reads: the piece's own and its regions' atlas maps."""
+    files = [utilities.get_filename(t, ".dds") for t in info.textures.values()]
+    files += [os.path.join(basedir, f) for tint in regions.values() for kind, _ in ATLAS_MAPS
+              if (f := clothing_materials.atlas_file(basedir, kind, tint.texture_id))]
+    return {os.path.normpath(f) for f in files}
+
+
+def _fix_textures(files, command):
+    """Run DDS-Unsplitter (command) on the files that need it; returns those still unreadable."""
+    todo = [f for f in sorted(files) if unsplitter.needs_fixing(f)]
+    if not todo:
+        return set()
+    return set(unsplitter.run(command, todo)) if command else set(todo)
+
+
+def _gloss_file(bumpmap):
+    """A combined _ddna's gloss, which the converter and DDS-Unsplitter write beside it as _ddna_gloss.dds."""
+    if not bumpmap:
+        return None
+    gloss = os.path.splitext(bumpmap)[0] + "_gloss.dds"
+    return gloss if os.path.isfile(utilities.get_filename(gloss, ".dds")) else None
+
+
+def _clothing_region(tree, info, file_extension):
+    """Each pixel's region number: the vertex colour's blue (its low 5 bits) when below FEATURE_COUNT,
+    else the _id map's colour (each channel 0, 1/2 or 1: r + 3g + 9b)."""
+    blue = _node(tree, 'ShaderNodeSeparateColor', {0: _node(tree, 'ShaderNodeAttribute', attribute_name="displayColor",
+                 location=(-2700, 600)).outputs['Color']}).outputs[2]
+    vertex = _math(tree, 'FLOORED_MODULO', _math(tree, 'ROUND', _math(tree, 'MULTIPLY', blue, 255.0)), 32.0)
+    if "Detail" not in info.textures:
+        return vertex
+    image = _image(tree, info.textures["Detail"], file_extension, 'Non-Color', (-2700, 300))
+    image.interpolation = 'Closest'  # Region colours mustn't blend at their borders
+    rgb = _node(tree, 'ShaderNodeSeparateColor', {0: image.outputs['Color']}).outputs
+    level = lambda c: _math(tree, 'ROUND', _math(tree, 'MULTIPLY', c, 2.0))
+    mapped = _math(tree, 'MULTIPLY_ADD', level(rgb[2]), 9.0, _math(tree, 'MULTIPLY_ADD', level(rgb[1]), 3.0, level(rgb[0])))
+    use_map = _math(tree, 'GREATER_THAN', vertex, clothing_materials.FEATURE_COUNT - 0.5)
+    return _math(tree, 'ADD', vertex, _math(tree, 'MULTIPLY', use_map, _math(tree, 'SUBTRACT', mapped, vertex)))
+
+
+def _hsv(tree, colour, tint, location):
+    """The atlas colour through the game's TransformHSV matrix, clamped as it does."""
+    channels = [_math(tree, 'ADD', _node(tree, 'ShaderNodeVectorMath', {0: colour, 1: row}, operation='DOT_PRODUCT').outputs['Value'],
+                      0.0, clamp=True) for row in clothing_materials.hsv_matrix(tint.hue, tint.saturation, tint.brightness)]
+    return _node(tree, 'ShaderNodeCombineColor', {0: channels[0], 1: channels[1], 2: channels[2]}, location=location).outputs[0]
+
+
+def tint_colour(tint):
+    """A region's colour when its atlas texture is missing: mid grey through its HSV matrix."""
+    rows = clothing_materials.hsv_matrix(tint.hue, tint.saturation, tint.brightness)
+    return tuple(min(max(sum(r * 0.5 for r in row), 0.0), 1.0) for row in rows) + (1.0,)
+
+
+def _mix(tree, factor, a, b, data_type='RGBA'):
+    """b where factor is 1, else a; values or sockets."""
+    first, second = (6, 7) if data_type == 'RGBA' else (2, 3)
+    return _node(tree, 'ShaderNodeMix', {0: factor, first: a, second: b}, data_type=data_type).outputs[2 if data_type == 'RGBA' else 0]
+
+
+def _link_or_set(tree, value, socket):
+    if isinstance(value, bpy.types.NodeSocket):
+        tree.links.new(value, socket)
+    else:
+        socket.default_value = value
 
 
 def flipbook_image(frames, gfx):

@@ -10,8 +10,13 @@ EQUIPMENT_SLOTS = "Libs/Tables/item/equipment_slot.xml"
 MODEL_FOLDER = "Objects/characters/"  # Components' FilePaths are relative to it
 
 # elements: ((model, material), ...) game-relative; variant_of: the clothing whose models a
-# derived _mNN variant wears (only its tints differ); folder: its component's FilePath
-Clothing = namedtuple("Clothing", "name elements variant_of folder")
+# derived _mNN variant wears (only its tints differ); folder: its component's FilePath;
+# features: {feature name: Feature}, a variant's overriding its base's
+Clothing = namedtuple("Clothing", "name elements variant_of folder features")
+# A piece's use of a ClothingMaterial for one feature: tile (u, v) multiplies the material's,
+# offset (u, v) and rotate (degrees) add to it. A feature naming no material keeps its base's.
+Feature = namedtuple("Feature", "material tile offset rotate")
+PLACEHOLDER = "Placeholder"  # Templates' materials: their real pieces are the derived ones
 Rules = namedtuple("Rules", "slots requires")  # armour type -> slot; slot -> (filled, empty)
 
 # Armour types equipment_slot.xml gives no slot (the game maps them in code)
@@ -35,17 +40,23 @@ def catalogue(text):
             if child.tag == "Component":
                 visit(child, child.get("FilePath", folder))
             elif child.tag == "Clothing":
-                add(child, folder, None, ())
+                add(child, folder, None, (), {})
             else:
                 visit(child, folder)
 
-    def add(element, folder, base, inherited):
+    def add(element, folder, base, inherited, features):
         """base: the nearest enclosing clothing with models of its own (groupings like Decor have none)."""
         own = tuple((MODEL_FOLDER + folder + e.get("Model"), MODEL_FOLDER + folder + e.get("Material", ""))
                     for e in element.iterfind("Elements/*") if e.get("Model"))
-        found.append(Clothing(element.get("Name"), own or inherited, None if own else base, folder))
+        features = dict(features)
+        for f in element.iterfind("Features/Feature"):
+            inherited_material = features[f.get("Name")].material if f.get("Name") in features else None
+            number = lambda key, default: float(f.get(key, default))
+            features[f.get("Name")] = Feature(f.get("Material", inherited_material), (number("TileU", 1), number("TileV", 1)),
+                                              (number("OffsetU", 0), number("OffsetV", 0)), number("RotateUV", 0))
+        found.append(Clothing(element.get("Name"), own or inherited, None if own else base, folder, features))
         for derived in element.iterfind("DerivedComponents/Clothing"):
-            add(derived, folder, element.get("Name") if own else base, own or inherited)
+            add(derived, folder, element.get("Name") if own else base, own or inherited, features)
 
     visit(ElementTree.fromstring(text.lstrip("\ufeff").encode("utf-8")), "")
     return found
@@ -59,7 +70,13 @@ def _owner(folder):
 def names(clothes, chr_path):
     """The clothing a character (by its .chr) can wear: its race's and gender's."""
     path = chr_path.replace("\\", "/").lower()
-    return [c.name for c in clothes if c.elements and _owner(c.folder) and f"characters/{_owner(c.folder)}" in path]
+    return [c.name for c in clothes if c.elements and not _template(c)
+            and _owner(c.folder) and f"characters/{_owner(c.folder)}" in path]
+
+
+def _template(clothing):
+    """A template piece: every feature uses a placeholder material."""
+    return bool(clothing.features) and all((f.material or "").startswith(PLACEHOLDER) for f in clothing.features.values())
 
 
 def find(clothes, name, chr_path):

@@ -9,6 +9,7 @@ import math
 import os
 import sys
 import unittest
+from unittest import mock
 
 import bpy
 
@@ -128,7 +129,8 @@ COMPONENTS = """<database><CharacterComponents version="6">
     <SkinElement Model="coat05_torso.skin" Material="coat05.mtl" />
     <VClothElement Model="coat05_waist.skin" Material="coat05.mtl" />
    </Elements>
-    <DerivedComponents><Clothing Name="Coat05_m02" /></DerivedComponents>
+    <Features><Feature Name="CoatBase" Material="Wool" /></Features>
+    <DerivedComponents><Clothing Name="Coat05_m02"><Features><Feature Name="CoatBase" Material="Linen" /></Features></Clothing></DerivedComponents>
    </Clothing>
    <Clothing Name="Coat06_m01"><Elements><SkinElement Model="coat06.skin" Material="coat05.mtl" /></Elements></Clothing>
    <Clothing Name="KettleHat01_m01"><Elements><SkinElement Model="kettlehat.skin" Material="coat05.mtl" /></Elements></Clothing>
@@ -136,6 +138,9 @@ COMPONENTS = """<database><CharacterComponents version="6">
   </Component>
  </Component>
 </CharacterComponents></database>"""
+TINTS = """<database><ClothingMaterials version="1">
+ <Material Name="Wool" TextureId="31" /><Material Name="Linen" TextureId="5" />
+</ClothingMaterials></database>"""
 SLOTS = """<database><EquipmentSlots version="1">
  <EquipmentSlot Name="body_coat" />
  <EquipmentSlot ArmorTypes="CoifMail" Name="head_coif_padded" />
@@ -157,6 +162,7 @@ class WardrobeTestCase(CastTestCase):
                                                                  weighted="Root/Hips"))
         self.write("Libs/Tables/Character/CharacterComponent.xml", COMPONENTS)
         self.write("Libs/Tables/item/equipment_slot.xml", SLOTS)
+        self.write("Libs/Tables/Character/ClothingMaterial.xml", TINTS)
         self.name = self.add()
 
     def worn(self):
@@ -182,6 +188,28 @@ class TestWardrobe(WardrobeTestCase):
         for a, b in zip(armature.matrix_world, mesh.matrix_world):
             self.assertTrue(all(abs(x - y) < 1e-5 for x, y in zip(a, b)), (armature.matrix_world, mesh.matrix_world))
 
+    def test_its_skins_are_converted_with_their_clothing_mtl(self):
+        # Converted without it, a clothing skin gets placeholder materials and uncombined textures
+        log = os.path.join(self.game, "runs.txt")
+        recorder = self.write("recorder.py", f"import sys\nopen({log!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n")
+        cast.wear(self.name, "Coat05_m01", converter=[sys.executable, recorder], report=self.report)
+        with open(log) as f:
+            runs = f.read().lower().splitlines()
+        self.assertEqual(1, len(runs))
+        self.assertIn("-mtl " + CLOTHES + "coat05.mtl", runs[0])
+
+    def test_skins_converted_with_their_mtl_arent_converted_again(self):
+        for skin in ("coat05_torso", "coat05_waist"):
+            path = os.path.join(self.game, CLOTHES + skin + ".usda")
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text.replace("{\n    def SkelRoot", '{\n    custom string cryengine:mtl = "Objects/characters/humans/male/clothing/coat05.mtl"\n    def SkelRoot', 1))
+        log = os.path.join(self.game, "runs.txt")
+        recorder = self.write("recorder.py", f"import sys\nopen({log!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n")
+        cast.wear(self.name, "Coat05_m01", converter=[sys.executable, recorder], report=self.report)
+        self.assertFalse(os.path.exists(log))
+
     def test_the_recipe_records_the_outfit(self):
         cast.wear(self.name, "Coat05_m01", report=self.report)
         self.assertEqual({"body_coat": "Coat05_m01"}, self.recipe()["characters"][0]["outfit"])
@@ -199,10 +227,22 @@ class TestWardrobe(WardrobeTestCase):
         self.assertEqual([], self.worn())
         self.assertEqual({}, cast.outfit(self.name))
 
-    def test_a_variant_wears_its_base_and_says_its_tint_is_missing(self):
+    def test_a_variant_wears_its_bases_models(self):
         cast.wear(self.name, "Coat05_m02", report=self.report)
         self.assertEqual(["Coat05_m02_coat05_torso", "Coat05_m02_coat05_waist"], self.worn())
-        self.assertTrue(any("Coat05_m02" in w and "tint" in w for w in self.report.warnings))
+
+    def test_clothing_is_dressed_in_its_features_materials(self):
+        with mock.patch("io_cryengine_importer.materials.dress") as dress:
+            cast.wear(self.name, "Coat05_m02", unsplitter=["fixer"], report=self.report)
+        meshes, piece, features, tints, basedir, command, _ = dress.call_args.args
+        self.assertEqual(["Coat05_m02_coat05_torso", "Coat05_m02_coat05_waist"], sorted(m.name for m in meshes))
+        self.assertEqual(("Coat05_m02", "Linen", self.game, ["fixer"]), (piece, features["CoatBase"].material, basedir, command))
+        self.assertEqual({"Wool", "Linen"}, set(tints))
+
+    def test_a_skin_file_keeps_its_own_materials(self):
+        with mock.patch("io_cryengine_importer.materials.dress") as dress:
+            cast.wear(self.name, os.path.join(self.game, CLOTHES + "coat06.skin"), report=self.report)
+        dress.assert_not_called()
 
     def test_a_broken_slot_rule_is_reported_but_worn(self):
         cast.wear(self.name, "KettleHat01_m01", report=self.report)
@@ -252,6 +292,12 @@ class TestWardrobeOperators(WardrobeTestCase):
         bpy.ops.object.cryengine_cast_wear_file(name=self.name, filepath=os.path.join(self.game, CLOTHES + "coat06.skin"),
                                                 slot="cloak", convert_models=False)
         self.assertEqual({"cloak": CLOTHES + "coat06.skin"}, cast.outfit(self.name))
+
+    def test_the_panel_passes_dds_unsplitter_when_found(self):
+        with mock.patch("io_cryengine_importer.unsplitter.find", return_value="C:/tools/DDS-Unsplitter.exe"), \
+                mock.patch("io_cryengine_importer.cast.wear") as wear:
+            bpy.ops.object.cryengine_cast_wear(name=self.name, item="Coat05_m01", convert_models=False)
+        self.assertEqual(["C:/tools/DDS-Unsplitter.exe"], wear.call_args.kwargs["unsplitter"])
 
     def test_taking_off_from_the_panel(self):
         cast.wear(self.name, "Coat05_m01", report=self.report)

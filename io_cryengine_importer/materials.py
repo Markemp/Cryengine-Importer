@@ -877,8 +877,8 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
 
 NEUTRAL = (0.5, 0.5, 0.5, 1.0)  # A clothing region no feature covers; also the macro maps' "no change"
 ATLAS_MAPS = (("Diffuse", 'sRGB'), ("Specular", 'sRGB'), ("Normal", 'Non-Color'))
-# The atlas's smoothness map (gloss attached to each atlas _ddna) isn't readable yet: DDS-Unsplitter
-# drops it. A feature's smoothness is scaled by this instead, judged by renders.
+# Stands in for an atlas layer's smoothness map when it has none (DDS-Unsplitter before 1.3.0 drops
+# the gloss attached to each atlas _ddna); judged by renders.
 ATLAS_SMOOTHNESS = 0.5
 
 
@@ -910,7 +910,14 @@ def build_clothing(material, info, clothing, regions, basedir, file_extension):
         mask = _math(tree, 'COMPARE', number, float(region), 0.5)
         albedo = _mix(tree, mask, albedo, colour)
         specular = _mix(tree, mask, specular, spec)
-        smoothness = _mix(tree, mask, smoothness, tint.smoothness * ATLAS_SMOOTHNESS, 'FLOAT')
+        gloss = clothing_materials.atlas_gloss(basedir, tint.texture_id)
+        if gloss is not None:
+            image = _image(tree, gloss, ".dds", 'Non-Color', (-1800, y - 750))
+            tree.links.new(mapped, image.inputs['Vector'])
+            smooth = _math(tree, 'MULTIPLY', image.outputs['Color'], tint.smoothness)
+        else:
+            smooth = tint.smoothness * ATLAS_SMOOTHNESS
+        smoothness = _mix(tree, mask, smoothness, smooth, 'FLOAT')
         normal = _mix(tree, mask, normal, maps.get("Normal", (0.5, 0.5, 1.0, 1.0)))
     textures = info.textures
     if "Diffuse" in textures:  # The piece's own diffuse shades the atlas: micro + micro * (2 macro - 1) * scale
@@ -979,7 +986,7 @@ def dress(meshes, clothing_name, features, tints, basedir, unsplitter_command, r
         report.add_warning(f"{clothing_name}: no material for its features {', '.join(sorted(unknown))}; they're grey")
     if unreadable:
         report.add_warning(f"{clothing_name}: {len(unreadable)} textures Blender can't read (split or SNORM); install "
-                           f"DDS-Unsplitter 1.2.0 or newer ({unsplitter.DOWNLOAD_URL}) and set it in the add-on preferences")
+                           f"DDS-Unsplitter 1.3.0 or newer ({unsplitter.DOWNLOAD_URL}) and set it in the add-on preferences")
 
 
 def _clothing_textures(info, regions, basedir):

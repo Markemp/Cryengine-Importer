@@ -399,7 +399,7 @@ class CryengineImporterPreferences(bpy.types.AddonPreferences):
         subtype='FILE_PATH')
     unsplitter_path: StringProperty(
         name="DDS-Unsplitter",
-        description="DDS-Unsplitter.exe (1.2.0 or newer), used to make textures Blender can't read (split, SNORM) "
+        description="DDS-Unsplitter.exe (1.3.0 or newer), used to make textures Blender can't read (split, SNORM) "
                     "readable, such as KCD2's clothing atlas. Leave empty to find it on PATH",
         subtype='FILE_PATH')
 

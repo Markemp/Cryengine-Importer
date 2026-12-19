@@ -158,8 +158,8 @@ def run_converter(command, sources, gamedir, progress=None, batch=CONVERT_BATCH,
 
 
 def convert_animations(command, model, databases, gamedir):
-    """Convert the clips in the chosen animation databases (game-relative .dba paths)
-    for a .chr, writing <model>.chr_anim_<clip>.usda next to it. Returns the clips this
+    """Convert the clips in the chosen animation databases (game-relative .dba paths) and
+    loose clips (.caf paths or wildcards, such as a cutscene's "<folder>/*.caf") for a .chr, writing <model>.chr_anim_<clip>.usda next to it. Returns the clips this
     run wrote, sorted. Raises OSError if the converter can't be started."""
     if not databases:
         return []

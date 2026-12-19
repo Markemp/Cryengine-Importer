@@ -4,8 +4,11 @@ Paths stay game-relative with forward slashes; the caller's read() resolves them
 """
 
 from dataclasses import dataclass, replace
+import collections
+import fnmatch
 import glob
 import os
+import posixpath
 import re
 
 MODEL_EXTENSIONS = (".skin", ".cgf", ".cga", ".chr")
@@ -137,6 +140,35 @@ def animation_databases(chrparams, basedir):
             if path.lower().endswith(".dba") and os.path.isfile(path):
                 found.add(os.path.relpath(path, basedir).replace(os.sep, "/"))
     return sorted(found)
+
+
+def clip_folders(chrparams, basedir):
+    """The folders of loose .caf clips a .chrparams root takes, with how many each holds:
+    sorted (game-relative folder, count). A wildcard in an entry's folder searches every
+    folder below its fixed part, that one included, as the converter does (KCD2's
+    "*\\*.caf" under #filepath brings each cutscene's folder)."""
+    files, base = set(), ""
+    for entry in chrparams.iterfind("AnimationList/Animation"):
+        name, path = entry.get("name", ""), entry.get("path", "").replace("\\", "/")
+        if name == "#filepath":
+            base = path.strip("/")
+        elif not name.startswith(("$", "#")) and path.lower().endswith(".caf"):
+            directory, pattern = posixpath.split(posixpath.join(base, path) if base else path)
+            wild = min((i for i in (directory.find("*"), directory.find("?")) if i >= 0), default=-1)
+            root = directory if wild < 0 else directory[:max(directory.rfind("/", 0, wild), 0)]
+            top = os.path.join(basedir, *root.split("/"))
+            for folder, _, names in (os.walk(top) if wild >= 0 else [(top, None, _listdir(top))]):
+                files.update(os.path.join(folder, n) for n in names
+                             if n.lower().endswith(".caf") and fnmatch.fnmatch(n.lower(), pattern.lower()))
+    counts = collections.Counter(os.path.relpath(os.path.dirname(f), basedir).replace(os.sep, "/") for f in files)
+    return sorted(counts.items())
+
+
+def _listdir(folder):
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
 
 
 _CLIP_JOINTS = re.compile(r'def SkelAnimation[^{]*\{\s*uniform token\[\] joints = \[([^\]]*)\]')

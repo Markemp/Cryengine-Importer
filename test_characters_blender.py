@@ -501,6 +501,8 @@ class TestMaterialOverrides(CharacterTestCase):
 
 CHRPARAMS = """<Params><AnimationList>
     <Animation name="$TracksDatabase" path="Animations/man/*.dba"/>
+    <Animation name="#filepath" path="Animations/man"/>
+    <Animation name="*" path="*/*.caf"/>
 </AnimationList></Params>"""
 
 FACIAL_CLIP = """#usda 1.0
@@ -572,6 +574,8 @@ class AnimationTestCase(CharacterTestCase):
         self.write("objects/man/man.chrparams", CHRPARAMS)
         for database in ("man_baker", "man_combat"):
             self.write(f"Animations/man/{database}.dba", "dba")
+        for clip in ("cin_intro_man", "cin_intro_dog"):
+            self.write(f"Animations/man/cinematics/cin_intro/{clip}.caf", "caf")
 
     def armature(self):
         self.run_import()
@@ -587,6 +591,10 @@ class TestCharacterAnimations(AnimationTestCase):
     def test_lists_the_databases_its_chrparams_names(self):
         self.assertEqual(Cryengine_Importer.character_animation_databases(self.armature()),
                          ["Animations/man/man_baker.dba", "Animations/man/man_combat.dba"])
+
+    def test_lists_the_folders_of_loose_clips_its_chrparams_takes(self):
+        self.assertEqual(Cryengine_Importer.character_clip_folders(self.armature()),
+                         [("Animations/man/cinematics/cin_intro/*.caf", 2)])
 
     def test_converts_the_chosen_databases_and_imports_each_clip(self):
         armature = self.armature()
@@ -690,11 +698,20 @@ class TestCharacterAnimationOperator(AnimationTestCase):
         with mock.patch("io_cryengine_importer.Cryengine_Importer.converter_command", return_value=["conv"]), \
                 mock.patch("io_cryengine_importer.character_import.import_animations") as run:
             result = bpy.ops.import_scene.cryengine_character_animations(in_place=True, databases=[
-                {"name": "Animations/man/man_baker.dba", "chosen": True},
-                {"name": "Animations/man/man_combat.dba", "chosen": False}])
+                {"name": "Animations/man/man_baker.dba", "clips": 0, "chosen": True},
+                {"name": "Animations/man/man_combat.dba", "clips": 0, "chosen": False}])
         self.assertEqual(result, {'FINISHED'})
         self.assertEqual(run.call_args.args[1], ["Animations/man/man_baker.dba"])
         self.assertTrue(run.call_args.kwargs["in_place"])
+
+    def test_a_ticked_clip_folder_is_converted_with_the_databases(self):
+        bpy.context.view_layer.objects.active = self.armature()
+        with mock.patch("io_cryengine_importer.Cryengine_Importer.converter_command", return_value=["conv"]), \
+                mock.patch("io_cryengine_importer.character_import.import_animations") as run:
+            bpy.ops.import_scene.cryengine_character_animations(databases=[
+                {"name": "Animations/man/man_baker.dba", "clips": 0, "chosen": True},
+                {"name": "Animations/man/cinematics/cin_intro/*.caf", "clips": 2, "chosen": True}])
+        self.assertEqual(run.call_args.args[1], ["Animations/man/man_baker.dba", "Animations/man/cinematics/cin_intro/*.caf"])
 
 
 if __name__ == "__main__":

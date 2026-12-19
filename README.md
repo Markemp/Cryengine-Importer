@@ -74,7 +74,7 @@ Imports a character onto one armature: its skeleton, every attached skin and the
 
 ### Cryengine Character Animations
 
-With a character's armature selected, **File → Import → Import Cryengine Character Animations** lists the animation databases (`.dba`) its `.chrparams` names. Tick the ones you want: the add-on converts them (Cryengine Converter 2.2.0+) and adds every clip as an action, ready for the NLA editor. Big characters list hundreds of databases, so pick only what you need. **In Place** strips root motion.
+With a character's armature selected, **File → Import → Import Cryengine Character Animations** lists the animation databases (`.dba`) its `.chrparams` names, then the folders of loose `.caf` clips it takes (Kingdom Come: Deliverance 2: one folder per cutscene, each actor's part a clip, plus aim and look poses). Tick the ones you want: the add-on converts them (Cryengine Converter 2.2.0+) and adds every clip as an action, ready for the NLA editor. Big characters list hundreds of databases, so pick only what you need. **In Place** strips root motion.
 
 Facial clips (KCD2's `facials.dba`) become actions on the head's shape keys, so import the character with **Facial Poses** on. To play one, assign it to the head's shape keys in the Dope Sheet's *Shape Key Editor*, or add it as an NLA strip there.
 
@@ -93,7 +93,6 @@ Clothing shows as new: the game's grime, scratches and blood aren't drawn.
 
 - Mech, Asset and Prefab imports need the models converted beforehand.
 - Level terrain is imported as a mesh without its terrain materials yet; decals, roads and water volumes aren't imported.
-- Loose `.caf` clips that a character's `.chrparams` lists outside its databases aren't imported yet.
 - Converting runs on Windows only.
 
 ## Reporting issues

@@ -34,6 +34,7 @@ from bpy.props import (
 from bpy_extras.io_utils import ImportHelper, orientation_helper
 
 import os
+import posixpath
 from . import Cryengine_Importer
 from . import converter
 from . import animations
@@ -674,17 +675,23 @@ class SCShipPicker(SCShipOptions, bpy.types.Operator):
 
 
 class CryengineAnimationDatabase(bpy.types.PropertyGroup):
-    """One of a character's animation databases: name is its game-relative .dba path"""
+    """One of a character's animation databases (name: its game-relative .dba path) or folders of
+    loose clips (name: "<folder>/*.caf", clips: how many)"""
     chosen: BoolProperty(name="Import", default=False)
+    clips: IntProperty(default=0)
 
 
 class CRYENGINE_UL_animation_databases(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        layout.prop(item, "chosen", text=os.path.splitext(os.path.basename(item.name))[0])
+        if item.clips:  # A folder of loose clips: a cutscene's, aim poses...
+            layout.prop(item, "chosen", text=f"{posixpath.basename(posixpath.dirname(item.name))} ({item.clips} clips)",
+                        icon='FILE_FOLDER')
+        else:
+            layout.prop(item, "chosen", text=os.path.splitext(os.path.basename(item.name))[0])
 
 
 class CharacterAnimationImporter(bpy.types.Operator):
-    """Convert the chosen animation databases of the selected character and add their clips as actions"""
+    """Convert the chosen animation databases and folders of loose clips of the selected character and add their clips as actions"""
     bl_idname = "import_scene.cryengine_character_animations"
     bl_label = "Import Cryengine Character Animations"
     bl_options = {'UNDO'}
@@ -708,14 +715,19 @@ class CharacterAnimationImporter(bpy.types.Operator):
         self.databases.clear()
         for path in Cryengine_Importer.character_animation_databases(context.active_object):
             self.databases.add().name = path
+        for pattern, count in Cryengine_Importer.character_clip_folders(context.active_object):
+            item = self.databases.add()
+            item.name, item.clips = pattern, count
         if not self.databases:
-            self.report({'WARNING'}, "The character's .chrparams lists no animation databases")
+            self.report({'WARNING'}, "The character's .chrparams lists no animations")
             return {'CANCELLED'}
         return context.window_manager.invoke_props_dialog(self, width=450)
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text=f"{len(self.databases)} databases: tick the ones to convert and import")
+        folders = sum(1 for d in self.databases if d.clips)
+        layout.label(text=f"{len(self.databases) - folders} databases, {folders} folders of loose clips: "
+                          "tick the ones to convert and import")
         layout.template_list("CRYENGINE_UL_animation_databases", "", self, "databases",
                              self, "active_database", rows=12)
         layout.prop(self, "in_place")
@@ -723,7 +735,7 @@ class CharacterAnimationImporter(bpy.types.Operator):
     def execute(self, context):
         chosen = [d.name for d in self.databases if d.chosen]
         if not chosen:
-            self.report({'WARNING'}, "No animation databases ticked")
+            self.report({'WARNING'}, "Nothing ticked")
             return {'CANCELLED'}
         report = Cryengine_Importer.import_character_animations(
             context, context.active_object, chosen, in_place=self.in_place)

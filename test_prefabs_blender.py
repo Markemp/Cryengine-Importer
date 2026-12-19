@@ -12,7 +12,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
-from io_cryengine_importer import prefabs, utilities
+from io_cryengine_importer import placements, prefabs, utilities
 from io_cryengine_importer.import_report import ImportReport
 
 PREFABS = """<PrefabsLibrary Name="yard">
@@ -84,6 +84,87 @@ class TestPrefabImport(BlenderTestCase):
         self.assertEqual(sorted(self.report.imported), ["Light/lamp", "crate_a", "crate_b", "crate_c"])
         self.assertEqual([name for name, _ in self.report.skipped], ["ghost"])
         self.assertIn("USD not found", self.report.skipped[0][1])
+
+
+HANGAR_LIBRARY = """<PrefabsLibrary Name="hangars/hangar">
+ <Prefab Name="hangar" Id="{h}" Library="hangars/hangar">
+  <Objects>
+   <Object Type="Prefab" Name="pad_ref" Id="{r}" Pos="0,10,0" Rotate="1,0,0,0" PrefabGUID="{pad}" PrefabName="pads.LandingPad"/>
+   <Object Type="Prefab" Name="gone_ref" Id="{q}" Pos="0,0,0" Rotate="1,0,0,0" PrefabGUID="{gone}" PrefabName="pads.Gone"/>
+  </Objects>
+ </Prefab>
+</PrefabsLibrary>
+"""
+PADS_LIBRARY = """<PrefabsLibrary Name="pads">
+ <Prefab Name="LandingPad" Id="{pad}" Library="pads">
+  <Objects><Object Type="Brush" Name="pad_crate" Id="{a}" Pos="1,0,0" Prefab="objects/crate.cgf"/></Objects>
+ </Prefab>
+</PrefabsLibrary>
+"""
+FAKE_CONVERTER = """
+import os, shutil, sys
+listfile = next(a[1:] for a in sys.argv[1:] if a.startswith("@"))
+for line in open(listfile, encoding="utf-8"):
+    source = line.strip()
+    fixture = os.path.splitext(source)[0] + ".fixture"
+    if source and os.path.isfile(fixture):
+        shutil.copyfile(fixture, os.path.splitext(source)[0] + ".usda")
+        print("Converted: " + source, flush=True)
+"""
+
+
+class TestNestedPrefabImport(BlenderTestCase):
+    """A Star Citizen library whose prefab places one from another library, and one that's gone."""
+    def setUp(self):
+        super().setUp()
+        bpy.data.collections.remove(self.collection)
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        os.makedirs(os.path.join(self.folder.name, "Prefabs", "hangars"))
+        self.write("objects/crate.cgf", "cgf")
+        self.write("objects/crate.usda", usda(("crate", (0, 0, 0))))
+        self.write("Prefabs/pads.xml", PADS_LIBRARY)
+        self.xml = self.write("Prefabs/hangars/hangar.xml", HANGAR_LIBRARY)
+        self.report = ImportReport()
+
+    def run_import(self, **options):
+        prefabs.import_prefab_library(self.xml, self.folder.name, self.report, **options)
+        bpy.context.view_layer.update()
+
+    def test_a_referenced_prefab_comes_in_under_an_empty_for_its_reference(self):
+        self.run_import()
+        crate = bpy.data.objects["pad_crate"]
+        self.assertEqual(("pad_ref", 'EMPTY'), (crate.parent.name, crate.parent.type))
+        self.assertEqual((1, 10, 0), tuple(round(v, 4) for v in crate.matrix_world.translation))
+
+    def test_a_reference_to_a_prefab_that_is_gone_is_reported(self):
+        self.run_import()
+        self.assertIn(("pads.Gone", "prefab not found"), self.report.skipped)
+
+    def test_a_big_library_comes_in_as_instances(self):
+        with mock.patch.object(placements, "INSTANCES_THRESHOLD", 0):
+            self.run_import()
+        points = [o for o in bpy.data.collections["hangar"].objects if o.type == 'MESH']
+        self.assertEqual(1, len(points))
+        self.assertEqual('NODES', points[0].modifiers[0].type)
+        self.assertEqual((1, 10, 0), tuple(round(v, 4) for v in points[0].data.vertices[0].co))
+
+    def test_its_models_are_converted_first(self):
+        os.replace(os.path.join(self.folder.name, "objects", "crate.usda"),
+                   os.path.join(self.folder.name, "objects", "crate.fixture"))
+        script = self.write("fake_converter.py", FAKE_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        self.assertIn("pad_crate", bpy.data.objects)
+
+    def test_the_operator_converts_a_librarys_models_unless_told_not_to(self):
+        import io_cryengine_importer as addon
+        from io_cryengine_importer import Cryengine_Importer
+        addon.register()
+        self.addCleanup(addon.unregister)
+        for convert in (True, False):
+            with mock.patch.object(prefabs, "import_prefab_library", return_value="hangars/hangar") as run, \
+                    mock.patch.object(Cryengine_Importer, "converter_command", return_value=["cgf-converter"]):
+                bpy.ops.import_scene.prefab(filepath=self.xml, convert_models=convert, auto_save_file=False)
+            self.assertEqual(["cgf-converter"] if convert else None, run.call_args.kwargs["converter"])
 
 
 if __name__ == "__main__":

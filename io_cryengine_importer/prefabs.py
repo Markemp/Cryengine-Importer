@@ -19,8 +19,8 @@ from typing import Optional
 
 import bpy
 
-from . import collections, constants, instancing
-from .placements import ParsedObject, _parse_properties, _parse_vec, flatten
+from . import collections, constants, conversion, converter as cry_converter, instancing, utilities
+from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 
@@ -225,11 +225,15 @@ def _ensure_collection(name, parent_name=None):
     return coll
 
 
-def import_prefab_library(xml_path, basedir, report):
+def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry_converter.MINIMUM_VERSION):
     """Top-level entry: parse a PrefabsLibrary XML and import every <Prefab>
     into its own collection under a library-named root collection. Each prefab
     gets a 'Lights' sub-collection. Each model is imported once into a hidden
-    '<library> Prototypes' collection; placed objects share its mesh data.
+    '<library> Prototypes' collection; placed objects share its mesh data, or,
+    past INSTANCES_THRESHOLD placements in the library, are Geometry Nodes instances.
+    Prefabs placing other prefabs (Star Citizen) get them from basedir/Prefabs.
+    converter (a command list) first converts the models whose .usda is missing or
+    older than minimum.
 
     Returns the library name on success, None if parsing failed.
     """
@@ -242,6 +246,16 @@ def import_prefab_library(xml_path, basedir, report):
     except Exception as e:
         report.add_warning(f"Prefab XML parse failed: {e}")
         return None
+
+    parsed_prefabs, lost = expand_references(parsed_prefabs, lambda name: _load_library(basedir, name, report))
+    for name in lost:
+        report.add_skipped(name, "prefab not found")
+    flattened = [(prefab, *flatten(prefab.objects)) for prefab in parsed_prefabs]
+    sources = sorted({os.path.normpath(os.path.join(basedir, p.mesh.replace("\\", "/")))
+                      for _, placements, _ in flattened for p in placements})
+    conversion.convert_models([s for s in sources if cry_converter.conversion_reason(
+        s, os.path.splitext(s)[0] + ".usda", minimum)], basedir, converter, report, minimum)
+    instances = use_instances('AUTO', sum(len(placements) for _, placements, _ in flattened))
 
     root_coll = _ensure_collection(library_name)
     scene_root = bpy.context.scene.collection
@@ -258,7 +272,7 @@ def import_prefab_library(xml_path, basedir, report):
         return instancing.load_prototype(usd_path, prototypes_coll, cache,
                                          override=override_mtl_path(placement.material), report=report)
 
-    for prefab in parsed_prefabs:
+    for prefab, placements, others in flattened:
         if not prefab.objects:
             # Empty prefab stub (e.g. mechlab_entirety in mechlab.xml); create
             # an empty collection so the user sees it exists.
@@ -268,11 +282,10 @@ def import_prefab_library(xml_path, basedir, report):
 
         prefab_coll = _ensure_collection(prefab.name, library_name)
         lights_coll = _ensure_collection(f"{prefab.name} Lights", prefab.name)
-        placements, others = flatten(prefab.objects)
 
         group_objects = {}  # Group id -> (Empty, world matrix)
         for parsed, world, groups in others:
-            if parsed.type == "Group":
+            if parsed.type in ("Group", "Prefab"):  # A Prefab: another prefab placed here
                 obj = bpy.data.objects.new(parsed.name, None)
                 obj.empty_display_type = 'PLAIN_AXES'
                 prefab_coll.objects.link(obj)
@@ -291,14 +304,30 @@ def import_prefab_library(xml_path, basedir, report):
             obj.rotation_mode = 'QUATERNION'
             _place(obj, world, groups, group_objects)
 
-        placed, missing = instancing.place_objects(placements, prefab_coll, prototype_for)
-        for placement, obj in placed:
-            obj.rotation_mode = 'QUATERNION'
-            _place(obj, placement.matrix, placement.groups, group_objects)
-            report.add_imported(placement.name)
+        if instances:
+            _, missing = instancing.place_instances(placements, prefab_coll, prototype_for)
+            report.add_imported(f"{prefab.name} ({len(placements) - len(missing)} instances)")
+        else:
+            placed, missing = instancing.place_objects(placements, prefab_coll, prototype_for)
+            for placement, obj in placed:
+                obj.rotation_mode = 'QUATERNION'
+                _place(obj, placement.matrix, placement.groups, group_objects)
+                report.add_imported(placement.name)
         for placement in missing:
             usd_path = _resolve_usda_path(basedir, placement.mesh)
             reason = f"USD not found: {usd_path}" if not os.path.isfile(usd_path) else "USD import had no mesh"
             report.add_skipped(placement.name, reason)
 
     return library_name
+
+
+def _load_library(basedir, name, report):
+    """The prefabs of the library called name (its path under basedir/Prefabs, no .xml), or []."""
+    path = utilities.find_file(os.path.join(basedir, "Prefabs"), name + ".xml")
+    if path is None:
+        return []
+    try:
+        return parse_prefabs_library(path)[1]
+    except Exception as e:  # A broken library loses its prefabs, not the import
+        report.add_warning(f"{name}: prefab library could not be read: {e}")
+        return []

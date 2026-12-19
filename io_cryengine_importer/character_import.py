@@ -25,6 +25,12 @@ def import_character(path, basedir, report, converter=None, facial_poses=True, m
     whose .usda is missing or outdated; facial_poses adds a head's poses as shape
     keys; without material_overrides each part keeps its own materials (a preview
     .cdf points its armour at placeholders). Returns the name, or None after report.fail()."""
+    armature = add_character(path, basedir, report, converter, facial_poses, material_overrides)
+    return os.path.splitext(os.path.basename(path))[0] if armature is not None else None
+
+
+def add_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True):
+    """import_character, returning the character's armature (or None after report.fail())."""
     name = os.path.splitext(os.path.basename(path))[0]
     relative = os.path.relpath(path, basedir).replace("\\", "/")
     if relative.lower().endswith(".cdf"):
@@ -50,7 +56,7 @@ def import_character(path, basedir, report, converter=None, facial_poses=True, m
     sets = material_sets.variants(armature, basedir)  # Its .mtls' siblings: hair colours, dark, wet...
     if sets:
         material_sets.store(armature, sets, basedir, title=name)
-    return name
+    return armature
 
 
 def cdf_sources(game_path, basedir):

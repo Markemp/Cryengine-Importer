@@ -20,7 +20,8 @@ from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, ent
 from io_cryengine_importer.dataforge import open_dataforge
 from io_cryengine_importer import constants, material_sets, placements, sc_containers, sc_lights
 from io_cryengine_importer.import_report import ImportReport
-from io_cryengine_importer.sc_ship_import import PORT_PROPERTY, import_ship
+from io_cryengine_importer.sc_ship_import import LANDING_GEAR_PROPERTY, PORT_PROPERTY, import_ship
+from io_cryengine_importer.sc_animations import CLIPS_PROPERTY, GEAR_DOWN_PROPERTY, set_landing_gear
 
 GLADIUS = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius"
 GIMBAL = "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2"
@@ -28,6 +29,7 @@ GATLING = "Objects/Spaceships/Weapons/GATS/gats_s3"
 RACK = "Objects/Spaceships/Missile_Racks/mrck_s03_dual"
 MISSILE = "Objects/Spaceships/Missiles/misl_s02"
 COOLER = "Objects/Spaceships/Coolers/cool_aegs_s01"
+GEAR = "Objects/Spaceships/Ships/AEGS/LandingGear/Gladius/AEGS_Gladius_Landing_Gear"
 
 NOSE = Matrix.Translation((0, 5, 0)) @ Matrix.Rotation(math.radians(90), 4, 'Z')
 
@@ -83,6 +85,37 @@ def Xform "{name}"
     }}{material_scope(name, mtl)}
 }}
 """
+
+
+def clip_usda(name, joints, clip, joint, rotations):
+    """A clip like the converter writes beside a model (<model>_anim_<clip>.usda): the model's skeleton
+    and a SkelAnimation turning one joint; rotations {frame: (w, x, y, z)}. Blender reads a joint's
+    rotations only with its translations and scales, so those are held at its rest values."""
+    world = dict(joints)
+    parent = joint.rpartition("/")[0]
+    rest = (world[parent].inverted() @ world[joint] if parent else world[joint]).translation
+
+    def samples(value):
+        return "\n".join(f"                {frame}: [({', '.join(map(str, value(q)))})]," for frame, q in rotations.items())
+    animation = f"""
+            rel skel:animationSource = </{name}/Armature/{clip}>
+        }}
+        def SkelAnimation "{clip}"
+        {{
+            uniform token[] joints = ["{joint}"]
+            float3[] translations.timeSamples = {{
+{samples(lambda q: tuple(rest))}
+            }}
+            quatf[] rotations.timeSamples = {{
+{samples(lambda q: q)}
+            }}
+            half3[] scales.timeSamples = {{
+{samples(lambda q: (1, 1, 1))}
+            }}
+        }}"""
+    text = rig_usda(name, joints)
+    skeleton_end = text.index("        }", text.index("restTransforms"))
+    return text[:skeleton_end].rstrip("\n") + animation + "\n" + text[skeleton_end + len("        }\n"):]
 
 
 def material_binding(name, mtl):
@@ -171,7 +204,10 @@ class ShipTestCase(unittest.TestCase):
             ("AEGS_Gladius", I), ("AEGS_Gladius/Body", I), ("AEGS_Gladius/Body/hardpoint_gun_nose", NOSE),
             ("AEGS_Gladius/Body/hardpoint_missilerack_left_wing_outer", T((-3, 0, 0))),
             ("AEGS_Gladius/Body/Hardpoint_cooler_left", T((0, -1, 0))),
-            ("AEGS_Gladius/Body/animated_interior", T((0, 2, 0)))], self.hull_mtl))
+            ("AEGS_Gladius/Body/animated_interior", T((0, 2, 0))),
+            ("AEGS_Gladius/Body/Hardpoint_Landing_Gear_Front", T((0, 4, -1))),
+            ("AEGS_Gladius/Body/gear_door", T((0, 4, -0.5)))], self.hull_mtl))
+        self.model(GEAR, rig_usda("AEGS_Gladius_Landing_Gear", [("gear", I), ("gear/wheel", T((0, 0, -1)))]))
         self.model(GIMBAL, rig_usda("mount_gimbal_s2", [
             ("mount", I), ("mount/hardpoint_weapon", T((0, 0, 0.3)))]))
         self.model(GATLING, model_usda("gats_s3"))
@@ -335,6 +371,136 @@ class TestLoadout(ShipTestCase):
         self.assertNotIn("POWR_AEGS_S01_Charger", str(self.report.skipped))
 
 
+class LandingGearTestCase(ShipTestCase):
+    def game_data(self):
+        # The Gladius has no Hardpoint_Landing_Gear_Rear bone: that leg can't be placed.
+        return gladius_builder(gear=(("Hardpoint_Landing_Gear_Front", GEAR + ".cga"),
+                                     ("Hardpoint_Landing_Gear_Rear", GEAR + ".cga")))
+
+    def gear(self):
+        return [o for o in bpy.data.objects if o.get(LANDING_GEAR_PROPERTY)]
+
+
+class TestLandingGear(LandingGearTestCase):
+
+    def test_a_gear_leg_hangs_on_its_bone(self):
+        self.run_import()
+        [leg] = [o for o in self.gear() if o.type == 'ARMATURE']
+        self.assertEqual(("AEGS_Gladius", 'BONE', "Hardpoint_Landing_Gear_Front", "Hardpoint_Landing_Gear_Front"),
+                         (leg.parent.name, leg.parent_type, leg.parent_bone, leg[LANDING_GEAR_PROPERTY]))
+        self.assertAlmostEqual((leg.matrix_world.translation - Vector((0, 4, -1))).length, 0, places=4)
+        self.assertIn(leg.name, bpy.data.collections["AEGS_Gladius"].all_objects)
+
+    def test_a_leg_whose_bone_is_missing_is_reported_and_left_out(self):
+        self.run_import()
+        self.assertEqual({"Hardpoint_Landing_Gear_Front"}, {o[LANDING_GEAR_PROPERTY] for o in self.gear()})
+        self.assertTrue(any("Hardpoint_Landing_Gear_Rear" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_its_models_are_converted_in_the_ships_run(self):
+        gear = os.path.join(self.game, GEAR)
+        os.replace(gear + ".usda", gear + ".fixture")
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        self.assertEqual(1, len([o for o in self.gear() if o.type == 'ARMATURE']))
+
+
+GEAR_JOINTS = [("gear", I), ("gear/wheel", T((0, 0, -1)))]
+GLADIUS_JOINTS = [("AEGS_Gladius", I), ("AEGS_Gladius/Body", I), ("AEGS_Gladius/Body/gear_door", T((0, 4, -0.5)))]
+GEAR_DOWN = (0.7071068, 0.7071068, 0, 0)  # 90 degrees about x
+GEAR_UP = (1, 0, 0, 0)
+GEAR_CHRPARAMS = """<Params><AnimationList>
+    <Animation name="$TracksDatabase" path="Animations/Spaceships/Ships/AEGS/LandingGear/Gladius.dba"/>
+</AnimationList></Params>"""
+SHIP_CHRPARAMS = GEAR_CHRPARAMS.replace("LandingGear/Gladius.dba", "Gladius.dba")
+
+
+class GearClipsTestCase(LandingGearTestCase):
+    """Each animated part's clips (its .chrparams' databases) come in as actions; the gear's
+    (deploy/extend, retract on its legs; the ship's own clips with "landing" in their name: its
+    gear doors) pose it down or up together. Other clips are left alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.model_file(GEAR + ".chrparams", GEAR_CHRPARAMS)
+        self.model_file(GLADIUS + ".chrparams", SHIP_CHRPARAMS)
+        for dba in ("LandingGear/Gladius.dba", "Gladius.dba"):
+            path = os.path.join(self.game, "Animations/Spaceships/Ships/AEGS", dba)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            self.model_file(path, "dba")
+        self.clip(GEAR, "gear_deploy", GEAR_JOINTS, "gear/wheel", {0: GEAR_UP, 10: GEAR_DOWN})
+        self.clip(GEAR, "gear_retract", GEAR_JOINTS, "gear/wheel", {0: GEAR_DOWN, 10: GEAR_UP})
+        self.clip(GLADIUS, "landingdoor_open", GLADIUS_JOINTS, "AEGS_Gladius/Body/gear_door", {0: GEAR_UP, 5: GEAR_DOWN})
+        self.clip(GLADIUS, "canopy_open", GLADIUS_JOINTS, "AEGS_Gladius/Body/gear_door", {0: GEAR_UP, 5: (0, 0, 0, 1)})
+
+    def clip(self, model, clip, joints, joint, rotations, extension=".usda"):
+        name = os.path.basename(model)
+        self.model_file(f"{model}_anim_{clip}{extension}", clip_usda(name, joints, clip, joint, rotations))
+
+    def leg(self):
+        return next(o for o in self.gear() if o.type == 'ARMATURE')
+
+    def ship(self):
+        return bpy.data.objects["AEGS_Gladius"]
+
+    def angle(self, armature, bone):
+        return math.degrees(armature.pose.bones[bone].rotation_quaternion.angle)
+
+
+class TestLandingGearClips(GearClipsTestCase):
+    def test_each_parts_clips_come_in_as_actions(self):
+        self.run_import()
+        self.assertEqual({"AEGS_Gladius_Landing_Gear_anim_gear_deploy", "AEGS_Gladius_Landing_Gear_anim_gear_retract"},
+                         set(self.leg()[CLIPS_PROPERTY]))
+        self.assertEqual({"AEGS_Gladius_anim_landingdoor_open", "AEGS_Gladius_anim_canopy_open"},
+                         set(self.ship()[CLIPS_PROPERTY]))
+        self.assertTrue(all(bpy.data.actions[a].use_fake_user for a in self.leg()[CLIPS_PROPERTY]))
+
+    def test_the_gear_comes_in_down_with_its_doors_open(self):
+        self.run_import()
+        self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)
+        self.assertAlmostEqual(90, self.angle(self.ship(), "gear_door"), places=2)  # Not canopy_open's 180
+        self.assertIsNone(self.leg().animation_data.action if self.leg().animation_data else None)
+
+    def test_the_gear_goes_up_and_down(self):
+        self.run_import()
+        set_landing_gear(self.ship(), down=False)
+        self.assertAlmostEqual(0, self.angle(self.leg(), "wheel"), places=2)
+        self.assertAlmostEqual(0, self.angle(self.ship(), "gear_door"), places=2)  # landingdoor_open's first frame
+        set_landing_gear(self.ship(), down=True)
+        self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)
+
+    def test_the_ship_remembers_whether_its_gear_is_down(self):
+        self.run_import()
+        self.assertTrue(self.ship()[GEAR_DOWN_PROPERTY])
+        set_landing_gear(self.ship(), down=False)
+        self.assertFalse(self.ship()[GEAR_DOWN_PROPERTY])
+
+    def test_missing_clips_are_converted(self):
+        os.replace(os.path.join(self.game, GEAR + "_anim_gear_deploy.usda"),
+                   os.path.join(self.game, GEAR + "_anim_gear_deploy.fixture"))
+        os.remove(os.path.join(self.game, GEAR + "_anim_gear_retract.usda"))
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_CLIP_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        self.assertEqual(["AEGS_Gladius_Landing_Gear_anim_gear_deploy"], list(self.leg()[CLIPS_PROPERTY]))
+        self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)
+
+
+class TestLegsSharingAModel(GearClipsTestCase):
+    def game_data(self):
+        return gladius_builder(gear=(("Hardpoint_Landing_Gear_Front", GEAR + ".cga"),
+                                     ("Hardpoint_Landing_Gear_Front", GEAR + ".cga")))
+
+    def test_share_its_clips(self):
+        self.run_import()
+        left, right = [o for o in self.gear() if o.type == 'ARMATURE']
+        self.assertEqual(list(left[CLIPS_PROPERTY]), list(right[CLIPS_PROPERTY]))
+        self.assertEqual(4, len(bpy.data.actions))  # The gear's two clips, the ship's two
+
+
 class TestShipOperator(ShipTestCase):
     @classmethod
     def setUpClass(cls):
@@ -389,6 +555,15 @@ class TestShipOperator(ShipTestCase):
         with mock.patch.object(sc_lights, "set_state") as set_state:
             bpy.ops.object.sc_light_state(state='EMERGENCY')
         set_state.assert_called_once_with(ship, "emergency")
+
+    def test_the_landing_gear_operator_raises_and_lowers_the_active_ships_gear(self):
+        from unittest import mock
+        ship = bpy.data.objects.new("Ship", None)
+        bpy.context.scene.collection.objects.link(ship)
+        bpy.context.view_layer.objects.active = ship
+        with mock.patch("io_cryengine_importer.sc_animations.set_landing_gear") as set_gear:
+            bpy.ops.object.sc_landing_gear(down=False)
+        set_gear.assert_called_once_with(ship, down=False)
 
     def test_the_file_browser_says_which_file_to_pick(self):
         from unittest import mock
@@ -717,6 +892,15 @@ for line in open(listfile, encoding="utf-8"):
     if source and os.path.isfile(fixture):
         shutil.copyfile(fixture, os.path.splitext(source)[0] + ".usda")
         print("Converted: " + source, flush=True)
+"""
+
+FAKE_CLIP_CONVERTER = """
+import glob, os, shutil, sys
+# A model's clips (-animdb): copy each <model>_anim_*.fixture beside it to .usda
+if "-animdb" in sys.argv:
+    stem = os.path.splitext(sys.argv[1])[0]
+    for fixture in glob.glob(glob.escape(stem) + "_anim_*.fixture"):
+        shutil.copyfile(fixture, os.path.splitext(fixture)[0] + ".usda")
 """
 
 RECORDING_CONVERTER = """

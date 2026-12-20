@@ -23,7 +23,8 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from sc_fixtures import GATLING_ID, NO_REF, Game, gladius_game
-from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LoadoutEntry, ObjectContainer, default_loadout,
+from io_cryengine_importer.sc_entities import (EntityModel, ItemPort, LandingGear, LoadoutEntry, ObjectContainer,
+                                               default_loadout, landing_gears,
                                                entity_model, is_hull_internal, item_ports, model_materials, object_containers,
                                                ship_models, ship_names, ship_paints, TintEntry, tint_palette)
 
@@ -75,6 +76,35 @@ class ObjectContainerTests(unittest.TestCase):
     def test_an_entity_that_isnt_a_vehicle_has_none(self):
         self.assertEqual([], object_containers(gladius_game(), "GATS_BallisticGatling_S3"))
         self.assertEqual([], object_containers(gladius_game(), "No_Such_Ship"))
+
+
+class LandingGearTests(unittest.TestCase):
+    """A vehicle's landing gear is in its own VehicleLandingGearSystem record (SC 4.6's
+    RSI_Aurora_LandingSystem), which VehicleComponentParams.landingSystem references."""
+
+    def test_a_ships_gear_give_their_bone_and_model(self):
+        g = Game()
+        system = g.landing_system("RSI_Aurora_LandingSystem",
+                                  ("Hardpoint_Nose_Landing_Gear",
+                                   "Objects/Spaceships/Ships/RSI/LandingGear/Aurora/RSI_Aurora_Front_Landing_Gear.cga"),
+                                  ("Hardpoint_Wing_Landing_Gear_Left",
+                                   "Data\\Objects\\Spaceships\\Ships\\RSI\\LandingGear\\Aurora\\RSI_Aurora_Landing_Gear.cga"),
+                                  ("Hardpoint_Wing_Landing_Gear_Right", ""))
+        g.entity("RSI_Aurora_GS_LN", None, g.vehicle(landing_system=system), folder="entities/spaceships")
+
+        self.assertEqual([LandingGear("Hardpoint_Nose_Landing_Gear",
+                                      "Objects/Spaceships/Ships/RSI/LandingGear/Aurora/RSI_Aurora_Front_Landing_Gear.cga"),
+                          LandingGear("Hardpoint_Wing_Landing_Gear_Left",
+                                      "Objects/Spaceships/Ships/RSI/LandingGear/Aurora/RSI_Aurora_Landing_Gear.cga")],
+                         landing_gears(g.open(), "RSI_Aurora_GS_LN"))
+
+    def test_a_vehicle_without_landing_gear_has_none(self):
+        g = Game()
+        g.entity("ANVL_Carrack", None, g.vehicle(), folder="entities/spaceships")
+
+        self.assertEqual([], landing_gears(g.open(), "ANVL_Carrack"))
+        self.assertEqual([], landing_gears(gladius_game(), "GATS_BallisticGatling_S3"))
+        self.assertEqual([], landing_gears(gladius_game(), "No_Such_Ship"))
 
 
 class ItemPortTests(unittest.TestCase):

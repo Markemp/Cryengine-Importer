@@ -3,7 +3,10 @@
 The ship comes in as an armature (its helpers are skeleton joints) in a collection named after
 it. Each loadout item hangs on its hardpoint's bone, and an item's own items (a gimbal's gun, a
 rack's missiles) on the item's bones, so moving a bone carries what it holds. Components inside
-the hull (power plant, coolers...) go in a "<ship> Components" child collection.
+the hull (power plant, coolers...) go in a "<ship> Components" child collection. Its landing gear
+legs (from its landing system record) hang on their bones in the ship's collection, each tagged with
+LANDING_GEAR_PROPERTY. Animated parts (the ship, its legs) get their clips as actions
+(sc_animations), and the gear comes in down.
 
 Its object containers (.socpak: interiors, lights) each get a "<ship> <container>" collection of
 Geometry Nodes instances on the container's bone; their models' prototypes sit in an excluded
@@ -20,8 +23,10 @@ import os
 import bpy
 import mathutils
 
-from . import material_sets, materials, sc_containers, sc_entities, sc_lights, utilities
-from .sc_items import PORT_PROPERTY, attach, convert_models, import_model  # noqa: F401 (PORT_PROPERTY: for callers)
+from . import material_sets, materials, sc_animations, sc_containers, sc_entities, sc_lights, utilities
+from .character_import import CHR_PROPERTY
+from .sc_animations import LANDING_GEAR_PROPERTY
+from .sc_items import PORT_PROPERTY, attach, convert_models, hang, import_model  # noqa: F401 (PORT_PROPERTY: for callers)
 
 COMPONENTS = "{} Components"
 
@@ -39,7 +44,8 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
     name = record.name[len(sc_entities.ENTITY_PREFIX):]
     loadout = sc_entities.default_loadout(dcb, name)
     containers = _read_containers(dcb, name, basedir, report, lights) if interiors else []
-    models = sc_entities.ship_models(model, loadout)
+    gears = sc_entities.landing_gears(dcb, name)
+    models = sc_entities.ship_models(model, loadout) + [g.geometry for g in gears]
     models += sorted({m for _, container in containers for m in container.models()})
     mtls = {m: mtl for _, container in containers for m, mtl in container.materials().items()}
     convert_models(basedir, models, mtls | sc_entities.model_materials(model, loadout), converter, report)
@@ -55,6 +61,10 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
         report.fail(f"{model.geometry}: no skeleton in its .usda (or no .usda); convert it first")
         return None
     attach(dcb, loadout, ship, name, basedir, root, lambda: _components(root), report)
+    legs = _attach_landing_gear(gears, ship, root, basedir, report)
+    for part, source in [(ship, model.geometry), *legs]:
+        sc_animations.import_clips(part, _clip_source(part, source, basedir), basedir, converter, report)
+    sc_animations.set_landing_gear(ship, down=True)
     if containers:
         _place_containers(dcb, containers, ship, root, basedir, report)
     palette = sc_entities.tint_palette(dcb, model.tint_palette) if model.tint_palette else None
@@ -63,6 +73,30 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
         materials.set_sc_palette(materials.sc_palette_group(palette.name.lower()), palette, model.wear)
     _store_paints(ship, sc_entities.ship_paints(dcb, name), placed, basedir)
     return name
+
+
+def _clip_source(part, game_path, basedir):
+    """The model file whose .chrparams lists the part's clips: a .cdf's is its .chr."""
+    return part.get(CHR_PROPERTY) or os.path.join(basedir, game_path)
+
+
+def _attach_landing_gear(gears, ship, root, basedir, report):
+    """Each landing gear leg on its bone, in the ship's collection. Returns [(leg armature, model)]."""
+    legs = []
+    for gear in gears:
+        bone = utilities.find_bone(ship, gear.bone)
+        if bone is None:
+            report.add_warning(f"{gear.geometry}: {ship.name} has no landing gear bone {gear.bone}")
+            continue
+        name = os.path.splitext(os.path.basename(gear.geometry))[0]
+        placed = import_model(basedir, gear.geometry, name, root, report)
+        if placed is None:
+            report.add_skipped(name, f"no .usda for {gear.geometry}")
+            continue
+        hang(placed, ship, bone.name, ship.matrix_world @ bone.matrix_local, LANDING_GEAR_PROPERTY, gear.bone)
+        report.add_imported(name)
+        legs += [(o, gear.geometry) for o in placed if o.type == 'ARMATURE' and o.parent is ship]
+    return legs
 
 
 def _store_paints(ship, paints, placed, basedir):

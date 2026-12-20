@@ -59,7 +59,10 @@ class Game:
         container = b.struct("SVehicleObjectContainerParams", Prop("fileName", STRING), Prop("Offset", CLASS, quat_t),
                              Prop("boneName", STRING))
         self.vehicle_params = b.struct("VehicleComponentParams", Prop("vehicleDefinition", STRING),
-                                       Prop("objectContainers", CLASS, container, array=True))
+                                       Prop("objectContainers", CLASS, container, array=True),
+                                       Prop("landingSystem", REFERENCE))
+        gear = b.struct("VehicleLandingGear", Prop("bone", STRING), Prop("geometry", CLASS, path))
+        self.landing_gear_system = b.struct("VehicleLandingGearSystem", Prop("gears", CLASS, gear, array=True))
 
         self.entity_def = b.struct("EntityClassDefinition", Prop("Components", STRONG_POINTER, array=True))
 
@@ -88,10 +91,18 @@ class Game:
     def default(self, loadout):
         return Ptr(self.default_loadout, self.b.instance(self.default_loadout, loadout))
 
-    def vehicle(self, *containers):
+    def vehicle(self, *containers, landing_system=NO_REF):
         """containers: (file name, rotation (x, y, z) in degrees, position (x, y, z), bone name)."""
         rows = tuple((name, (rotation, position), bone) for name, rotation, position, bone in containers)
-        return Ptr(self.vehicle_params, self.b.instance(self.vehicle_params, "", Arr(rows)))
+        return Ptr(self.vehicle_params, self.b.instance(self.vehicle_params, "", Arr(rows), landing_system))
+
+    def landing_system(self, name, *gears):
+        """A VehicleLandingGearSystem record; gears: (bone, model). Returns its Ref."""
+        record_id = str(uuid.uuid4())
+        self.b.record(f"VehicleLandingGearSystem.{name}", self.landing_gear_system, record_id,
+                      Arr(tuple((bone, (model,)) for bone, model in gears)),
+                      file_name=f"libs/foundry/records/entities/scitem/ships/landingsystem/{name.lower()}.xml")
+        return Ref(record_id)
 
     def item_ports(self, *ports):
         return Ptr(self.ports, self.b.instance(self.ports, Arr(ports)))
@@ -104,11 +115,13 @@ GIMBAL_ID = "11111111-2222-3333-4444-555555555555"
 GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=((0, 0, 0), (0, 0, 0))):
+def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=((0, 0, 0), (0, 0, 0)), gear=()):
     """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb).
     containers: its object containers, as Game.vehicle takes them; gimbal_helper: the helper the
-    gimbal's gun port names, gun_offset its Offset (rotation in degrees, position)."""
+    gimbal's gun port names, gun_offset its Offset (rotation in degrees, position); gear: its landing
+    gear, as Game.landing_system takes them."""
     g = Game()
+    landing = g.landing_system("AEGS_Gladius_LandingSystem", *gear) if gear else NO_REF
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID,
                ("aegs_gladius", ((124, 134, 112), (59, 59, 59), 195), ((72, 76, 66), (59, 59, 59), 131),
                 ((163, 135, 83), (59, 59, 59), 178), (234, 195, 136)))
@@ -143,7 +156,7 @@ def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=
                                  ("hardpoint_paint", "", NO_REF, None),
                                  ("Hardpoint_cooler_left", "COOL_AEGS_S01_Bracer", NO_REF, None),
                                  ("hardpoint_gun_right_wing", "", Ref(GIMBAL_ID), gun))),
-             *([g.vehicle(*containers)] if containers else []),
+             *([g.vehicle(*containers, landing_system=landing)] if containers or gear else []),
              folder="entities/spaceships")
     g.entity("AEGS_Gladius_PU_AI_Derelict", None, folder="entities/spaceships")
     g.entity("AEGS_Gladius_Template", None, folder="entities/spaceships")

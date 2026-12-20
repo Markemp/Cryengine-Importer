@@ -86,6 +86,13 @@ class ObjectContainer:
     bone: str
 
 
+@dataclass(frozen=True)
+class LandingGear:
+    """A landing gear leg: its model, hung on the vehicle's bone."""
+    bone: str
+    geometry: str
+
+
 def tint_palette(dcb, name):
     """The tint palette record called name ("aegs_gladius_default" or its full record name), or None."""
     return _tint_palette(dcb, dcb.find(name if name.startswith(PALETTE_PREFIX) else PALETTE_PREFIX + name))
@@ -192,6 +199,19 @@ def object_containers(dcb, name_or_id):
     return [ObjectContainer(game_path(c["fileName"]), _xyz(c["Offset"]["Position"]), _xyz(c["Offset"]["Rotation"]),
                             c["boneName"])
             for c in vehicle["objectContainers"] if c["fileName"]]
+
+
+def landing_gears(dcb, name_or_id):
+    """The vehicle's landing gear legs that have a model, from the VehicleLandingGearSystem record its
+    VehicleComponentParams.landingSystem references."""
+    record = find_entity(dcb, name_or_id)
+    vehicle = _component(_components(dcb, record), "VehicleComponentParams") if record else None
+    system = dcb.find_id(vehicle["landingSystem"].record_id) if vehicle else None
+    if system is None:
+        return []
+    # Some records leave a gear's entry empty (a null pointer)
+    gears = [LandingGear(g["bone"], game_path(g["geometry"]["path"])) for g in dcb.read(system)["gears"] if g]
+    return [g for g in gears if g.geometry]
 
 
 def _xyz(v):

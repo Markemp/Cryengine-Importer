@@ -39,7 +39,7 @@ from . import Cryengine_Importer
 from . import converter
 from . import animations
 from . import bones
-from . import sc_lights
+from . import sc_animations, sc_lights
 from . import material_sets
 from . import cast
 from . import unsplitter
@@ -906,6 +906,22 @@ class SCLightState(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SCLandingGear(bpy.types.Operator):
+    """Raise or lower the active Star Citizen ship's landing gear"""
+    bl_idname = "object.sc_landing_gear"
+    bl_label = "Landing Gear"
+    bl_options = {'REGISTER', 'UNDO'}
+    down: BoolProperty(name="Down", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None
+
+    def execute(self, context):
+        sc_animations.set_landing_gear(context.object, down=self.down)
+        return {'FINISHED'}
+
+
 class SCShipPanel(bpy.types.Panel):
     bl_label = "Star Citizen Ship"
     bl_space_type = 'VIEW_3D'
@@ -914,14 +930,23 @@ class SCShipPanel(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return context.object is not None and sc_lights.STATE_PROPERTY in context.object
+        return context.object is not None and any(p in context.object for p in (
+            sc_lights.STATE_PROPERTY, sc_animations.GEAR_DOWN_PROPERTY))
 
     def draw(self, context):
-        current = context.object[sc_lights.STATE_PROPERTY]
-        row = self.layout.row(align=True)
-        row.label(text="Lights")
-        for state, text in (('DEFAULT', "Normal"), ('EMERGENCY', "Emergency")):
-            row.operator(SCLightState.bl_idname, text=text, depress=current == state.lower()).state = state
+        ship = context.object
+        if sc_animations.GEAR_DOWN_PROPERTY in ship:
+            row = self.layout.row(align=True)
+            row.label(text="Landing Gear")
+            for down, text in ((True, "Down"), (False, "Up")):
+                row.operator(SCLandingGear.bl_idname, text=text,
+                             depress=bool(ship[sc_animations.GEAR_DOWN_PROPERTY]) == down).down = down
+        if sc_lights.STATE_PROPERTY in ship:
+            current = ship[sc_lights.STATE_PROPERTY]
+            row = self.layout.row(align=True)
+            row.label(text="Lights")
+            for state, text in (('DEFAULT', "Normal"), ('EMERGENCY', "Emergency")):
+                row.operator(SCLightState.bl_idname, text=text, depress=current == state.lower()).state = state
 
 
 _set_items = []  # Blender needs the enum items kept alive while the menu is open
@@ -1208,6 +1233,7 @@ classes = (
      BakePathSpeed,
      MechRigPanel,
      SCLightState,
+     SCLandingGear,
      SCShipPanel,
      ApplyMaterialSet,
      PaintPreset,

@@ -34,17 +34,22 @@ def attach(dcb, entries, host, entity, basedir, collection, components, report, 
         if placed is None:
             report.add_skipped(entry.item, f"no .usda for {entry.geometry}")
             continue
-        where = host.matrix_world @ matrix @ offset_matrix(port)
-        for obj in (o for o in placed if o.parent is None):
-            file_space = obj.matrix_world.copy()
-            obj.parent, obj.parent_type = host, 'BONE' if bone else 'OBJECT'
-            if bone:
-                obj.parent_bone = bone
-            obj.matrix_world = where @ file_space
-            obj[PORT_PROPERTY] = entry.port
+        hang(placed, host, bone, host.matrix_world @ matrix @ offset_matrix(port), PORT_PROPERTY, entry.port)
         report.add_imported(entry.item)
         if any(e.geometry for e in entry.entries):
             attach(dcb, entry.entries, host_of(placed), entry.item, basedir, target, components, report, item_helpers)
+
+
+def hang(placed, host, bone, where, prop, value):
+    """Parent an imported model's top-level objects to the host's bone (or the host, for no bone),
+    at where (world space), each tagged with prop = value."""
+    for obj in (o for o in placed if o.parent is None):
+        file_space = obj.matrix_world.copy()
+        obj.parent, obj.parent_type = host, 'BONE' if bone else 'OBJECT'
+        if bone:
+            obj.parent_bone = bone
+        obj.matrix_world = where @ file_space
+        obj[prop] = value
 
 
 def host_of(objects):

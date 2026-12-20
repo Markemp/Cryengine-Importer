@@ -462,6 +462,20 @@ class TestCutsceneOperators(TestCutscenes):
             bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene="cin_nothing")
         self.assertEqual("", bpy.context.scene.cryengine_cutscene.name)
 
+    def test_the_list_picker_offers_the_levels_cutscenes(self):
+        picker = mock.Mock(filepath=self.pak)
+        self.assertEqual([INTRO], [n for n, _, _ in self.addon._cutscene_enum(picker, bpy.context)])
+
+    def test_a_cutscene_picked_from_the_list_lists_its_actors_to_cast(self):
+        self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_pick_cutscene_list(filepath=self.pak, cutscene=INTRO))
+        pending = bpy.context.scene.cryengine_cutscene
+        self.assertEqual((self.pak, INTRO, ["cin_intro_man"]), (pending.level, pending.name, [a.actor for a in pending.actors]))
+
+    def test_an_empty_cutscene_field_opens_the_list(self):
+        with mock.patch.object(self.addon.CastPickCutscene, "open_list", return_value={'FINISHED'}) as open_list:
+            self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene=""))
+        open_list.assert_called_once()
+
     def test_the_actor_field_suggests_the_cast(self):
         self.pick()
         actor = bpy.context.scene.cryengine_cutscene.actors[0]

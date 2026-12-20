@@ -3,6 +3,7 @@ bones keep deforming and playing clips; with the armature's ik_fk switch on, han
 elbow and knee poles drive the limbs (bones.snap_ik_to_fk moves them onto the playing pose first).
 The finger bones are FK controls, and each finger has a curl slider (curl_<finger>.<side> on the armature)
 that adds a curl on top of whatever the clips key (an Action constraint whose time the slider drives).
+The eyes aim at a look target (Damped Track), as much as the eye_aim slider says: at 0 they play their clips.
 
 Blender's IK solver treats each bone as the segment from its head to its tail, but the game's limb bones
 point their tails sideways (only their heads are placed), so the solver works on a chain of its own
@@ -27,6 +28,12 @@ FINGER_NAMES = ("Thumb", "Index", "Middle", "Ring", "Pinky")
 CURL = {"Thumb": (0.3, 0.6, 0.8)}
 CURL_DEFAULT = (1.4, 1.6, 1.1)
 CURL_FRAMES = 10  # The curl action's length: open at 0, curled at CURL_FRAMES
+EYES = "Eyes"
+EYE_BONES = ("eye_left_bone", "eye_right_bone")
+EYE_TARGET = "Eyes_Target"
+EYE_AIM = "eye_aim"
+EYE_DISTANCE = 1.0  # How far in front of the eyes the target starts, in m
+FORWARD = Vector((0, 1, 0))  # KCD2 characters face +y
 HELPER_NAMES = ("slot", "_ik", "align", "camera")  # The game's attachment and IK helper bones, by name
 CONTROL_LENGTH = 0.1
 POLE_DISTANCE = 0.4  # Out from the elbow or knee, in m
@@ -69,6 +76,10 @@ def add(armature, report):
             direction = (where - lower.head).normalized()
             _new(edit, f"{pole}_IK.{side}", where, where + direction * CONTROL_LENGTH, edit[root])
             rig.append((side, control, pole, upper.name, lower.name, end.name, chain_upper.name, chain_lower.name))
+    eyes = all(n in edit for n in EYE_BONES)
+    if eyes:
+        middle = sum((edit[n].head for n in EYE_BONES), Vector()) / len(EYE_BONES)
+        _new(edit, EYE_TARGET, middle + FORWARD * EYE_DISTANCE, middle + FORWARD * (EYE_DISTANCE + CONTROL_LENGTH), edit[root])
 
     bpy.ops.object.mode_set(mode='POSE')
     pose = armature.pose.bones
@@ -85,9 +96,11 @@ def add(armature, report):
     bones.fit_pole_angles(armature)
 
     fingers = _fingers(armature)
-    _collections(armature, rig, helpers, fingers)
+    if eyes:
+        _eyes(armature)
+    _collections(armature, rig, helpers, fingers, eyes)
     bpy.ops.object.mode_set(mode='OBJECT')
-    _widgets(armature, rig, fingers)
+    _widgets(armature, rig, fingers, eyes)
     bones.add_ik_switch(armature, CONTROLS)
     return True
 
@@ -142,6 +155,24 @@ def _fingers(armature):
     return [name for _, name, _ in joints]
 
 
+def _eyes(armature):
+    """Each eye tracks the look target along the axis it looks down at rest, as much as the eye_aim slider says."""
+    armature[EYE_AIM] = 0.0
+    armature.id_properties_ui(EYE_AIM).update(min=0.0, max=1.0, description="1 = the eyes look at Eyes_Target, 0 = they play their animation")
+    for name in EYE_BONES:
+        rest = armature.data.bones[name].matrix_local.to_3x3()
+        axis, sign = max(((i, s) for i in range(3) for s in (1, -1)), key=lambda a: a[1] * rest.col[a[0]].dot(FORWARD))
+        con = armature.pose.bones[name].constraints.new('DAMPED_TRACK')
+        con.target, con.subtarget = armature, EYE_TARGET
+        con.track_axis = f"TRACK_{'' if sign > 0 else 'NEGATIVE_'}{'XYZ'[axis]}"
+        driver = con.driver_add("influence").driver
+        driver.type = 'AVERAGE'
+        var = driver.variables.new()
+        var.type = 'SINGLE_PROP'
+        var.targets[0].id_type, var.targets[0].id = 'OBJECT', armature
+        var.targets[0].data_path = f'["{EYE_AIM}"]'
+
+
 def _new(edit, name, head, tail, parent):
     bone = edit.new(name)
     bone.head, bone.tail, bone.parent, bone.use_deform = head, tail, parent, False
@@ -155,10 +186,10 @@ def _copy(edit, bone, name, parent):
     return copy
 
 
-def _collections(armature, rig, helpers, fingers):
+def _collections(armature, rig, helpers, fingers, eyes):
     collections = armature.data.collections
-    controls, mechanism, game, hands = (collections.get(n) or collections.new(n)
-                                        for n in (CONTROLS, MECHANISM, HELPERS, FINGERS))
+    controls, mechanism, game, hands, look = (collections.get(n) or collections.new(n)
+                                              for n in (CONTROLS, MECHANISM, HELPERS, FINGERS, EYES))
     mechanism.is_visible = game.is_visible = False
     bones_ = armature.data.bones
     for side, control, pole, upper, lower, end, chain_upper, chain_lower in rig:
@@ -171,10 +202,13 @@ def _collections(armature, rig, helpers, fingers):
         game.assign(bones_[name])
     for name in fingers:
         hands.assign(bones_[name])
+    if eyes:
+        look.assign(bones_[EYE_TARGET])
+        bones_[EYE_TARGET].color.palette = 'THEME02'
 
 
-def _widgets(armature, rig, fingers):
-    shapes = [(name, widgets.create_sphere_widget) for name in fingers]
+def _widgets(armature, rig, fingers, eyes):
+    shapes = [(name, widgets.create_sphere_widget) for name in fingers + ([EYE_TARGET] if eyes else [])]
     for side, control, pole, *_ in rig:
         shapes += [(f"{control}_IK.{side}", widgets.create_cube_widget), (f"{pole}_IK.{side}", widgets.create_sphere_widget)]
     for name, make in shapes:

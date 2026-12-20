@@ -22,7 +22,9 @@ from test_characters_blender import CharacterTestCase, cdf, skeleton_usda
 def human_joints(root="Human_Male"):
     """KCD2's limb bones: elbows bent back, knees forward, the man facing +y."""
     joints = [(root, (0, 0, 0)), (f"{root}/Hips", (0, 0, 0.9)), (f"{root}/Hips/Spine", (0, 0, 1.0)),
-              (f"{root}/LeftHand_IKTarget", (0, 0, 0))]
+              (f"{root}/LeftHand_IKTarget", (0, 0, 0)), (f"{root}/Hips/Spine/Head", (0, 0, 1.6)),
+              (f"{root}/Hips/Spine/Head/eye_left_bone", (-0.03, 0.1, 1.65)),
+              (f"{root}/Hips/Spine/Head/eye_right_bone", (0.03, 0.1, 1.65))]
     for prefix, x in (("Left", -1), ("Right", 1)):
         shoulder = f"{root}/Hips/Spine/{prefix}Shoulder"
         arm, forearm = f"{shoulder}/{prefix}Arm", f"{shoulder}/{prefix}Arm/{prefix}ForeArm"
@@ -205,6 +207,46 @@ class TestFingers(RigTestCase):
     def test_fingers_are_visible(self):
         self.switch(0.0)
         self.assertTrue(self.armature.data.collections[human_rig.FINGERS].is_visible)
+
+
+class TestEyes(RigTestCase):
+    def aim(self, value):
+        self.armature[human_rig.EYE_AIM] = value
+        self.armature.update_tag()
+        bpy.context.view_layer.update()
+
+    def looking(self, eye):
+        """Where the eye looks: its rest-forward (+y) axis, posed."""
+        pose = self.pose(eye)
+        return (pose.matrix.to_3x3() @ (pose.bone.matrix_local.to_3x3().inverted() @ Vector((0, 1, 0)))).normalized()
+
+    def test_a_look_target_in_front_of_the_eyes(self):
+        target = self.armature.data.bones[human_rig.EYE_TARGET]
+        self.assertIn(human_rig.EYES, [c.name for c in target.collections])
+        self.assertGreater(target.head_local.y, 0.5)
+        self.assertAlmostEqual(target.head_local.z, 1.65, places=3)
+        self.assertIsNotNone(self.pose(human_rig.EYE_TARGET).custom_shape)
+
+    def test_the_eyes_follow_their_clips_until_aimed(self):
+        self.assertEqual(self.armature[human_rig.EYE_AIM], 0.0)
+        self.pose(human_rig.EYE_TARGET).location = (0, 0, 0.5)
+        bpy.context.view_layer.update()
+        self.assertAt(self.looking("eye_left_bone"), (0, 1, 0))
+
+    def test_aimed_eyes_look_at_the_target(self):
+        self.aim(1.0)
+        target = self.pose(human_rig.EYE_TARGET)
+        target.matrix = target.matrix.Translation((0.5, 1.0, 2.0)) @ target.bone.matrix_local.to_3x3().to_4x4()
+        bpy.context.view_layer.update()
+        for eye in ("eye_left_bone", "eye_right_bone"):
+            self.assertAt(self.looking(eye), (Vector((0.5, 1.0, 2.0)) - self.pose(eye).head).normalized())
+
+    def test_aiming_works_with_the_ik_switch_off(self):
+        self.switch(0.0)
+        self.aim(1.0)
+        self.pose(human_rig.EYE_TARGET).location = (0.3, 0, 0)
+        bpy.context.view_layer.update()
+        self.assertNotAlmostEqual(self.looking("eye_right_bone").x, 0, places=2)
 
 
 class TestNotHuman(ManTestCase):

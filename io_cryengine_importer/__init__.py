@@ -898,6 +898,8 @@ class MechRigPanel(bpy.types.Panel):
         armature = bones.find_mech_armature(context.object)
         self.layout.prop(armature, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
         self.layout.operator(SnapIkToFk.bl_idname)
+        if human_rig.EYE_AIM in armature:
+            self.layout.prop(armature, f'["{human_rig.EYE_AIM}"]', text="Eyes on Target", slider=True)
         curls = [k for k in armature.keys() if k.startswith("curl_")]
         if curls:
             self.layout.label(text="Finger Curl")

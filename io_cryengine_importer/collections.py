@@ -24,7 +24,9 @@ def _find_layer_collection(layer_collection, name):
 
 def hide_in_view_layer(collection_name):
     """Close the outliner eyeball for a collection in the active view layer
-    without disabling it (so the eye stays clickable, not greyed out)."""
+    without disabling it (so the eye stays clickable, not greyed out), and keep
+    it out of renders, which ignore the eye (showing it again takes both icons)."""
+    bpy.data.collections[collection_name].hide_render = True
     root = bpy.context.view_layer.layer_collection
     layer = _find_layer_collection(root, collection_name)
     if layer is not None:

@@ -5,7 +5,7 @@ it. Each loadout item hangs on its hardpoint's bone, and an item's own items (a 
 rack's missiles) on the item's bones, so moving a bone carries what it holds. Components inside
 the hull (power plant, coolers...) go in a "<ship> Components" child collection. Its landing gear
 legs (from its landing system record) hang on their bones in the ship's collection, each tagged with
-LANDING_GEAR_PROPERTY. Animated parts (the ship, its legs) get their clips as actions
+LANDING_GEAR_PROPERTY. Animated parts (the ship, its legs, its loadout items: the exterior doors) get their clips as actions
 (sc_animations), and the gear comes in down.
 
 Its object containers (.socpak: interiors, lights) each get a "<ship> <container>" collection of
@@ -23,10 +23,10 @@ import os
 import bpy
 import mathutils
 
-from . import material_sets, materials, sc_animations, sc_containers, sc_entities, sc_lights, utilities
+from . import material_sets, materials, sc_animations, sc_containers, sc_entities, sc_lights, sc_parts, utilities
 from .character_import import CHR_PROPERTY
 from .sc_animations import LANDING_GEAR_PROPERTY
-from .sc_items import PORT_PROPERTY, attach, convert_models, hang, import_model  # noqa: F401 (PORT_PROPERTY: for callers)
+from .sc_items import MODEL_PROPERTY, PORT_PROPERTY, attach, convert_models, hang, import_model  # noqa: F401 (PORT_PROPERTY: for callers)
 
 COMPONENTS = "{} Components"
 
@@ -62,9 +62,10 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
         return None
     attach(dcb, loadout, ship, name, basedir, root, lambda: _components(root), report)
     legs = _attach_landing_gear(gears, ship, root, basedir, report)
-    for part, source in [(ship, model.geometry), *legs]:
+    items = [(o, o[MODEL_PROPERTY]) for o in ship.children_recursive if o.type == 'ARMATURE' and MODEL_PROPERTY in o]
+    for part, source in [(ship, model.geometry), *legs, *items]:
         sc_animations.import_clips(part, _clip_source(part, source, basedir), basedir, converter, report)
-    sc_animations.set_landing_gear(ship, down=True)
+    sc_animations.set_parts(ship, True, sc_parts.LANDING_GEAR)
     if containers:
         _place_containers(dcb, containers, ship, root, basedir, report)
     palette = sc_entities.tint_palette(dcb, model.tint_palette) if model.tint_palette else None

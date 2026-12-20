@@ -1,23 +1,27 @@
-"""Star Citizen animated parts: a model's clips as actions, and the landing gear posed down or up.
+"""Star Citizen animated parts: a model's clips as actions, and the ship's parts opened or closed.
 
-A part (the ship, a landing gear leg) is an armature whose model has a .chrparams beside it; its
-databases' clips come in as actions (named after their files, kept with a fake user for the NLA),
-listed on the armature in CLIPS_PROPERTY. Posing the gear evaluates a clip at its first or last frame
-into the pose bones and leaves no action assigned, so the pose holds whatever the scene's frame.
+An animated armature (the ship, a landing gear leg) is one whose model has a .chrparams beside it;
+its databases' clips come in as actions (named after their files, kept with a fake user for the NLA),
+listed on the armature in CLIPS_PROPERTY. Its parts (sc_parts: the landing gear, doors...) open or
+close by evaluating a clip at its first or last frame into the pose bones, leaving no action assigned
+so the pose holds whatever the scene's frame; or play from a frame as NLA strips (animate_parts).
 """
 
 import glob
+import json
 import os
 import xml.etree.ElementTree as ET
 
-from . import animations, characters, converter as cry_converter
+import bpy
+
+from . import animations, characters, converter as cry_converter, sc_parts
 from .CryXmlB import CryXmlReader
+from .sc_items import PORT_PROPERTY
 
 CLIPS_PROPERTY = "sc_clips"
 LANDING_GEAR_PROPERTY = "sc_landing_gear"  # On a gear leg's objects: the bone it hangs on
-GEAR_DOWN_PROPERTY = "sc_gear_down"  # On a ship with landing gear: whether it's down
-DOWN_WORDS = ("deploy", "extend", "open")  # A clip ending with the gear down (or its doors open)
-UP_WORDS = ("retract", "close")
+PARTS_PROPERTY = "sc_parts"  # On a ship: JSON {"<armature>|<part>": open?} for the parts switched so far
+EXPANDED_PROPERTY = "sc_expanded"  # On a ship: the part groups its panel shows expanded
 
 
 def import_clips(armature, source, basedir, converter, report):
@@ -64,40 +68,80 @@ def _databases(source, basedir):
     return characters.animation_databases(root, basedir)
 
 
-def set_landing_gear(ship, down=True):
-    """Pose the ship's landing gear (its legs and its own clips naming "landing": the gear doors)
-    down or up."""
-    legs = [o for o in ship.children_recursive if o.type == 'ARMATURE' and o.get(LANDING_GEAR_PROPERTY)]
-    posed = _pose_gear(ship, down, lambda name: "landing" in name.lower())
-    for leg in legs:
-        posed = _pose_gear(leg, down, lambda name: True) or posed
-    if posed or GEAR_DOWN_PROPERTY in ship:
-        ship[GEAR_DOWN_PROPERTY] = down
+def ship_parts(ship):
+    """The parts (sc_parts.Part) of the ship and of the animated armatures it carries."""
+    return [part for _, part in _armature_parts(ship)]
 
 
-def _pose_gear(armature, down, is_gear_clip):
-    """Down: a deploy clip's last frame, else a retract clip's first; up the other way round.
-    Whether the armature had a clip to pose with."""
-    clips = [n for n in armature.get(CLIPS_PROPERTY, ()) if is_gear_clip(n) and n in _actions()]
-    deploy = next((n for n in clips if _has_word(n, DOWN_WORDS)), None)
-    retract = next((n for n in clips if _has_word(n, UP_WORDS)), None)
-    wanted, last = (deploy, True) if down else (retract, True)
-    if wanted is None:
-        wanted, last = (retract, False) if down else (deploy, False)
-    if wanted is None:
-        return False
-    action = _actions()[wanted]
-    pose_at(armature, action, action.frame_range[1] if last else action.frame_range[0])
-    return True
+def _armature_parts(ship):
+    """[(armature, part)] for the ship and the armatures it carries (never looked up file-wide)."""
+    found = []
+    for armature in [ship, *(o for o in ship.children_recursive if o.type == 'ARMATURE')]:
+        clips = [n for n in armature.get(CLIPS_PROPERTY, ()) if n in _actions()]
+        leg = armature.get(LANDING_GEAR_PROPERTY)
+        place = leg or (armature.get(PORT_PROPERTY) if armature is not ship else None)
+        name = sc_parts.place_name(place) if place else None
+        found += [(armature, part) for part in sc_parts.parts(armature.name, clips, leg=bool(leg), name=name)]
+    return found
 
 
-def _has_word(name, words):
-    clip = name.lower().rpartition("_anim_")[2]
-    return any(w in clip for w in words)
+def _chosen(ship, group, label):
+    return [(a, p) for a, p in _armature_parts(ship)
+            if (group is None or p.group == group) and (label is None or p.label == label)]
+
+
+def set_parts(ship, opened, group=None, label=None):
+    """Pose the ship's parts in group (all for None), or its part called label, open or closed: the
+    clip ending that way at its last frame, else the other clip at its first."""
+    state = _state(ship)
+    for armature, part in _chosen(ship, group, label):
+        clip, last = (part.open, True) if opened else (part.close, True)
+        if clip is None:
+            clip, last = (part.close, False) if opened else (part.open, False)
+        action = _actions()[clip]
+        pose_at(armature, action, action.frame_range[1] if last else action.frame_range[0])
+        state[_key(part)] = opened
+    ship[PARTS_PROPERTY] = json.dumps(state)
+
+
+def group_state(ship, group, label=None):
+    """True if the group's parts (or its part called label) are all open, False if all closed, None
+    if mixed or not known (a part as modelled)."""
+    state = _state(ship)
+    values = {state.get(_key(p)) for _, p in _chosen(ship, group, label)}
+    return values.pop() if len(values) == 1 else None
+
+
+def animate_parts(ship, opened, frame, group=None, label=None):
+    """Play the parts' opening (or closing) clips from frame: an NLA strip on each part's armature, on
+    a new track where the armature's tracks are taken there. A part without that clip is left out."""
+    for armature, part in _chosen(ship, group, label):
+        clip = part.open if opened else part.close
+        if clip is None:
+            continue
+        data = armature.animation_data or armature.animation_data_create()
+        action = _actions()[clip]
+        for track in [*data.nla_tracks, None]:
+            track = track or data.nla_tracks.new()
+            try:
+                track.strips.new(clip, int(frame), action)
+                break
+            except RuntimeError:  # Overlaps a strip already there
+                continue
+
+
+def _key(part):
+    return f"{part.owner}|{part.label}"
+
+
+def _state(ship):
+    try:
+        return json.loads(ship.get(PARTS_PROPERTY, "{}"))
+    except ValueError:
+        return {}
 
 
 def _actions():
-    import bpy
     return bpy.data.actions
 
 

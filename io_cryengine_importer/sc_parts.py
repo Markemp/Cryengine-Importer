@@ -15,6 +15,7 @@ GROUPS = ((LANDING_GEAR, ("landing", "gear")),
           ("Doors", ("door", "canopy", "ramp", "hatch")),
           ("Compartments", ("comp", "panel", "cooler", "fuel", "storage")))
 OTHER = "Other"
+GROUP_ORDER = (*(name for name, _ in GROUPS), OTHER)  # As the panel lists them
 
 
 @dataclass(frozen=True)
@@ -26,27 +27,52 @@ class Part:
     close: str
 
 
-def parts(owner, clip_names, leg=False):
-    """The parts owner's clips (action names, <model>_anim_<clip>) make, in name order; a landing
-    gear leg (leg) is one part named after owner."""
+def parts(owner, clip_names, leg=False, name=None):
+    """The parts owner's clips (action names, <model>_anim_<clip>) make, in name order. name (place_name
+    of an item's port or a leg's bone) names an item's parts, and is a landing gear leg's (leg: one part)."""
     sides = {}
-    for name in clip_names:
-        model, _, clip = name.rpartition("_anim_")
+    for clip_name in clip_names:
+        model, _, clip = clip_name.rpartition("_anim_")
         base, _, word = clip.lower().rpartition("_")
         word = word.split(".")[0]  # A copy's .001
         if word not in OPEN_WORDS + CLOSE_WORDS:
             continue
-        stem = model.lower().split(".")[0] + "_"
-        base = base[len(stem):] if base.startswith(stem) else base
-        side = sides.setdefault("" if leg else base, [None, None])
-        side[0 if word in OPEN_WORDS else 1] = side[0 if word in OPEN_WORDS else 1] or name
-    return [Part(owner, _label(base) or owner, LANDING_GEAR if leg else _group(base), opened, closed)
-            for base, (opened, closed) in sorted(sides.items())]
+        model = model.lower().split(".")[0]
+        key = ("", model) if leg else (_without_shared_words(base, model), model)
+        side = sides.setdefault(key, [None, None])
+        side[0 if word in OPEN_WORDS else 1] = side[0 if word in OPEN_WORDS else 1] or clip_name
+    return [Part(owner, _part_label(owner, base, name, leg), LANDING_GEAR if leg else _group(base or f"{model} {name}"),
+                 opened, closed)
+            for (base, model), (opened, closed) in sorted(sides.items())]
+
+
+def place_name(port):
+    """A port's or bone's name as a label: hardpoint_door_left is Door Left."""
+    words = [w for w in port.split("_") if w]
+    if words and words[0].lower() in ("hardpoint", "helper"):
+        words = words[1:]
+    return " ".join(w.capitalize() for w in words)
+
+
+def _without_shared_words(base, model):
+    """base without the words it starts with in common with the model's name (clips repeat it)."""
+    words, stem = base.split("_"), model.split("_")
+    shared = next((i for i, (a, b) in enumerate(zip(words, stem)) if a != b), min(len(words), len(stem)))
+    return "_".join(words[shared:])
+
+
+def _part_label(owner, base, name, leg):
+    label = _label(base)
+    if leg or not label:
+        return name or owner
+    if name is None:
+        return label
+    return name if set(label.lower().split()) <= set(name.lower().split()) else f"{name} {label}"
 
 
 def _label(base):
     return " ".join(w.capitalize() for w in base.split("_") if w)
 
 
-def _group(base):
-    return next((group for group, words in GROUPS if any(w in base for w in words)), OTHER)
+def _group(text):
+    return next((group for group, words in GROUPS if any(w in text.lower() for w in words)), OTHER)

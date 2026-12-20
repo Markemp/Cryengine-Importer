@@ -42,7 +42,7 @@ from . import animations
 from . import bones
 from . import sc_animations, sc_lights, sc_parts
 from . import material_sets
-from . import cast, cutscenes
+from . import cast, cutscenes, human_rig
 from . import unsplitter
 from .import_report import ImportReport
 
@@ -898,6 +898,14 @@ class MechRigPanel(bpy.types.Panel):
         armature = bones.find_mech_armature(context.object)
         self.layout.prop(armature, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
         self.layout.operator(SnapIkToFk.bl_idname)
+        curls = [k for k in armature.keys() if k.startswith("curl_")]
+        if curls:
+            self.layout.label(text="Finger Curl")
+            grid = self.layout.grid_flow(columns=2, even_columns=True, row_major=True)
+            for finger in human_rig.FINGER_NAMES:  # Left hand in the left column
+                for side in ("L", "R"):
+                    if f"curl_{finger}.{side}" in curls:
+                        grid.prop(armature, f'["curl_{finger}.{side}"]', text=f"{finger} {side}", slider=True)
         self.layout.operator(BakePathSpeed.bl_idname)
 
 class SCLightState(bpy.types.Operator):

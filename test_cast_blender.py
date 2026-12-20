@@ -565,6 +565,7 @@ class TestRig(RigTestCase):
         cast.add_rig(self.name, self.report)
         cast.remove(self.name)
         self.assertEqual([], [o.name for o in bpy.data.objects if o.name.startswith(constants.WIDGET_PREFIX)])
+        self.assertEqual([], list(bpy.data.actions))  # The finger curls
 
     def test_a_character_with_no_limbs_gets_no_rig(self):
         cast.remove(self.name)

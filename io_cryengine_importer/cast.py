@@ -489,6 +489,8 @@ def _delete(armature):
     name = armature.name
     for widget in {b.custom_shape for b in armature.pose.bones if b.custom_shape}:
         bpy.data.objects.remove(widget)
+    for action in {c.action for b in armature.pose.bones for c in b.constraints if c.type == 'ACTION' and c.action}:
+        bpy.data.actions.remove(action)  # The rig's finger curls
     for collection in [c for c in armature.users_collection if isinstance(c, bpy.types.Collection)
                        and c is not bpy.context.scene.collection]:
         for obj in list(collection.all_objects):

@@ -33,6 +33,11 @@ def human_joints(root="Human_Male"):
                    (f"{forearm}/{prefix}Hand", (0.5 * x, 0.02, 0.95)),
                    (upleg, (0.1 * x, 0, 0.9)), (leg, (0.12 * x, 0.03, 0.5)), (foot, (0.14 * x, -0.02, 0.09)),
                    (f"{foot}/{prefix}ToeBase", (0.15 * x, 0.12, 0.02))]
+        for finger, y in (("Thumb", 0.06), ("Index", 0.04), ("Middle", 0.02), ("Ring", 0), ("Pinky", -0.02)):
+            path = f"{forearm}/{prefix}Hand"
+            for joint, z in enumerate((0.9, 0.86, 0.83, 0.81), 1):
+                path += f"/{prefix}Hand{finger}{joint}"
+                joints.append((path, (0.52 * x, y, z)))
     return joints
 
 
@@ -151,6 +156,55 @@ class TestAddRig(RigTestCase):
         count = len(self.armature.data.bones)
         self.assertTrue(human_rig.add(self.armature, self.report))
         self.assertEqual(len(self.armature.data.bones), count)
+
+
+class TestFingers(RigTestCase):
+    def tip(self, finger="Index", side="Left"):
+        return self.head(f"{side}Hand{finger}4")
+
+    def curl(self, finger, value):
+        self.armature[f"curl_{finger}"] = value
+        self.armature.update_tag()
+        bpy.context.view_layer.update()
+
+    def test_finger_bones_are_controls(self):
+        fingers = [b.name for b in self.armature.data.collections[human_rig.FINGERS].bones]
+        for name in ("LeftHandIndex1", "LeftHandIndex3", "RightHandThumb2"):
+            self.assertIn(name, fingers)
+            self.assertIsNotNone(self.pose(name).custom_shape)
+        self.assertNotIn("LeftHandIndex4", fingers)  # The tip is an end, it bends nothing
+
+    def test_a_curl_slider_per_finger_starting_open(self):
+        for finger in ("Thumb.L", "Index.L", "Middle.R", "Pinky.R"):
+            self.assertEqual(self.armature[f"curl_{finger}"], 0.0)
+        self.assertAt(self.tip(), self.armature.data.bones["LeftHandIndex4"].head_local)
+
+    def test_curling_brings_the_tip_toward_the_palm(self):
+        rest = self.tip().copy()
+        self.curl("Index.L", 1.0)
+        self.assertGreater(self.tip().x - rest.x, 0.02)  # The left palm faces the body, at x 0
+        self.assertAt(self.tip("Middle"), self.armature.data.bones["LeftHandMiddle4"].head_local)
+        self.curl("Index.R", 1.0)
+        self.assertLess(self.head("RightHandIndex4").x - self.armature.data.bones["RightHandIndex4"].head_local.x, -0.02)
+
+    def test_a_curl_adds_to_the_animated_pose(self):
+        knuckle = self.pose("LeftHandIndex1")
+        knuckle.rotation_mode = 'XYZ'
+        knuckle.rotation_euler = (0, 0.6, 0)
+        animated = self.tip().copy()
+        self.curl("Index.L", 0.5)
+        self.assertGreater((self.tip() - animated).length, 0.01)
+        self.curl("Index.L", 0.0)
+        self.assertAt(self.tip(), animated)
+
+    def test_curls_work_with_the_ik_switch_off(self):
+        self.switch(0.0)
+        self.curl("Ring.L", 1.0)
+        self.assertGreater((self.tip("Ring") - self.armature.data.bones["LeftHandRing4"].head_local).length, 0.02)
+
+    def test_fingers_are_visible(self):
+        self.switch(0.0)
+        self.assertTrue(self.armature.data.collections[human_rig.FINGERS].is_visible)
 
 
 class TestNotHuman(ManTestCase):

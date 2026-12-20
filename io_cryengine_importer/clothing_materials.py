@@ -17,7 +17,9 @@ DEFAULT_SPECULAR = (0.04, 0.04, 0.04)  # Assumed: a dielectric's reflectance, li
 
 # A region's look: atlas layer, hue shift (degrees), saturation and brightness multipliers, specular
 # (linear RGB), smoothness 0-1, tiling (u, v), UV rotation (degrees) and offset (u, v)
-Tint = namedtuple("Tint", "texture_id hue saturation brightness specular smoothness tile rotate offset")
+# alpha_test (WHMaterialAtlas.cfi): 1 or more hides the feature; below, its atlas diffuse's alpha is clipped there
+Tint = namedtuple("Tint", "texture_id hue saturation brightness specular smoothness tile rotate offset alpha_test",
+                  defaults=(0.0,))
 ClothingMtl = namedtuple("ClothingMtl", "slots diffuse_scale bump_scale gloss_scale")  # slots: {region number: feature}
 
 
@@ -43,7 +45,7 @@ def _tint(a):
     return Tint(int(a.get("TextureId", 0)), number("Hue", 0), number("Saturation", 1), number("Brightness", 1),
                 specular, number("Smoothness", DEFAULT_SMOOTHNESS * 255) / 255,
                 (number("TileU", 1), number("TileV", 1)), number("RotateUV", 0),
-                (number("OffsetU", 0), number("OffsetV", 0)))
+                (number("OffsetU", 0), number("OffsetV", 0)), number("AlphaTest", 0) / 100)  # NoDraw's 200 hides
 
 
 def _linear_hex(value):

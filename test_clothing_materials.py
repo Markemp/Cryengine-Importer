@@ -14,12 +14,13 @@ import wardrobe
 MATERIALS = """\ufeff<?xml version="1.0" encoding="utf-8"?>
 <database><ClothingMaterials version="1">
  <Material Name="Textile" TextureId="5" Saturation="0" TileU="10" TileV="10" GrimeDiffuse="#332A20">
-  <Material Name="Wool" TextureId="31" Hue="0" Brightness="1" Specular="#565656" TileU="15" TileV="15">
+  <Material Name="Wool" TextureId="31" Hue="0" Brightness="1" Specular="#565656" TileU="15" TileV="15" AlphaTest="35">
    <Material Name="Wool_green" Hue="245" Saturation="0.1" RotateUV="90" OffsetU="0.25">
     <Material Name="Wool_green_medium" Brightness="1.5" Smoothness="255" />
    </Material>
   </Material>
   <Material Name="PlaceholderTextile" />
+  <Material Name="NoDraw" AlphaTest="200" />
  </Material>
 </ClothingMaterials></database>"""
 
@@ -59,6 +60,11 @@ class TestTints(unittest.TestCase):
         self.assertEqual((15.0, 15.0), tint.tile)
         self.assertEqual((90.0, (0.25, 0.0)), (tint.rotate, tint.offset))
         self.assertEqual(1.0, tint.smoothness)
+
+    def test_alpha_test_is_a_hundredth_of_the_tables(self):
+        # The shader clips atlas alpha below it, and hides a feature whose alpha test is 1 or more
+        self.assertEqual((0.35, 2.0, 0.0), (self.tints["Wool_green_medium"].alpha_test, self.tints["NoDraw"].alpha_test,
+                                            self.tints["Textile"].alpha_test))
 
     def test_specular_is_linear(self):
         self.assertAlmostEqual(0.0931, self.tints["Wool"].specular[0], places=3)

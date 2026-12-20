@@ -157,6 +157,27 @@ class TestClothing(unittest.TestCase):
         for row in clothing_materials.hsv_matrix(245.0, 0.1, 1.5) + clothing_materials.hsv_matrix(348.0, 1.54, 0.75):
             self.assertIn(tuple(round(v, 4) for v in row), rows)
 
+    def alpha(self, material):
+        bsdf = self.nodes(material, 'BSDF_PRINCIPLED')[0]
+        return bsdf.inputs['Alpha']
+
+    def test_without_alpha_tests_alpha_is_left_alone(self):
+        self.assertFalse(self.alpha(self.build()).is_linked)
+
+    def test_a_feature_alpha_test_of_one_or_more_hides_its_region(self):
+        material = self.build({5: WOOL, 2: LEATHER._replace(alpha_test=2.0)})
+        self.assertTrue(self.alpha(material).is_linked)
+        self.assertIn(0.0, [n.inputs[3].default_value for n in self.nodes(material, 'MIX') if n.data_type == 'FLOAT'
+                            and n.inputs[0].is_linked and not n.inputs[3].is_linked])
+
+    def test_a_feature_alpha_test_below_one_cuts_out_its_atlas_alpha(self):
+        material = self.build({5: WOOL._replace(alpha_test=0.35)})
+        diffuse = next(n for n in self.nodes(material, 'TEX_IMAGE') if n.image.filepath.endswith("031_wool_diff.dds"))
+        cut = next(link.to_node for link in material.node_tree.links if link.from_socket == diffuse.outputs['Alpha'])
+        self.assertEqual(('MATH', 'GREATER_THAN'), (cut.type, cut.operation))
+        self.assertAlmostEqual(0.35, cut.inputs[1].default_value, places=5)
+        self.assertTrue(self.alpha(material).is_linked)
+
     def test_regions_are_picked_by_number(self):
         compared = sorted(n.inputs[1].default_value for n in self.nodes(self.build(), 'MATH') if n.operation == 'COMPARE')
         self.assertEqual([2.0, 5.0], compared)  # One mask per region, for all its maps

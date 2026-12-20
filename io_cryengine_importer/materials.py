@@ -552,6 +552,26 @@ def _srgb_to_linear(c):
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
+def tint(meshes, colour):
+    """Give the meshes copies of their materials, named "<material> (<colour>)", whose base colour is
+    multiplied by colour ("#RRGGBB", sRGB): a KCD2 hair colour. Copies, as other meshes share the .mtl."""
+    linear = tuple(_srgb_to_linear(int(colour[i:i + 2], 16) / 255) for i in (1, 3, 5))
+    for slot in (s for mesh in meshes for s in mesh.material_slots if s.material and s.material.use_nodes):
+        name = f"{slot.material.name} ({colour})"
+        copy = bpy.data.materials.get(name)
+        if copy is None:
+            copy = slot.material.copy()
+            copy.name = name
+            bsdf = next((n for n in copy.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+            if bsdf is not None:
+                base = bsdf.inputs['Base Color']
+                source = base.links[0].from_socket if base.is_linked else tuple(base.default_value)
+                copy.node_tree.links.new(_node(copy.node_tree, 'ShaderNodeMix', {0: 1.0, 6: source, 7: linear + (1.0,)},
+                                               data_type='RGBA', blend_type='MULTIPLY',
+                                               location=(bsdf.location.x - 250, bsdf.location.y)).outputs[2], base)
+        slot.material = copy
+
+
 def sc_palette_group(name):
     """The node group "SC Palette <name>" shared by a ship's materials: the palette's entries
     A-C (Tint, Spec, Gloss), its Glass colour and Wear, how far paint wears through (0 clean).

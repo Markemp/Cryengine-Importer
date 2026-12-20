@@ -815,6 +815,7 @@ class TestInteriorLights(TestInterior):
         self.run_import()
         spot, strip, lone = (self.lights()[n].data for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3", "Light-626"))
         self.assertAlmostEqual(math.radians(140), spot.spot_size, places=5)
+        self.assertAlmostEqual(0.75, spot.spot_blend, places=5)  # Its spot_075 texture fades out by the edge
         self.assertEqual(('RECTANGLE', 2.0, 0.5), (strip.shape, strip.size, round(strip.size_y, 5)))  # height along x
         self.assertAlmostEqual(0.05, lone.shadow_soft_size, places=5)
         self.assertTrue(spot.use_custom_distance)

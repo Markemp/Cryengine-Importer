@@ -3,6 +3,7 @@
 
 import math
 import os
+import re
 import struct
 import zipfile
 import zlib
@@ -90,8 +91,8 @@ class LightState:
 @dataclass(frozen=True)
 class SocLight:
     """A light placed in a container: kind (Omni, SoftOmni, Projector, Planar), 3x4 matrix, whether
-    it's on, range, bulb radius, plane size (Planar), cone (Projector), whether it casts shadows, and its
-    default and emergency states."""
+    it's on, range, bulb radius, plane size (Planar), cone (Projector) and the share of it that fades out
+    (softness), whether it casts shadows, and its default and emergency states."""
     name: str
     kind: str
     matrix: tuple
@@ -101,6 +102,7 @@ class SocLight:
     width: float
     height: float
     fov: float
+    softness: float
     shadows: bool
     default: LightState
     emergency: LightState
@@ -192,8 +194,16 @@ def _light(name, matrix, params):
     return SocLight(name, params.get("lightType", "Omni"), matrix, params.get("active") == "1",
                     number(size, "lightRadius", 1.0), number(size, "bulbRadius", 0.01), number(size, "planeWidth", 1.0),
                     number(size, "planeHeight", 1.0), number(projector, "FOV", 90.0),
+                    _softness(projector.get("texture", "") if projector is not None else ""),
                     shadows is not None and shadows.get("shadowCasting") == "1",
                     state("defaultState"), state("emergencyState"))
+
+
+def _softness(texture):
+    """The share of a projector's cone its texture fades out: spot_075, rect_full_050 say it (0.75, 0.5);
+    the others (IES profiles, soft-edged shapes, grates) fade out well before the edge."""
+    match = re.search(r"_(\d{3})\.(?:dds|tif)$", texture.lower())
+    return min(int(match.group(1)) / 100, 1.0) if match else 1.0
 
 
 def _chunk(data, wanted):

@@ -98,7 +98,7 @@ python test_characters.py      # also: test_materials, test_prefabs, test_mech_g
                                # test_animations, test_terrain_dat, test_placements, test_level_pak, test_mission,
                                # test_terrain, test_converter, test_cryxmlreader, test_dataforge, test_sc_entities,
                                # test_sc_materials, test_socpak, test_mwo_paints, test_mtl_variants, test_wardrobe,
-                               # test_clothing_materials, test_unsplitter, test_sc_parts
+                               # test_clothing_materials, test_unsplitter, test_sc_parts, test_cutscenes
 
 # Blender suites: run in background Blender, never in Geoff's session
 "/c/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python-exit-code 1 --python test_characters_blender.py
@@ -143,6 +143,7 @@ Modules marked *no bpy* are pure Python and unit-tested without Blender; keep lo
 | `sc_parts.py` | *no bpy.* SC ship parts: one armature's clips as open/close parts, labelled and grouped |
 | `sc_animations.py` | SC animated parts: a model's clips (its `.chrparams`' databases, reusing current converted clips) as actions; parts opened/closed (`set_parts`, `group_state`) or played from a frame (`animate_parts`) |
 | `sc_ship_import.py` | SC ship + default loadout: one converter run, items bone-parented to hardpoints, nested items to their item's bones, `<ship> Components` collection; landing gear legs on their bones (`sc_landing_gear`), clips as actions, gear down; object containers as Geometry Nodes instances (`<ship> <container>`, on the container's bone; prototypes in excluded `<ship> Prototypes`), their entities in `<ship> <container> Entities` and lights in `<ship> <container> Lights`, options **Interiors** and **Lights** |
+| `cutscenes.py` | *no bpy.* KCD2 cutscenes: the TrackView sequences in a level's `layers/cin_*.xml`: actors (soul, placement, clip keys), cameras (FOV keys), Director cuts |
 | `cast.py` | the Cast: characters on a scene-origin empty, placed, dressed, recorded in the `Cast Recipe` JSON text block; `add_character`, `place`, `remove`, `wear`, `take_off`, `outfit`, `wearable`, `rebuild` (plain arguments, for the panel and scripts) |
 | `clothing_materials.py` | *no bpy.* KCD2 clothing tints (`ClothingMaterial.xml` with inheritance), the shader's HSV matrix, clothing `.mtl` regions, material atlas files |
 | `unsplitter.py` | *no bpy.* find and run DDS-Unsplitter on textures Blender can't read (split, BC4/BC5 SNORM) |

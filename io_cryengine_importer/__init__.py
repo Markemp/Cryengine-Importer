@@ -107,10 +107,10 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
         if not _selected_file_ok(self):
             return {'CANCELLED'}
         filepath = self.properties.filepath
-        Cryengine_Importer.import_asset_geometry(filepath)
+        objects = Cryengine_Importer.import_asset_geometry(filepath)
 
         if self.import_animations:
-            anim_files, armature = Cryengine_Importer.discover_asset_animations(filepath)
+            anim_files, armature = Cryengine_Importer.discover_asset_animations(filepath, objects)
             if anim_files and armature:
                 anim_files = animations.filter_animation_files(anim_files, self.animation_filter)
 

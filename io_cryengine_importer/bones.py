@@ -15,6 +15,7 @@ def find_armature_in_objects(objects):
     return None
 
 def import_armature(rig, mech_name):
+    """Import the mech's skeleton and fix its bones. Returns the armature, or None."""
     try:
         objects_before = set(bpy.data.objects)
         utilities.import_usd(rig, import_skeletons=True, import_meshes=True)
@@ -23,7 +24,7 @@ def import_armature(rig, mech_name):
 
         armature = find_armature_in_objects(new_objects)
         if armature is None:
-            return False
+            return None
 
         # Move non-armature new objects (triangle geometry, empties) to Mech collection
         for obj in new_objects:
@@ -68,8 +69,8 @@ def import_armature(rig, mech_name):
             mech_collection.objects.link(armature)
     except Exception as e:
         print(f"Error importing armature: {e}")
-        return False
-    return True
+        return None
+    return armature
 
 def set_bone_collections(armature):
     print("set_bone_collections: Setting bone collections for armature.")

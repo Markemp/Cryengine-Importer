@@ -280,6 +280,7 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
         # test_dir is the game root (parent of Objects)
         self.objects_dir = os.path.join(self.test_dir, "Objects", "chars")
         os.makedirs(self.objects_dir, exist_ok=True)
+        self.imported = [MagicMock(name="the asset's objects")]
 
     def tearDown(self):
         shutil.rmtree(self.test_dir)
@@ -311,11 +312,13 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
 
         mock_armature = MagicMock()
         with patch("io_cryengine_importer.bones.find_armature_in_objects",
-                   return_value=mock_armature):
-            anim_files, armature = discover_asset_animations(asset_path)
+                   return_value=mock_armature) as find:
+            anim_files, armature = discover_asset_animations(asset_path, self.imported)
 
         self.assertEqual(len(anim_files), 2)
         self.assertIs(armature, mock_armature)
+        # The asset's own armature: searching the whole file found another model's
+        find.assert_called_once_with(self.imported)
 
     def test_returns_empty_when_no_armature(self):
         """Should return empty list when no armature is found."""
@@ -329,7 +332,7 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
 
         with patch("io_cryengine_importer.bones.find_armature_in_objects",
                    return_value=None):
-            anim_files, armature = discover_asset_animations(asset_path)
+            anim_files, armature = discover_asset_animations(asset_path, self.imported)
 
         self.assertEqual(anim_files, [])
         self.assertIsNone(armature)
@@ -345,7 +348,7 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
         mock_armature = MagicMock()
         with patch("io_cryengine_importer.bones.find_armature_in_objects",
                    return_value=mock_armature):
-            anim_files, armature = discover_asset_animations(asset_path)
+            anim_files, armature = discover_asset_animations(asset_path, self.imported)
 
         self.assertEqual(anim_files, [])
 

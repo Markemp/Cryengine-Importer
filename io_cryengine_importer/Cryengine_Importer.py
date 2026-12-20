@@ -23,6 +23,7 @@
 # https://www.heffaypresents.com/GitHub/Cryengine-Importer
 
 import os, os.path
+import re
 import struct
 import bpy
 import bpy.types
@@ -75,8 +76,7 @@ def create_collections():
 # Limbs whose best pole angle still moves them this far from rest get reported.
 IK_REST_DRIFT_WARNING = 0.1
 
-def create_IKs(mech, report=None):
-    armature = bones.find_armature_in_objects(bpy.data.objects)
+def create_IKs(mech, armature, report=None):
     amt = armature.data
     bpy.context.view_layer.objects.active = armature
     bpy.ops.object.mode_set(mode='EDIT')
@@ -305,8 +305,7 @@ def import_geometry(usd_file, basedir):
     except:
         print(f"Error importing USD file: {usd_file}, basedir: {basedir}")
     
-def import_mech_geometry(cdf_file, basedir, bodydir, mechname, report=None):
-    armature = bones.find_armature_in_objects(bpy.data.objects)
+def import_mech_geometry(cdf_file, basedir, bodydir, mechname, armature, report=None):
     print("Importing mech geometry...")
     cry_xml = CryXmlSerializer()
     geometry = cry_xml.read_file(cdf_file)
@@ -487,10 +486,9 @@ def set_viewport_shading():
                 if space.type == 'VIEW_3D': 
                     space.shading.type = 'MATERIAL'
 
-def add_objects_to_collections():
-    # First, get all the objects that need to be sorted into collections
-    armature = bones.find_armature_in_objects(bpy.data.objects)
-    
+def add_objects_to_collections(armature, objects):
+    """Sort the mech's own objects (and only those: the scene may hold other models) into its collections."""
+
     # Clear armature from any existing collections (in case it's already in any)
     for collection in armature.users_collection:
         collection.objects.unlink(armature)
@@ -500,7 +498,7 @@ def add_objects_to_collections():
     mech_collection.objects.link(armature)
     
     # Now handle the rest of the objects
-    empties = [obj for obj in bpy.data.objects 
+    empties = [obj for obj in objects
                if obj.name.startswith('fire') 
                or 'physics_proxy' in obj.name 
                or obj.name.endswith('_fx') 
@@ -512,16 +510,19 @@ def add_objects_to_collections():
     # Set weapons and special geometry to Weapons Collection.  Per-object
     # eyeballs stay open; collection-level hides drive what's visible
     # (Weapons + Variants/<VARIANT> are hidden by default).
-    for weapon in bpy.data.objects:
-        if any(x in weapon.name for x in constants.weapons):
+    for weapon in objects:
+        if weapon is not armature and any(x in weapon.name for x in constants.weapons):
             collections.move_object_to_collection(weapon, constants.WEAPONS_COLLECTION)
-    move_damaged_parts_to_collection()
+    move_damaged_parts_to_collection(objects)
 
-def apply_loadouts(mech_dir, basedir, report=None):
+def apply_loadouts(mech_dir, basedir, report=None, objects=()):
     """For each <variant>.mdf in mech_dir, resolve the variant's stock loadout
-    and link the matching weapon objects into its variant collection.
+    and link the matching weapon objects, among the mech's own objects, into its variant collection.
+    A part named like an object already in the scene has a .NNN suffix; it still counts.
     Variant collections are pre-created by collections.set_up_collections()
     using uppercased filenames (e.g. ADR-A)."""
+    by_name = {o.name: o for o in objects}
+    by_stem = {re.sub(r"\.\d{3,}$", "", o.name): o for o in objects}
     for filename in os.listdir(mech_dir):
         if not filename.lower().endswith(".mdf"):
             continue
@@ -550,7 +551,7 @@ def apply_loadouts(mech_dir, basedir, report=None):
         linked = 0
         missing = []
         for aname in anames:
-            obj = bpy.data.objects.get(aname)
+            obj = by_name.get(aname) or by_stem.get(aname)
             if obj is None:
                 missing.append(aname)
                 continue
@@ -568,8 +569,8 @@ def apply_loadouts(mech_dir, basedir, report=None):
             report.add_imported(f"{variant_collection_name} loadout ({linked} weapons)")
 
 
-def move_damaged_parts_to_collection():
-    for obj in bpy.data.objects:
+def move_damaged_parts_to_collection(objects):
+    for obj in objects:
         if obj.name.endswith('_damaged') or obj.name.endswith('_damged'):
             collections.move_object_to_collection(obj, constants.DAMAGED_PARTS_COLLECTION)
 
@@ -626,6 +627,7 @@ def import_asset_geometry(filepath):
     objects = import_geometry(filepath, constants.basedir) or []
     if constants.basedir:
         _store_variants(objects, constants.basedir)
+    return objects
 
 
 def _store_variants(objects, basedir):
@@ -638,14 +640,14 @@ def _store_variants(objects, basedir):
             material_sets.store(host, sets, basedir)
 
 
-def discover_asset_animations(filepath):
+def discover_asset_animations(filepath, objects):
     """Discover animation files for an asset using CDF or chrparams.
     Returns (anim_files, armature) or ([], None) if none found.
     """
     directory = os.path.dirname(filepath)
     # Outside a game tree, resolve chrparams paths relative to the asset itself.
     game_root = get_base_dir(filepath) or directory
-    armature = bones.find_armature_in_objects(bpy.data.objects)
+    armature = bones.find_armature_in_objects(objects)   # the asset's own, not the file's first
     model_name = os.path.splitext(os.path.basename(filepath))[0]
 
     if not armature:
@@ -673,10 +675,10 @@ def discover_asset_animations(filepath):
 
 def import_asset(filepath, import_animations=True):
     """Import an asset with optional animations. Kept for backward compatibility."""
-    import_asset_geometry(filepath)
+    objects = import_asset_geometry(filepath)
 
     if import_animations:
-        anim_files, armature = discover_asset_animations(filepath)
+        anim_files, armature = discover_asset_animations(filepath, objects)
         if anim_files:
             animations.import_all_animations_from_files(anim_files, armature)
 
@@ -717,7 +719,10 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     # Set material mode. # iterate through areas in current screen
     set_viewport_shading()
     collections.set_up_collections(path)
-    if not bones.import_armature(skeleton_file, mech):
+    # The mech's steps touch only what this import makes: the scene may already hold other models.
+    objects_before = set(bpy.data.objects)
+    armature_obj = bones.import_armature(skeleton_file, mech)
+    if not armature_obj:
         report.fail(f"No armature found in {skeleton_file}. Reconvert the mech's "
                     f".chr with Cryengine Converter 2.0+.")
         return report
@@ -728,22 +733,22 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     constants.materials = materials.create_materials(matfile, constants.basedir, use_dds, use_tif)
     constants.cockpit_materials = materials.create_materials(cockpit_matfile, constants.basedir, use_dds, use_tif)
     # Import the geometry and assign materials.
-    import_mech_geometry(cdf_file, constants.basedir, bodydir, mech, report=report)
+    import_mech_geometry(cdf_file, constants.basedir, bodydir, mech, armature=armature_obj, report=report)
 
     # Import the interior cockpit (separate sub-CDF) into its own hidden collection.
-    armature_obj = bones.find_armature_in_objects(bpy.data.objects)
     if armature_obj is not None:
         cdf_xml = CryXmlSerializer().read_file(cdf_file)
         cockpit_attachment = cockpit.find_cockpit_attachment(cdf_xml)
         if cockpit_attachment is not None:
             cockpit.import_cockpit(cockpit_attachment, constants.basedir, mech, armature_obj, report=report)
 
-    # Set the layers for existing objects
-    add_objects_to_collections()
+    # Set the layers for the mech's objects
+    mech_objects = set(bpy.data.objects) - objects_before
+    add_objects_to_collections(armature_obj, mech_objects)
 
     # Link variant-specific weapons into Variants/<VARIANT> collections.
     if import_loadouts:
-        apply_loadouts(mechdir, constants.basedir, report=report)
+        apply_loadouts(mechdir, constants.basedir, report=report, objects=mech_objects)
 
     # Its camos, to switch between in the Material Sets panel
     if armature_obj is not None:
@@ -755,7 +760,7 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
     # Advanced Rigging stuff.  Make bone shapes, IKs, etc.
     if add_control_bones == True:
-        create_IKs(mech, report)
+        create_IKs(mech, armature_obj, report)
 
     # Ensure there's an active object before switching modes — post-import
     # steps (cockpit/loadout link/unlink) can leave context.active_object as

@@ -70,6 +70,47 @@ class TestImportMechSkeletonGuard(unittest.TestCase):
         geometry.assert_not_called()
 
 
+class TestImportMechUsesItsOwnArmature(unittest.TestCase):
+    """Every step gets the armature import_armature built, never the file's first armature
+    (an Adder imported beside a Star Citizen ship took the ship's cooler as its rig)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        mech_dir = os.path.join(self.root, "Objects", "mechs", "adder")
+        os.makedirs(os.path.join(mech_dir, "body"))
+        open(os.path.join(mech_dir, "body", "adder.usda"), "w").close()
+        self.cdf = os.path.join(mech_dir, "adder.cdf")
+        open(self.cdf, "w").close()
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_the_built_armature_reaches_every_step(self):
+        armature = MagicMock(name="adder armature")
+        steps = {name: patch.object(ci, name) for name in
+                 ("import_mech_geometry", "add_objects_to_collections", "apply_loadouts", "create_IKs",
+                  "set_viewport_shading")}
+        with patch.object(ci.collections, "set_up_collections"), \
+             patch.object(ci.bones, "import_armature", return_value=armature), \
+             patch.object(ci.bones, "find_armature_in_objects", side_effect=AssertionError("looked up")), \
+             patch.object(ci.animations, "apply_usd_fps"), patch.object(ci.materials, "create_materials"), \
+             patch.object(ci.materials, "remove_unlinked_materials"), patch.object(ci, "CryXmlSerializer"), \
+             patch.object(ci.cockpit, "find_cockpit_attachment", return_value=None), \
+             patch.object(ci.mwo_paints, "camo_sets", return_value=[]), patch.object(ci.mwo_paints, "colors"), \
+             patch.object(ci.material_sets, "variants", return_value=[]), \
+             patch.object(ci.material_sets, "store") as store, patch.object(ci.material_sets, "store_paint"):
+            mocks = {name: p.start() for name, p in steps.items()}
+            try:
+                report = ci.import_mech(bpy_mock.context, auto_save_file=False, path=self.cdf)
+            finally:
+                for p in steps.values():
+                    p.stop()
+        self.assertNotEqual('ERROR', report.severity, report.summary())
+        self.assertIs(armature, mocks["import_mech_geometry"].call_args.kwargs["armature"])
+        self.assertIs(armature, mocks["add_objects_to_collections"].call_args.args[0])
+        self.assertIs(armature, mocks["create_IKs"].call_args.args[1])
+        self.assertIs(armature, store.call_args.args[0])
+
 class TestMechImporterOperator(unittest.TestCase):
     def test_saved_file_with_relative_paths_does_not_pass_relpath(self):
         # import_mech takes no relpath; passing it raised TypeError whenever the

@@ -324,7 +324,7 @@ NPC_COMPONENTS = """<database><CharacterComponents version="6">
 </CharacterComponents></database>"""
 
 
-class TestNPCs(CastTestCase):
+class NPCTestCase(CastTestCase):
     """KCD2 NPCs built from their souls: test_npcs' tables, a male skeleton and David's parts."""
 
     def setUp(self):
@@ -346,6 +346,8 @@ class TestNPCs(CastTestCase):
     def npc(self, soul="tzel_david"):
         return cast.add_npc(self.game, soul, report=self.report)
 
+
+class TestNPCs(NPCTestCase):
     def test_an_npc_is_its_souls_looks_and_outfit(self):
         self.assertEqual("tzel_david", self.npc())
         self.assertEqual({"body": "male_body_npc", "hair": "m_hair_014_black", "head": "m_head_049", "body_coat": "Coat05_m05"},
@@ -428,6 +430,107 @@ class TestNPCOperators(TestNPCs):
         self.addon.CRYENGINE_PT_cast.draw(panel, bpy.context)
         operators = [c.args[0] for c in panel.layout.mock_calls if c[0].endswith("operator")]
         self.assertIn("object.cryengine_cast_add_npc", operators)
+
+
+def crowd_layer(souls):
+    """A cutscene called crowd whose actors ({name: soul id}) each play a clip of their own name."""
+    entities = "".join(f'<Entity Name="{a}" Pos="0,0,0" Rotate="1,0,0,0" EntityClass="AnimChar" EntityGuid="{a}">'
+                       f'<Properties><Body guidBodyPresetId="{s}"/></Properties></Entity>' for a, s in souls.items())
+    nodes = "".join(f'<Node Id="{i}" Type="Entity" Name="{a}" EntityGUID="{a}"><Track paramType="Animation">'
+                    f'<Key time="0" anim="{a}"/></Track></Node>' for i, a in enumerate(souls, 1))
+    return (f'<Objects>{entities}<Entity Name="crowd" EntityClass="SequenceObject" EntityGuid="seq">'
+            f'<Sequence Name="crowd" EndTime="1"><Nodes>{nodes}</Nodes></Sequence></Entity></Objects>')
+
+
+GENERIC = "00000000-0000-0000-0000-00000000000b"  # tzel_man_5: no rule names him
+DOG = "00000000-0000-0000-0000-00000000000d"
+
+
+class AutoCastTestCase(NPCTestCase):
+    """A cutscene in a KCD2 level (Levels/<level>/level.pak) whose actors are David, a generic man, a dog
+    and someone with no soul."""
+
+    def setUp(self):
+        super().setUp()
+        folder = os.path.join(self.game, "Levels", "zhelejov")
+        os.makedirs(folder)
+        self.pak = write_level_pak(folder, {"cin_crowd.xml": crowd_layer(
+            {"david": DAVID, "man": GENERIC, "dog": DOG, "ghost": "no-such-soul"})})
+
+    def auto_cast(self, actors=None, **options):
+        return cast.auto_cast(self.pak, "crowd", actors or {}, report=self.report, **options)
+
+
+class TestAutoCast(AutoCastTestCase):
+    def test_named_souls_are_built_as_npcs_and_cast(self):
+        self.assertEqual({"david": "tzel_david"}, self.auto_cast())
+        self.assertEqual(["tzel_david"], cast.characters())
+        self.assertEqual("tzel_david", self.recipe()["characters"][0]["soul"])
+
+    def test_generic_souls_are_built_too_when_asked(self):
+        self.assertEqual({"david": "tzel_david", "man": "tzel_man_5"}, self.auto_cast(named_only=False))
+
+    def test_what_is_left_out_is_reported(self):
+        self.auto_cast()
+        warnings = " ".join(self.report.warnings)
+        for actor in ("man", "dog", "ghost"):
+            self.assertIn(actor, warnings)
+
+    def test_the_tables_problems_are_reported_once(self):
+        self.auto_cast(named_only=False)
+        unreadable = [w for w in self.report.warnings if "unreadable" in w]
+        self.assertTrue(unreadable)
+        self.assertEqual(len(set(unreadable)), len(unreadable))
+
+    def test_actors_already_mapped_are_kept(self):
+        name = self.add()
+        self.assertEqual({"david": name}, self.auto_cast({"david": name}))
+        self.assertEqual([name], cast.characters())
+
+    def test_an_npc_already_in_the_cast_is_reused(self):
+        self.npc()
+        self.assertEqual({"david": "tzel_david"}, self.auto_cast())
+        self.assertEqual(["tzel_david"], cast.characters())
+
+    def test_two_actors_of_one_soul_get_a_character_each(self):
+        write_level_pak(os.path.dirname(self.pak), {"cin_crowd.xml": crowd_layer({"a": GENERIC, "b": GENERIC})})
+        filled = self.auto_cast(named_only=False)
+        self.assertEqual(2, len(set(filled.values())))
+        self.assertEqual(2, len(cast.characters()))
+
+    def test_a_level_pak_outside_a_games_levels_casts_nothing(self):
+        pak = write_level_pak(self.game, {"cin_crowd.xml": crowd_layer({"david": DAVID})})
+        self.assertEqual({}, cast.auto_cast(pak, "crowd", {}, report=self.report))
+        self.assertIsNotNone(self.report.error)
+
+
+class TestAutoCastOperators(AutoCastTestCase):
+    """The Cast panel's Auto-cast: fills the chosen cutscene's empty actor fields."""
+
+    @classmethod
+    def setUpClass(cls):
+        import io_cryengine_importer as addon
+        addon.register()
+        cls.addon = addon
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.addon.unregister()
+
+    def test_auto_cast_fills_the_empty_actor_fields(self):
+        bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene="crowd")
+        self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_auto_cast(convert_models=False))
+        pending = bpy.context.scene.cryengine_cutscene
+        self.assertEqual({"david": "tzel_david", "man": "", "dog": "", "ghost": ""},
+                         {a.actor: a.character for a in pending.actors})
+
+    def test_the_panel_offers_auto_cast_beside_play(self):
+        bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene="crowd")
+        panel = mock.MagicMock()
+        panel.draw_cutscene = lambda pending: self.addon.CRYENGINE_PT_cast.draw_cutscene(panel, pending)
+        self.addon.CRYENGINE_PT_cast.draw(panel, bpy.context)
+        operators = [c.args[0] for c in panel.layout.mock_calls if c[0].endswith("operator")]
+        self.assertIn("object.cryengine_cast_auto_cast", operators)
 
 
 class TestCutscenes(CastTestCase):

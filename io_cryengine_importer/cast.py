@@ -12,6 +12,7 @@ The Wardrobe dresses a character, one item per slot. An item is a KCD2 clothing 
 (CharacterComponent.xml) is worn in the slot head, hair, beard or body.
 
 A KCD2 NPC is built from its soul (npcs.py): the gender's skeleton wearing the soul's looks and outfit.
+Auto-casting builds the NPCs a cutscene's unmapped actors' souls give.
 
 A KCD2 cutscene is played by the cast: each actor mapped to a character stands where the cutscene puts
 it (level coordinates: the scene origin is the level's) and plays its clip keys as NLA strips; its
@@ -82,7 +83,8 @@ def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
     _entry(recipe, name)["soul"] = preset.soul
     _save(recipe)
     for problem in [f"unreadable table {p}" for p in data.unreadable] + preset.notes:
-        report.add_warning(problem)
+        if problem not in report.warnings:  # Auto-casting builds several NPCs on one report
+            report.add_warning(problem)
     clothes = _wardrobe(game)[0] or []
     looks = [preset.looks[k] for k in LOOK_ORDER if k in preset.looks]
     for item in looks + preset.clothes:
@@ -269,6 +271,44 @@ def add_cutscene(level_pak, name, actors, start=1, converter=None, report=None):
         recipe = _load()
         recipe.setdefault("cutscenes", []).append({"level": level_pak, "name": name, "actors": dict(actors), "start": start})
         _save(recipe)
+
+
+def auto_cast(level_pak, name, actors, named_only=True, converter=None, unsplitter=None, report=None):
+    """Fill the level.pak's cutscene's actors that actors (actor -> character) leaves out with KCD2 NPCs
+    built from their souls, reusing the cast's NPCs of that soul not playing another actor. named_only leaves
+    out generic souls (no rule names them: the game picks their looks at random). Returns actors so filled."""
+    report = report or ImportReport()
+    filled = dict(actors)
+    cutscene = cutscenes.read_cutscene(level_pak, name)
+    game = _level_game(level_pak)
+    if cutscene is None or game is None:
+        report.fail(f"{level_pak}: no cutscene {name} in a game's Levels folder")
+        return filled
+    data = _soul_data(game)
+    named = set(npcs.names(data))
+    spare = [(c["soul"], c["name"]) for c in _load()["characters"] if "soul" in c and c["name"] not in filled.values()]
+    for actor in cutscene.actors:
+        if filled.get(actor.name):
+            continue
+        preset = npcs.preset(data, actor.soul)
+        if preset is None or (named_only and preset.soul not in named):
+            reason = "no human soul" if preset is None else f"{preset.soul} is generic (named souls only)"
+            report.add_warning(f"{actor.name}: {reason}, left out")
+            continue
+        reused = next((s for s in spare if s[0] == preset.soul), None)
+        if reused:
+            spare.remove(reused)
+        character = reused[1] if reused else add_npc(game, preset.soul, converter=converter, unsplitter=unsplitter, report=report)
+        if character:
+            filled[actor.name] = character
+    return filled
+
+
+def _level_game(level_pak):
+    """The game folder holding the level.pak: the parent of its Levels folder, or None."""
+    parts = os.path.abspath(level_pak).split(os.sep)
+    found = [i for i, p in enumerate(parts) if p.lower() == "levels"]
+    return os.sep.join(parts[:found[-1]]) if found else None
 
 
 CLIP_FPS = 30  # KCD2's clips; the converter writes one frame per key

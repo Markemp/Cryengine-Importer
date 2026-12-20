@@ -75,6 +75,12 @@ class PartTests(unittest.TestCase):
         self.assertEqual(["Dashboard Pilot"], [p.label for p in parts("Dash", clips(dash, "rsi_aurora_gs_dashboard_deploy"),
                                                                       name=place_name("Hardpoint_Dashboard_Pilot"))])
 
+    def test_swept_back_wings_are_a_part_of_their_own(self):
+        # The Hornet's legs stand straight only on swept wings, but the wings sweep without the gear too
+        sweep = "ANVL_Hornet_anim_wings_sweep_back"
+        self.assertEqual([Part("Ship", "Wings Sweep", "Other", sweep, None)],
+                         parts("Ship", [sweep, "ANVL_Hornet_anim_chair_turn_back"]))
+
     def test_a_place_is_named_without_its_hardpoint_or_helper_prefix(self):
         self.assertEqual(["Door Left", "Landing Gear Front", "Seat Pilot"],
                          [place_name(n) for n in ("hardpoint_door_left", "helper_landing_gear_front", "Seat_Pilot")])

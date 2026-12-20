@@ -607,6 +607,22 @@ class SCShipOptions:
         return {'FINISHED'}
 
 
+_sc_ship_items = {}  # Per database path; Blender needs enum items kept alive while it shows them
+
+
+def _sc_ship_enum(self, context):
+    if self.filepath not in _sc_ship_items:
+        _sc_ship_items[self.filepath] = [(n, n, "") for n in Cryengine_Importer.sc_ship_names(self.filepath)]
+    return _sc_ship_items[self.filepath]
+
+
+def _sc_ship_search(self, context, edit_text):
+    """The import dialog's Ship suggestions: the ships of the database selected in the file browser."""
+    if not self.filepath.lower().endswith(".dcb") or not os.path.isfile(self.filepath):
+        return []
+    return [n for n, _, _ in _sc_ship_enum(self, context) if edit_text.lower() in n.lower()]
+
+
 class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
     """Import a Star Citizen ship or ground vehicle with its default loadout: pick the game's
     Data/Game2.dcb, then the ship"""
@@ -617,7 +633,9 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
     filter_glob: StringProperty(default="*.dcb", options={'HIDDEN'})
     ship: StringProperty(
         name="Ship",
-        description="The ship to import (its DataForge name, e.g. AEGS_Gladius); empty to choose from a list")
+        description="The ship to import (its DataForge name, e.g. AEGS_Gladius), suggested once Game2.dcb is "
+                    "selected; empty to choose from a list",
+        search=_sc_ship_search)
 
     def execute(self, context):
         if not _selected_file_ok(self):
@@ -635,7 +653,8 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
         note.label(text="Select Game2.dcb", icon='INFO')
         note.label(text="Star Citizen's DataForge database,")
         note.label(text="in the game's Data folder.")
-        note.label(text="Then choose the ship from a list.")
+        note.label(text="Then type the ship's name below")
+        note.label(text="(or leave it empty for a list).")
         box = layout.box()
         box.label(text="Select texture type")
         box.row().prop(self, "texture_type", expand=True)
@@ -646,15 +665,6 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
         row.enabled = self.interiors
         row.prop(self, "lights")
         layout.prop(self, "auto_save_file")
-
-
-_sc_ship_items = {}  # Per database path; Blender needs enum items kept alive while it shows them
-
-
-def _sc_ship_enum(self, context):
-    if self.filepath not in _sc_ship_items:
-        _sc_ship_items[self.filepath] = [(n, n, "") for n in Cryengine_Importer.sc_ship_names(self.filepath)]
-    return _sc_ship_items[self.filepath]
 
 
 class SCShipPicker(SCShipOptions, bpy.types.Operator):

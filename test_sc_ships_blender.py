@@ -594,6 +594,13 @@ class TestShipOperator(ShipTestCase):
         self.assertEqual({'FINISHED'}, result)
         self.assertIn("AEGS_Gladius", bpy.data.objects)
 
+    def test_the_import_dialogs_ship_field_suggests_the_selected_databases_ships(self):
+        from types import SimpleNamespace
+        from io_cryengine_importer import _sc_ship_search
+        dialog = SimpleNamespace(filepath=self.dcb_path())
+        self.assertEqual(["AEGS_Gladius", "AEGS_Gladius_PU_AI_Derelict"], list(_sc_ship_search(dialog, bpy.context, "glad")))
+        self.assertEqual([], list(_sc_ship_search(SimpleNamespace(filepath=self.game), bpy.context, "")))
+
     def test_interiors_come_in_unless_turned_off(self):
         from unittest import mock
         from io_cryengine_importer import sc_ship_import

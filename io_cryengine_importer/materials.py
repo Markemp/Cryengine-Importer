@@ -917,22 +917,26 @@ def build_clothing(material, info, clothing, regions, basedir, file_extension):
     _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(1200, 300))
     uv = _node(tree, 'ShaderNodeTexCoord', location=(-2400, 0)).outputs['UV']
     number = _clothing_region(tree, info, file_extension)
-    albedo, specular, normal, smoothness = NEUTRAL, (0.04, 0.04, 0.04, 1.0), (0.5, 0.5, 1.0, 1.0), 0.5
+    albedo, specular, normal, smoothness, alpha = NEUTRAL, (0.04, 0.04, 0.04, 1.0), (0.5, 0.5, 1.0, 1.0), 0.5, 1.0
     for row, (region, tint) in enumerate(sorted(regions.items())):
         y = -row * 700
         mapped = _node(tree, 'ShaderNodeMapping', {'Vector': uv, 'Location': tint.offset + (0.0,),
                                                    'Rotation': (0.0, 0.0, math.radians(tint.rotate)),
                                                    'Scale': tint.tile + (1.0,)}, location=(-2100, y)).outputs[0]
-        maps = {}
+        maps, cut = {}, 1.0
         for i, (kind, colorspace) in enumerate(ATLAS_MAPS):
             file = clothing_materials.atlas_file(basedir, kind, tint.texture_id)
             if file is not None:
                 image = _image(tree, file, ".dds", colorspace, (-1800, y - i * 250))
                 tree.links.new(mapped, image.inputs['Vector'])
                 maps[kind] = image.outputs['Color']
+                if kind == "Diffuse" and 0 < tint.alpha_test < 1:  # A cut-out: spur rowels, chainmail edges
+                    cut = _math(tree, 'GREATER_THAN', image.outputs['Alpha'], tint.alpha_test)
         colour = _hsv(tree, maps["Diffuse"], tint, (-1500, y)) if "Diffuse" in maps else tint_colour(tint)
         spec = _multiply(tree, maps["Specular"], tint.specular, (-1500, y - 250)) if "Specular" in maps else tint.specular + (1.0,)
         mask = _math(tree, 'COMPARE', number, float(region), 0.5)
+        if tint.alpha_test >= 1 or cut != 1.0:  # 1 or more hides the feature (NoDraw: spurs a boot doesn't wear)
+            alpha = _mix(tree, mask, alpha, 0.0 if tint.alpha_test >= 1 else cut, 'FLOAT')
         albedo = _mix(tree, mask, albedo, colour)
         specular = _mix(tree, mask, specular, spec)
         gloss = clothing_materials.atlas_gloss(basedir, tint.texture_id)
@@ -952,6 +956,7 @@ def build_clothing(material, info, clothing, regions, basedir, file_extension):
         shade = _node(tree, 'ShaderNodeVectorMath', {0: overlay, 1: (1.0,) * 3}, operation='ADD').outputs[0]
         albedo = _node(tree, 'ShaderNodeVectorMath', {0: albedo, 1: shade}, operation='MULTIPLY').outputs[0]
     _link_or_set(tree, albedo, bsdf.inputs['Base Color'])
+    _link_or_set(tree, alpha, bsdf.inputs['Alpha'])
     gloss = _gloss_file(textures.get("Bumpmap"))
     if gloss:  # The piece's gloss shades the atlas's: micro + micro * (2 macro - 1) * scale
         macro = _image(tree, gloss, ".dds", 'Non-Color', (-600, 0)).outputs['Color']

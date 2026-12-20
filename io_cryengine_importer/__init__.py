@@ -1118,6 +1118,40 @@ class CastAdd(bpy.types.Operator, ImportHelper):
         return {'FINISHED'}
 
 
+def _cast_game():
+    """The game folder of the Cast's latest character, or ""."""
+    return next(reversed([c["game"] for c in cast._load()["characters"]]), "")
+
+
+def _soul_search(self, context, edit_text):
+    """Add NPC's Soul suggestions: the named souls of the game folder."""
+    if not os.path.isdir(self.game):
+        return []
+    return [n for n in cast.souls(self.game) if edit_text.lower() in n.lower()]
+
+
+class CastAddNPC(bpy.types.Operator):
+    """Add a KCD2 NPC to the Cast, at the scene origin, built from its soul: its head, hair, beard and outfit"""
+    bl_idname = "object.cryengine_cast_add_npc"
+    bl_label = "Add NPC"
+    bl_options = {'UNDO'}
+    game: StringProperty(name="Game Folder", subtype='DIR_PATH', description="The extracted Kingdom Come: Deliverance II folder")
+    soul: StringProperty(name="Soul", search=_soul_search, description="The NPC's soul: one the game's rules give looks or an outfit")
+    convert_models: BoolProperty(name="Convert Models", default=True,
+                                 description="Convert its models first if their .usda is missing or outdated")
+
+    def invoke(self, context, event):
+        self.game = self.game or _cast_game()
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        report = ImportReport()
+        converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
+        cast.add_npc(self.game, self.soul, converter=converter, unsplitter=_unsplitter_command(context), report=report)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
 class CastSelect(bpy.types.Operator):
     """Select this character"""
     bl_idname = "object.cryengine_cast_select"
@@ -1385,6 +1419,7 @@ class CRYENGINE_PT_cast(bpy.types.Panel):
         row = self.layout.row(align=True)
         row.operator(CastAdd.bl_idname, icon='ADD')
         row.operator(CastRebuild.bl_idname, text="Rebuild", icon='FILE_REFRESH')
+        self.layout.operator(CastAddNPC.bl_idname, icon='USER')
         pending = context.scene.cryengine_cutscene
         if pending.name:
             self.draw_cutscene(pending)
@@ -1468,6 +1503,7 @@ classes = (
      CastTakeOff,
      CastCutsceneActor,
      CastCutscene,
+     CastAddNPC,
      CastPickCutscene,
      CastPickCutsceneList,
      CastPlayCutscene,

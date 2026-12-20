@@ -70,9 +70,7 @@ def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
     wearing the looks and outfit Storm's rules give it (npcs.py), named after the soul. What the game
     picks at random or the tables lack is reported. Returns its name, or None after report.fail()."""
     report = report or ImportReport()
-    if game not in _souls:
-        _souls[game] = npcs.read(game)
-    data = _souls[game]
+    data = _soul_data(game)
     preset = npcs.preset(data, soul)
     if preset is None:
         report.fail(f"{soul}: no human soul of that name or id in {game}")
@@ -91,6 +89,18 @@ def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
         if not any(c.name == item and not c.elements for c in clothes):  # Clean-shaven: a beard of no model
             wear(name, item, converter=converter, unsplitter=unsplitter, report=report)
     return name
+
+
+def souls(game):
+    """The souls an NPC can be built from in the extracted game at game (none if it isn't KCD2)."""
+    return npcs.names(_soul_data(game))
+
+
+def _soul_data(game):
+    """The game's souls, rules and tables, read once."""
+    if game not in _souls:
+        _souls[game] = npcs.read(game)
+    return _souls[game]
 
 
 def place(name, location=None, rotation=None):

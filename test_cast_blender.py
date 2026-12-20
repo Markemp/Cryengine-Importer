@@ -383,6 +383,44 @@ class TestNPCs(CastTestCase):
         self.assertEqual([], cast.characters())
 
 
+class TestNPCOperators(TestNPCs):
+    """The Cast panel's Add NPC: a game folder and a soul."""
+
+    @classmethod
+    def setUpClass(cls):
+        import io_cryengine_importer as addon
+        addon.register()
+        cls.addon = addon
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.addon.unregister()
+
+    def test_the_soul_field_suggests_the_games_named_souls(self):
+        self.assertEqual(["tzel_david"], self.addon._soul_search(mock.Mock(game=self.game), bpy.context, "david"))
+        self.assertEqual([], self.addon._soul_search(mock.Mock(game=os.path.join(self.game, "nowhere")), bpy.context, ""))
+
+    def test_an_npc_is_added_from_the_panel(self):
+        self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_add_npc(game=self.game, soul="tzel_david", convert_models=False))
+        self.assertEqual(["tzel_david"], cast.characters())
+
+    def test_an_unknown_soul_is_refused(self):
+        with self.assertRaises(RuntimeError):  # The operator reports an error
+            bpy.ops.object.cryengine_cast_add_npc(game=self.game, soul="nobody", convert_models=False)
+        self.assertEqual([], cast.characters())
+
+    def test_the_game_folder_defaults_to_the_casts(self):
+        self.assertEqual("", self.addon._cast_game())
+        self.add()
+        self.assertEqual(self.game, self.addon._cast_game())
+
+    def test_the_panel_offers_add_npc(self):
+        panel = mock.MagicMock()
+        self.addon.CRYENGINE_PT_cast.draw(panel, bpy.context)
+        operators = [c.args[0] for c in panel.layout.mock_calls if c[0].endswith("operator")]
+        self.assertIn("object.cryengine_cast_add_npc", operators)
+
+
 class TestCutscenes(CastTestCase):
     """A KCD2 cutscene played by the cast: actors mapped to characters, their clip keys on the NLA, its cameras."""
 

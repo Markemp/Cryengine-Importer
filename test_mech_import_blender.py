@@ -76,5 +76,16 @@ class TestMechImportLeavesTheSceneAlone(unittest.TestCase):
         self.assertNotIn("ADR-A", self.collections_of(self.stranger))
 
 
+    def test_the_collections_hidden_after_import_stay_out_of_renders(self):
+        """The outliner eye hides a collection in the viewport only: a render drew every
+        weapon, variant and damaged part (an Atlas rendered with all 211 weapons)."""
+        hidden = (constants.WIDGETS_COLLECTION, constants.EMPTIES_COLLECTION, constants.WEAPONS_COLLECTION,
+                  constants.DAMAGED_PARTS_COLLECTION, constants.COCKPIT_COLLECTION, "ADR-A")
+        for name in hidden:
+            self.assertTrue(bpy.data.collections[name].hide_render, name)
+        for name in (constants.MECH_COLLECTION, constants.VARIANTS_COLLECTION):
+            self.assertFalse(bpy.data.collections[name].hide_render, name)
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

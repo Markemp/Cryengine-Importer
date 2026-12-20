@@ -885,7 +885,7 @@ class BakePathSpeed(bpy.types.Operator):
         return {'FINISHED'}
 
 class MechRigPanel(bpy.types.Panel):
-    bl_label = "Mech Rig"
+    bl_label = "IK Rig"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Cryengine"
@@ -1269,6 +1269,21 @@ class CastTakeOff(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class CastAddRig(bpy.types.Operator):
+    """Add an IK rig to this character: hand and foot controls, elbow and knee poles. Its clips keep playing until IK is switched on (IK Rig panel)"""
+    bl_idname = "object.cryengine_cast_add_rig"
+    bl_label = "Add IK Rig"
+    bl_options = {'UNDO'}
+    name: StringProperty()
+
+    def execute(self, context):
+        report = ImportReport()
+        if not cast.add_rig(self.name, report):
+            self.report({'ERROR'}, report.error)
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
 _cutscene_names = {}  # level.pak -> its cutscenes: reading them takes a second or two
 
 
@@ -1474,6 +1489,8 @@ class CRYENGINE_PT_cast(bpy.types.Panel):
         if cast.wearable(name):
             row.operator(CastWear.bl_idname, icon='MOD_CLOTH').name = name
         row.operator(CastWearFile.bl_idname, icon='FILE').name = name
+        if not cast.rigged(name):
+            box.operator(CastAddRig.bl_idname, icon='CON_KINEMATIC').name = name
 
 
 def menu_func_mech_import(self, context):
@@ -1527,6 +1544,7 @@ classes = (
      CastWear,
      CastWearFile,
      CastTakeOff,
+     CastAddRig,
      CastCutsceneActor,
      CastCutscene,
      CastAddNPC,

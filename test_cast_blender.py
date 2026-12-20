@@ -15,12 +15,13 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from io_cryengine_importer import cast, character_import
+from io_cryengine_importer import cast, character_import, constants, human_rig
 from mathutils import Vector
 
 from cutscene_fixtures import INTRO, INTRO_LAYER, write_level_pak
 from test_characters_blender import BODY_JOINTS, CHRPARAMS, HEAD_JOINTS, POSES, CharacterTestCase, cdf, skeleton_usda
 from test_npcs import DAVID, FILES as SOUL_FILES
+from test_human_rig_blender import human_joints
 
 
 class CastTestCase(CharacterTestCase):
@@ -538,6 +539,56 @@ class TestAutoCastOperators(AutoCastTestCase):
         self.addon.CRYENGINE_PT_cast.draw(panel, bpy.context)
         operators = [c.args[0] for c in panel.layout.mock_calls if c[0].endswith("operator")]
         self.assertIn("object.cryengine_cast_auto_cast", operators)
+
+
+class RigTestCase(CastTestCase):
+    def setUp(self):
+        super().setUp()
+        for name in ("man", "body", "head"):
+            self.write(f"objects/man/{name}.usda", skeleton_usda(name, human_joints(), weighted="Human_Male/Hips"))
+        self.name = self.add()
+
+
+class TestRig(RigTestCase):
+    def test_adding_a_rig_is_recorded(self):
+        self.assertTrue(cast.add_rig(self.name, self.report))
+        self.assertTrue(human_rig.has_rig(cast._armature(self.name)))
+        self.assertTrue(cast.rigged(self.name))
+        self.assertTrue(self.recipe()["characters"][0]["rig"])
+
+    def test_rebuilding_adds_the_rig_again(self):
+        cast.add_rig(self.name, self.report)
+        cast.rebuild(report=self.report)
+        self.assertTrue(human_rig.has_rig(cast._armature(self.name)))
+
+    def test_removing_a_character_removes_its_widgets(self):
+        cast.add_rig(self.name, self.report)
+        cast.remove(self.name)
+        self.assertEqual([], [o.name for o in bpy.data.objects if o.name.startswith(constants.WIDGET_PREFIX)])
+
+    def test_a_character_with_no_limbs_gets_no_rig(self):
+        cast.remove(self.name)
+        for name in ("man", "body", "head"):
+            self.write(f"objects/man/{name}.usda", skeleton_usda(name, BODY_JOINTS, weighted="Root/Hips"))
+        name = self.add()
+        self.assertFalse(cast.add_rig(name, self.report))
+        self.assertNotIn("rig", self.recipe()["characters"][0])
+
+
+class TestRigOperators(RigTestCase):
+    @classmethod
+    def setUpClass(cls):
+        import io_cryengine_importer as addon
+        addon.register()
+        cls.addon = addon
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.addon.unregister()
+
+    def test_adding_a_rig_from_the_panel(self):
+        self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_add_rig(name=self.name))
+        self.assertTrue(cast.rigged(self.name))
 
 
 class TestCutscenes(CastTestCase):

@@ -370,6 +370,7 @@ def align_bone_y_axis(obj, bone, vec):
     bone_e.tail = bone_e.head + vec
 
 IK_FK_PROP = "ik_fk"
+FK_PROP = "cryengine_fk"  # On an IK solver chain bone: the game bone whose head it stands in for
 
 
 def _ik_switch_constraints(armature):
@@ -409,7 +410,7 @@ def _ik_switch_variable(driver, armature):
     return var
 
 
-def add_ik_switch(armature):
+def add_ik_switch(armature, controls=constants.CONTROL_BONES_COLLECTION):
     """Add an `ik_fk` property (1 = IK controls drive the limbs, 0 = the
     action's FK keys do) and drive every IK rig constraint's influence by it.
     The control bones show only while it is above 0, so which mode the rig is
@@ -424,7 +425,7 @@ def add_ik_switch(armature):
         driver.type = 'AVERAGE'
         _ik_switch_variable(driver, armature)
 
-    control = armature.data.collections_all.get(constants.CONTROL_BONES_COLLECTION)
+    control = armature.data.collections_all.get(controls)
     if control:
         driver = armature.data.driver_add(control.path_from_id("is_visible")).driver
         driver.type = 'SCRIPTED'
@@ -464,15 +465,21 @@ def snap_ik_to_fk(armature):
         joint = max(chain[:-1], key=lambda n: _off_axis(root_rest, bones_[n].head_local, end_rest))
         distance = (bones_[con.pole_subtarget].head_local - bones_[joint].head_local).length
 
+        # Where the animation has the limb: a solver chain of its own (human_rig) stands in for
+        # game bones, so read those, its end being where the IK target goes.
+        def fk(name):
+            return pose[pose[name].get(FK_PROP, name)].head
+        fk_end = placements[con.subtarget].translation if FK_PROP in pose[end] else pose[end].tail
+
         # Start along the current bend (or off the root's X axis for a straight limb).
-        start = utilities.pole_position(pose[root].head, pose[joint].head, pose[end].tail, distance)
+        start = utilities.pole_position(fk(root), fk(joint), fk_end, distance)
         if start is None:
-            start = pose[joint].head + pose[root].x_axis * distance
+            start = fk(joint) + pose[root].x_axis * distance
         matrix = bones_[con.pole_subtarget].matrix_local.copy()
         matrix.translation = start
         placements[con.pole_subtarget] = matrix
-        poles.append((con.pole_subtarget, joint, pose[joint].head.copy(), pose[root].head.copy(),
-                      (pose[end].tail - pose[root].head).normalized()))
+        poles.append((con.pole_subtarget, joint, fk(joint).copy(), fk(root).copy(),
+                      (fk_end - fk(root)).normalized()))
 
     for name, matrix in placements.items():
         pose[name].matrix = matrix

@@ -1387,6 +1387,31 @@ class CastPlayCutscene(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class CastAutoCast(bpy.types.Operator):
+    """Cast the cutscene's empty actors with KCD2 NPCs built from their souls; change any before playing"""
+    bl_idname = "object.cryengine_cast_auto_cast"
+    bl_label = "Auto-cast"
+    bl_options = {'UNDO'}
+    named_only: BoolProperty(name="Named Souls Only", default=True,
+                             description="Leave out generic souls: the game picks their looks and clothes at random")
+    convert_models: BoolProperty(name="Convert Models", default=True,
+                                 description="Convert their models first if their .usda is missing or outdated")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        pending = context.scene.cryengine_cutscene
+        report = ImportReport()
+        converter = Cryengine_Importer.converter_command(context, report) if self.convert_models else None
+        filled = cast.auto_cast(pending.level, pending.name, {a.actor: a.character for a in pending.actors if a.character},
+                                self.named_only, converter, _unsplitter_command(context), report)
+        for actor in pending.actors:
+            actor.character = filled.get(actor.actor, "")
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
 class CastCancelCutscene(bpy.types.Operator):
     """Leave this cutscene uncast"""
     bl_idname = "object.cryengine_cast_cancel_cutscene"
@@ -1433,6 +1458,7 @@ class CRYENGINE_PT_cast(bpy.types.Panel):
         for actor in pending.actors:
             box.prop(actor, "character", text=actor.actor.removeprefix(pending.name.split("__")[0] + "_"))
         row = box.row(align=True)
+        row.operator(CastAutoCast.bl_idname, icon='COMMUNITY')
         row.operator(CastPlayCutscene.bl_idname, text="Play", icon='PLAY')
         row.operator(CastCancelCutscene.bl_idname)
 
@@ -1507,6 +1533,7 @@ classes = (
      CastPickCutscene,
      CastPickCutsceneList,
      CastPlayCutscene,
+     CastAutoCast,
      CastCancelCutscene,
      CRYENGINE_PT_cast,
      MessageOperator

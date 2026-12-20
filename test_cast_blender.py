@@ -317,6 +317,7 @@ NPC_COMPONENTS = """<database><CharacterComponents version="6">
   <Head Name="m_head_049" FilePath="humans/male/head/m_head_049"><Elements><SkinElement Model="m_head_049.skin" /></Elements></Head>
   <Body Name="male_body_npc" FilePath="humans/male/body/"><Elements><SkinElement Model="male_body_torso.skin" /></Elements></Body>
   <Beard Name="m_beard_00" FilePath="humans/male/beard/"><Elements><SkinElement Model="dummy" /></Elements></Beard>
+  <Beard Name="m_beard_06" FilePath="humans/male/beard/"><Elements><SkinElement Model="beards/m_beard_06.skin" /></Elements></Beard>
   <Hair Name="x_hair_14" FilePath="humans/male/hair/"><Elements><SkinElement Model="m_hair_14/m_hair_14.skin" /></Elements>
    <DerivedComponents><Hair Name="m_hair_014_black" Diffuse="#14100C" /></DerivedComponents></Hair>
  </Component>
@@ -335,7 +336,8 @@ class TestNPCs(CastTestCase):
         self.write(MALE + "skeleton/male.chr", "chr")
         self.write(MALE + "skeleton/male.usda", skeleton_usda("male", HEAD_JOINTS, weighted="Root/Hips"))
         parts = {"body/male_body_torso": "Root/Hips", "clothing/coat05": "Root/Hips",
-                 "head/m_head_049/m_head_049": "Root/Hips/Head/FacialRoot/jaw", "hair/m_hair_14/m_hair_14": "Root/Hips/Head/FacialRoot/jaw"}
+                 "head/m_head_049/m_head_049": "Root/Hips/Head/FacialRoot/jaw", "hair/m_hair_14/m_hair_14": "Root/Hips/Head/FacialRoot/jaw",
+                 "head/m_head_049/beards/m_beard_06": "Root/Hips/Head/FacialRoot/jaw"}
         for part, weighted in parts.items():
             self.write(MALE + part + ".skin", "skin")
             self.write(MALE + part + ".usda", skeleton_usda(os.path.basename(part), HEAD_JOINTS, weighted=weighted))
@@ -352,11 +354,18 @@ class TestNPCs(CastTestCase):
     def test_it_is_found_by_its_soul_id_too(self):
         self.assertEqual("tzel_david", self.npc(DAVID))
 
-    def test_its_head_is_worn_after_its_hair_so_the_poses_move_both(self):
+    def test_its_hair_follows_its_face(self):
         self.npc()
-        self.assertEqual(["body", "hair", "head", "body_coat"], list(cast.outfit("tzel_david")))
+        self.assertEqual(["body", "head", "hair", "body_coat"], list(cast.outfit("tzel_david")))
         for mesh in (o for o in bpy.data.objects if o.get(cast.SLOT_PROPERTY) in ("head", "hair")):
-            self.assertIsNotNone(mesh.data.shape_keys, mesh.name)
+            self.assertEqual(["Basis", "L_turn", "C_jawDrop"], [k.name for k in mesh.data.shape_keys.key_blocks], mesh.name)
+
+    def test_a_beard_is_its_heads_own_and_follows_the_face(self):
+        self.npc()
+        cast.wear("tzel_david", "m_beard_06", report=self.report)
+        beard = bpy.data.objects["m_beard_06_m_beard_06"]
+        self.assertEqual("beard", beard[cast.SLOT_PROPERTY])
+        self.assertIsNotNone(beard.data.shape_keys)
 
     def test_its_hair_has_its_colour(self):
         with mock.patch("io_cryengine_importer.materials.tint") as tint:

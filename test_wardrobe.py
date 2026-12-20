@@ -54,6 +54,9 @@ COMPONENTS = """\ufeff<?xml version="1.0" encoding="utf-8"?>
     <Body Name="m_invisible"><Elements><SkinElement EquipmentPart="torso" Model="dummy" /></Elements></Body>
    </DerivedComponents></Body>
   </DerivedComponents></Body>
+  <Beard Name="m_beard_06" FilePath="humans/male/beard/"><Elements>
+   <SkinElement EquipmentPart="beard" Model="beards/m_beard_06.skin" Material="beard_base/m_beard_small.mtl" />
+  </Elements></Beard>
   <Hair Name="Hair" FilePath="humans/male/hair/"><Elements>
    <SkinElement EquipmentPart="head" Model="../uberlod/uberlod_hair.skin" />
   </Elements><DerivedComponents>
@@ -124,6 +127,11 @@ class TestCatalogue(unittest.TestCase):
         hair = wardrobe.find(self.catalogue, "m_hair_014_black", MALE_CHR)
         self.assertEqual(("Hair", "#14100C"), (hair.kind, hair.tint))
         self.assertEqual("Objects/characters/humans/male/hair/m_hair_14/m_hair_14.skin", hair.elements[0][0])
+
+    def test_a_beard_is_fitted_to_its_head(self):
+        beard, head = (wardrobe.find(self.catalogue, n, MALE_CHR) for n in ("m_beard_06", "m_head_049"))
+        self.assertEqual((("Objects/characters/humans/male/head/m_head_049/beards/m_beard_06.skin",
+                           "Objects/characters/humans/male/beard/beard_base/m_beard_small.mtl"),), wardrobe.fitted(beard, head))
 
     def test_heads_and_hair_are_not_offered_as_clothing(self):
         self.assertNotIn("m_head_049", wardrobe.names(self.catalogue, MALE_CHR))

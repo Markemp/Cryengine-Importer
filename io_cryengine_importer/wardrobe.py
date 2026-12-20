@@ -102,6 +102,13 @@ def find(clothes, name, chr_path):
     return next((c for c in clothes if c.name == name and _fits(c, chr_path)), None)
 
 
+def fitted(beard, head):
+    """A beard's elements on a head: its models are fitted to each head (head/<head>/beards/<beard>.skin),
+    its materials are its own."""
+    own, target = MODEL_FOLDER + beard.folder, posixpath.dirname(head.elements[0][0]) + "/"
+    return tuple((target + model[len(own):] if model.startswith(own) else model, material) for model, material in beard.elements)
+
+
 def slot_rules(text):
     """equipment_slot.xml's text as Rules, with EXTRA_SLOTS for the types it leaves out."""
     slots, requires = dict(EXTRA_SLOTS), {}

@@ -111,8 +111,17 @@ class TestPresets(unittest.TestCase):
 
     def test_a_soul_no_rule_names_has_no_looks_and_a_note(self):
         man = npcs.preset(self.data, "tzel_man_5")
-        self.assertEqual(({"Body": "male_body_npc"}, []), (man.looks, man.clothes))
+        self.assertEqual(({"Head": "m_head_000", "Body": "male_body_npc"}, []), (man.looks, man.clothes))  # The defaults
         self.assertTrue(any("random" in n for n in man.notes))
+
+    def test_a_soul_whose_head_no_rule_names_gets_the_default_head_noted(self):
+        self.data.looks["tzel_rowdy_3"] = {"Hair": "m_hair_014_black"}
+        try:
+            rowdy = npcs.preset(self.data, "tzel_rowdy_3")
+        finally:
+            del self.data.looks["tzel_rowdy_3"]
+        self.assertEqual("m_head_000", rowdy.looks["Head"])
+        self.assertTrue(any("head" in n for n in rowdy.notes))
 
     def test_henry_has_his_head_and_body_and_no_outfit(self):
         henry = npcs.preset(self.data, "player_henry")

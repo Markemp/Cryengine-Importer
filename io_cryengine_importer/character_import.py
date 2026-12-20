@@ -349,10 +349,16 @@ def wear(armature, elements, slot, name, basedir, converter, report):
         mesh[SLOT_PROPERTY] = slot
         mesh.matrix_basis = placed @ mesh.matrix_basis  # Skins are in character space; binding kept them at the origin
     for model, _ in elements:
-        poses = _read_xml(basedir, os.path.splitext(model)[0] + POSES_SUFFIX)
-        if poses is not None:
-            _bake_poses(characters.parse_poses(poses), armature, keyless=True)
+        bake_poses(armature, model, basedir)
     return meshes
+
+
+def bake_poses(armature, head, basedir):
+    """The facial poses of the head (a game-relative .skin), if it has any, as shape keys on the armature's
+    meshes they move that have none yet: a head, or hair and a beard worn after it."""
+    poses = _read_xml(basedir, os.path.splitext(head)[0] + POSES_SUFFIX)
+    if poses is not None:
+        _bake_poses(characters.parse_poses(poses), armature, keyless=True)
 
 
 def _needs_converting_with(source, material):

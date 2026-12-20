@@ -24,6 +24,7 @@ Data = namedtuple("Data", "souls ids archetypes looks inventories presets outfit
 GENDERS = {"1": "male", "2": "female"}
 HUMAN = "0"
 BODIES = {"male": "male_body_npc", "female": "female_body"}  # When no rule sets one
+HEADS = {"male": "m_head_000", "female": "f_head_000"}  # The skeletons' own .cdf heads
 LOOKS = {"setHead": "Head", "setHair": "Hair", "setBeard": "Beard", "setBody": "Body"}
 PLAYERS = {"player_henry": {"Head": "henry", "Body": "henry_body"}}  # The player's looks aren't Storm's
 RANDOM = "OneChild"
@@ -97,6 +98,9 @@ def preset(data, soul):
         notes.append(f"{name}'s clothes are the player's: dress him yourself")
     elif name not in data.looks:
         notes.append(f"no rule names {name}'s looks: in the game they're random")
+    elif "Head" not in looks:
+        notes.append(f"no rule names {name}'s head: in the game it's random; {HEADS[gender]} stands in")
+    looks.setdefault("Head", HEADS[gender])
     looks.setdefault("Body", BODIES[gender])
     clothes = []
     inventory = data.inventories.get(name)

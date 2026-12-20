@@ -37,7 +37,7 @@ SLOT_PROPERTY = character_import.SLOT_PROPERTY
 SKIN_FILES = (".skin", ".cdf")
 _tables = {}  # Game folder -> (clothing catalogue, slot rules, clothing tints); Nones for a game without them
 _souls = {}  # Game folder -> npcs.Data
-LOOK_ORDER = ("Body", "Beard", "Hair", "Head")  # The head last: its facial poses then move the hair and beard too
+LOOK_ORDER = ("Body", "Head", "Hair", "Beard")  # A beard is fitted to its head
 
 
 def characters():
@@ -175,6 +175,9 @@ def _wear(armature, entry, item, slot, converter, unsplitter, report):
             return None
         default = wardrobe.slot_for(item, rules) if clothing.kind == "Clothing" else clothing.kind.lower()
         elements, slot, label = clothing.elements, slot or default, item
+        head = wardrobe.find(clothes, entry.get("outfit", {}).get("head", ""), armature.get(character_import.CHR_PROPERTY, ""))
+        if clothing.kind == "Beard" and head is not None:
+            elements = wardrobe.fitted(clothing, head)
     constants.basedir, constants.texture_extension = basedir, ".dds"
     meshes = character_import.wear(armature, elements, slot, label, basedir, converter, report)
     if not meshes:
@@ -186,6 +189,8 @@ def _wear(armature, entry, item, slot, converter, unsplitter, report):
         materials.dress(meshes, item, clothing.features, tints, basedir, unsplitter, report)
     if clothing is not None and clothing.kind == "Hair" and clothing.tint:
         materials.tint(meshes, clothing.tint)
+    if clothing is not None and clothing.kind in ("Hair", "Beard") and head is not None:
+        character_import.bake_poses(armature, head.elements[0][0], basedir)  # They follow the face
     return slot
 
 

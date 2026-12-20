@@ -115,11 +115,13 @@ GIMBAL_ID = "11111111-2222-3333-4444-555555555555"
 GATLING_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=((0, 0, 0), (0, 0, 0))):
+def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=((0, 0, 0), (0, 0, 0)), gear=()):
     """The Gladius with a few loadout items, as a Game (write g.b.build() to make a Game2.dcb).
     containers: its object containers, as Game.vehicle takes them; gimbal_helper: the helper the
-    gimbal's gun port names, gun_offset its Offset (rotation in degrees, position)."""
+    gimbal's gun port names, gun_offset its Offset (rotation in degrees, position); gear: its landing
+    gear, as Game.landing_system takes them."""
     g = Game()
+    landing = g.landing_system("AEGS_Gladius_LandingSystem", *gear) if gear else NO_REF
     g.b.record("TintPaletteTree.aegs_gladius", g.palette, PALETTE_ID,
                ("aegs_gladius", ((124, 134, 112), (59, 59, 59), 195), ((72, 76, 66), (59, 59, 59), 131),
                 ((163, 135, 83), (59, 59, 59), 178), (234, 195, 136)))
@@ -154,7 +156,7 @@ def gladius_builder(containers=(), gimbal_helper="hardpoint_weapon", gun_offset=
                                  ("hardpoint_paint", "", NO_REF, None),
                                  ("Hardpoint_cooler_left", "COOL_AEGS_S01_Bracer", NO_REF, None),
                                  ("hardpoint_gun_right_wing", "", Ref(GIMBAL_ID), gun))),
-             *([g.vehicle(*containers)] if containers else []),
+             *([g.vehicle(*containers, landing_system=landing)] if containers or gear else []),
              folder="entities/spaceships")
     g.entity("AEGS_Gladius_PU_AI_Derelict", None, folder="entities/spaceships")
     g.entity("AEGS_Gladius_Template", None, folder="entities/spaceships")

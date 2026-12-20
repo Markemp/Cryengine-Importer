@@ -20,7 +20,7 @@ from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, ent
 from io_cryengine_importer.dataforge import open_dataforge
 from io_cryengine_importer import constants, material_sets, placements, sc_containers, sc_lights
 from io_cryengine_importer.import_report import ImportReport
-from io_cryengine_importer.sc_ship_import import PORT_PROPERTY, import_ship
+from io_cryengine_importer.sc_ship_import import LANDING_GEAR_PROPERTY, PORT_PROPERTY, import_ship
 
 GLADIUS = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius"
 GIMBAL = "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2"
@@ -28,6 +28,7 @@ GATLING = "Objects/Spaceships/Weapons/GATS/gats_s3"
 RACK = "Objects/Spaceships/Missile_Racks/mrck_s03_dual"
 MISSILE = "Objects/Spaceships/Missiles/misl_s02"
 COOLER = "Objects/Spaceships/Coolers/cool_aegs_s01"
+GEAR = "Objects/Spaceships/Ships/AEGS/LandingGear/Gladius/AEGS_Gladius_Landing_Gear"
 
 NOSE = Matrix.Translation((0, 5, 0)) @ Matrix.Rotation(math.radians(90), 4, 'Z')
 
@@ -171,7 +172,9 @@ class ShipTestCase(unittest.TestCase):
             ("AEGS_Gladius", I), ("AEGS_Gladius/Body", I), ("AEGS_Gladius/Body/hardpoint_gun_nose", NOSE),
             ("AEGS_Gladius/Body/hardpoint_missilerack_left_wing_outer", T((-3, 0, 0))),
             ("AEGS_Gladius/Body/Hardpoint_cooler_left", T((0, -1, 0))),
-            ("AEGS_Gladius/Body/animated_interior", T((0, 2, 0)))], self.hull_mtl))
+            ("AEGS_Gladius/Body/animated_interior", T((0, 2, 0))),
+            ("AEGS_Gladius/Body/Hardpoint_Landing_Gear_Front", T((0, 4, -1)))], self.hull_mtl))
+        self.model(GEAR, rig_usda("AEGS_Gladius_Landing_Gear", [("gear", I), ("gear/wheel", T((0, 0, -1)))]))
         self.model(GIMBAL, rig_usda("mount_gimbal_s2", [
             ("mount", I), ("mount/hardpoint_weapon", T((0, 0, 0.3)))]))
         self.model(GATLING, model_usda("gats_s3"))
@@ -333,6 +336,38 @@ class TestLoadout(ShipTestCase):
         self.run_import()
         self.assertEqual([], self.on_port("hardpoint_powerplant"))
         self.assertNotIn("POWR_AEGS_S01_Charger", str(self.report.skipped))
+
+
+class TestLandingGear(ShipTestCase):
+    def game_data(self):
+        # The Gladius has no Hardpoint_Landing_Gear_Rear bone: that leg can't be placed.
+        return gladius_builder(gear=(("Hardpoint_Landing_Gear_Front", GEAR + ".cga"),
+                                     ("Hardpoint_Landing_Gear_Rear", GEAR + ".cga")))
+
+    def gear(self):
+        return [o for o in bpy.data.objects if o.get(LANDING_GEAR_PROPERTY)]
+
+    def test_a_gear_leg_hangs_on_its_bone(self):
+        self.run_import()
+        [leg] = [o for o in self.gear() if o.type == 'ARMATURE']
+        self.assertEqual(("AEGS_Gladius", 'BONE', "Hardpoint_Landing_Gear_Front", "Hardpoint_Landing_Gear_Front"),
+                         (leg.parent.name, leg.parent_type, leg.parent_bone, leg[LANDING_GEAR_PROPERTY]))
+        self.assertAlmostEqual((leg.matrix_world.translation - Vector((0, 4, -1))).length, 0, places=4)
+        self.assertIn(leg.name, bpy.data.collections["AEGS_Gladius"].all_objects)
+
+    def test_a_leg_whose_bone_is_missing_is_reported_and_left_out(self):
+        self.run_import()
+        self.assertEqual({"Hardpoint_Landing_Gear_Front"}, {o[LANDING_GEAR_PROPERTY] for o in self.gear()})
+        self.assertTrue(any("Hardpoint_Landing_Gear_Rear" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_its_models_are_converted_in_the_ships_run(self):
+        gear = os.path.join(self.game, GEAR)
+        os.replace(gear + ".usda", gear + ".fixture")
+        script = os.path.join(self.game, "fake_converter.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(FAKE_CONVERTER)
+        self.run_import(converter=[sys.executable, script])
+        self.assertEqual(1, len([o for o in self.gear() if o.type == 'ARMATURE']))
 
 
 class TestShipOperator(ShipTestCase):

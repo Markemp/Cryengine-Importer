@@ -1247,6 +1247,30 @@ def _cutscene_search(self, context, edit_text):
     return [n for n in _cutscene_names[self.filepath] if edit_text.lower() in n.lower()]
 
 
+_cutscene_items = {}  # level.pak -> its cutscenes as enum items: Blender needs them kept alive
+
+
+def _cutscene_enum(self, context):
+    """The cutscene list's entries: the cutscenes of the chosen level.pak."""
+    if self.filepath not in _cutscene_items:
+        _cutscene_items[self.filepath] = [(n, n, "") for n in cutscenes.cutscene_names(self.filepath)]
+    return _cutscene_items[self.filepath]
+
+
+def _pend_cutscene(operator, context, level, name):
+    """Make the level's cutscene the Cast panel's choice, its actors waiting for characters."""
+    found = cutscenes.read_cutscene(level, name)
+    if found is None:
+        operator.report({'ERROR'}, f"{os.path.basename(level)} has no cutscene {name!r}")
+        return {'CANCELLED'}
+    pending = context.scene.cryengine_cutscene
+    pending.level, pending.name = level, found.name
+    pending.actors.clear()
+    for actor in found.actors:
+        pending.actors.add().actor = actor.name
+    return {'FINISHED'}
+
+
 def _cast_search(self, context, edit_text):
     """An actor's character suggestions: the Cast."""
     return [n for n in cast.characters() if edit_text.lower() in n.lower()]
@@ -1277,16 +1301,36 @@ class CastPickCutscene(bpy.types.Operator, ImportHelper):
     def execute(self, context):
         if not _selected_file_ok(self):
             return {'CANCELLED'}
-        found = cutscenes.read_cutscene(self.properties.filepath, self.cutscene)
-        if found is None:
-            self.report({'ERROR'}, f"{os.path.basename(self.properties.filepath)} has no cutscene {self.cutscene!r}")
-            return {'CANCELLED'}
-        pending = context.scene.cryengine_cutscene
-        pending.level, pending.name = self.properties.filepath, found.name
-        pending.actors.clear()
-        for actor in found.actors:
-            pending.actors.add().actor = actor.name
-        return {'FINISHED'}
+        if not self.cutscene:
+            return self.open_list()
+        return _pend_cutscene(self, context, self.properties.filepath, self.cutscene)
+
+    def open_list(self):
+        return bpy.ops.object.cryengine_cast_pick_cutscene_list('INVOKE_DEFAULT', filepath=self.properties.filepath)
+
+    def draw(self, context):
+        note = self.layout.box().column(align=True)
+        note.label(text="Select a KCD2 level's level.pak,", icon='INFO')
+        note.label(text="then type the cutscene's name below")
+        note.label(text="(or leave it empty for a list).")
+        self.layout.prop(self, "cutscene")
+
+
+class CastPickCutsceneList(bpy.types.Operator):
+    """Choose one of the level's cutscenes to cast"""
+    bl_idname = "object.cryengine_cast_pick_cutscene_list"
+    bl_label = "Add Cutscene"
+    bl_options = {'INTERNAL'}
+    bl_property = "cutscene"
+    filepath: StringProperty(options={'HIDDEN'})
+    cutscene: EnumProperty(name="Cutscene", items=_cutscene_enum)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        return _pend_cutscene(self, context, self.filepath, self.cutscene)
 
 
 class CastPlayCutscene(bpy.types.Operator):
@@ -1425,6 +1469,7 @@ classes = (
      CastCutsceneActor,
      CastCutscene,
      CastPickCutscene,
+     CastPickCutsceneList,
      CastPlayCutscene,
      CastCancelCutscene,
      CRYENGINE_PT_cast,

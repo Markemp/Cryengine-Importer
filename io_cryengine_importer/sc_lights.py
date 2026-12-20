@@ -23,6 +23,7 @@ def make_light(light, collection):
     data = bpy.data.lights.new(light.name, _TYPES.get(light.kind, 'POINT'))
     if data.type == 'SPOT':
         data.spot_size = math.radians(min(light.fov, 180.0))
+        data.spot_blend = light.softness  # The game's projector textures fade out: no hard cone edge
     if data.type == 'AREA':
         # The plane faces x, its height up z and width along y: AIM puts z on Blender's x
         data.shape, data.size, data.size_y = 'RECTANGLE', light.height, light.width

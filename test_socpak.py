@@ -31,7 +31,8 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from io_cryengine_importer.socpak import (LightState, SocChild, container_children, extract_meshes, read_socpak, SocEntity,
                                           soc_brushes, soc_entities, soc_lights)
 
-from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, entities, instance_record, soc_file, write_socpak
+from socpak_fixtures import (IDENTITY, LIGHT_GROUP, LONE_LIGHT, OFF, brush_record, entities, instance_record, light_xml,
+                             soc_file, write_socpak)
 
 
 class ReadSocpakTests(unittest.TestCase):
@@ -189,6 +190,16 @@ class SocLightsTests(unittest.TestCase):
     def test_a_light_keeps_its_size_and_cone(self):
         spot = self.lights(LIGHT_GROUP)[0]
         self.assertEqual((4.0, 0.05, 0.5, 2.0, 140.0), (spot.radius, spot.bulb_radius, spot.width, spot.height, spot.fov))
+
+    def test_a_projectors_softness_is_its_textures_number(self):
+        # spot_075: full brightness to a quarter of the way out, then fading to nothing at the cone's edge
+        self.assertEqual(0.75, self.lights(LIGHT_GROUP)[0].softness)
+
+    def test_a_projector_with_another_texture_is_fully_soft(self):
+        # IES profiles and shaped textures (soft edges, grates) all fade out well before the edge
+        ies = light_xml("Projector", (1.0, (1, 1, 1), 6600), OFF, texture="textures/lights/IES_Profiles/IES4.dds")
+        self.assertEqual(1.0, self.lights(f'<Entity Name="Uplight" Pos="0,0,0" EntityClass="Light"><PropertiesDataCore>{ies}'
+                                          '</PropertiesDataCore></Entity>')[0].softness)
 
     def test_a_light_says_whether_it_casts_shadows(self):
         self.assertEqual([True, False], [light.shadows for light in self.lights(LIGHT_GROUP)])

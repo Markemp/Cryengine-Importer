@@ -245,11 +245,19 @@ def _play(level_pak, name, actors, start, converter, report):
             continue
         place(armature[CAST_PROPERTY], actor.position,
               [math.degrees(a) for a in Quaternion(actor.rotation).to_euler()])
+        _key_transform(armature, actor, start, fps)
         clips = _cutscene_clips(armature, [k.clip for k in actor.keys if k.clip], converter, report)
+        keys = {o.data.shape_keys for o in armature.children_recursive if o.type == 'MESH' and o.data.shape_keys}
         for key in actor.keys:
             action = clips.get((key.clip or "").lower())
-            if action is not None:
-                _strip(armature, name, key, action, start + key.time * fps, fps)
+            if action is None:
+                continue
+            _strip(armature, name, key, action, start + key.time * fps, fps)
+            face = bpy.data.actions.get(action.name + character_import.FACE_SUFFIX)
+            for shape_keys in keys if face else ():
+                slot = next((s for s in face.slots if s.identifier == "KE" + shape_keys.name), None)
+                if slot is not None:
+                    _strip(shape_keys, name, key, face, start + key.time * fps, fps).action_slot = slot
     cameras = {c.name: _camera(c, start, fps) for c in cutscene.cameras}
     for time, camera in cutscene.cuts:
         scene.timeline_markers.new(camera, frame=round(start + time * fps)).camera = cameras.get(camera)
@@ -274,10 +282,10 @@ def _cutscene_clips(armature, names, converter, report):
     return {n.lower(): action(n.lower()) for n in names if action(n.lower()) is not None}
 
 
-def _strip(armature, track_name, key, action, frame, fps):
-    """A strip playing the key's piece of the clip from frame (on the first of the armature's
-    tracks named track_name it fits on), looped until the next key if the key loops."""
-    animation = armature.animation_data or armature.animation_data_create()
+def _strip(owner, track_name, key, action, frame, fps):
+    """A strip playing the key's piece of the clip from frame, on the first of the owner's
+    (armature's or shape keys') tracks named track_name it fits on."""
+    animation = owner.animation_data or owner.animation_data_create()
     tracks = [t for t in animation.nla_tracks if t.name == track_name]
     for track in tracks + [None]:
         if track is None:
@@ -291,6 +299,20 @@ def _strip(armature, track_name, key, action, frame, fps):
     strip.action_frame_start = key.start * CLIP_FPS
     strip.action_frame_end = max(key.end * CLIP_FPS, strip.action_frame_start + 1)
     strip.scale = fps / CLIP_FPS / (key.speed or 1)
+    return strip
+
+
+def _key_transform(obj, keyed, start, fps, pitch=0):
+    """Key the object's location and rotation by a cutscene actor's or camera's keys, each axis on
+    its own (rotations Euler XYZ in degrees, pitch added to x)."""
+    for i, keys in enumerate(keyed.position_keys):
+        for time, value in keys:
+            obj.location[i] = value
+            obj.keyframe_insert("location", index=i, frame=start + time * fps)
+    for i, keys in enumerate(keyed.rotation_keys):
+        for time, value in keys:
+            obj.rotation_euler[i] = math.radians(value + (pitch if i == 0 else 0))
+            obj.keyframe_insert("rotation_euler", index=i, frame=start + time * fps)
 
 
 def _camera(camera, start, fps):
@@ -302,9 +324,9 @@ def _camera(camera, start, fps):
     bpy.context.scene.collection.objects.link(obj)
     obj.parent = _origin()
     obj.location = camera.position
-    obj.rotation_mode = 'QUATERNION'
-    # Cryengine cameras look along y, z up; Blender's along -z, y up
-    obj.rotation_quaternion = Quaternion(camera.rotation) @ Quaternion((1, 0, 0), math.radians(90))
+    # Cryengine cameras look along y, z up; Blender's along -z, y up: 90 degrees more about x (Euler XYZ turns x first)
+    obj.rotation_euler = (Quaternion(camera.rotation) @ Quaternion((1, 0, 0), math.radians(90))).to_euler('XYZ')
+    _key_transform(obj, camera, start, fps, pitch=90)
     data.angle_y = math.radians(camera.fov)
     for time, fov in camera.fov_keys:
         data.angle_y = math.radians(fov)

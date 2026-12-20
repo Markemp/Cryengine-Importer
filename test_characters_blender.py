@@ -654,6 +654,17 @@ class TestCharacterAnimations(AnimationTestCase):
         self.assertIsNone(head.data.shape_keys.animation_data.action)  # Kept for the NLA, like bone clips
         self.assertEqual(self.report.imported, ["man_anim_cheer.usda"])
 
+    def test_a_clip_keying_face_and_body_gives_a_body_and_a_face_action(self):
+        armature = self.armature()
+        head = bpy.data.objects["head"]
+        head.shape_key_add(name="Basis")
+        head.shape_key_add(name="C_jawDrop")
+        clip = self.facial_clip()
+        with mock.patch("io_cryengine_importer.characters.keys_body", return_value=True):
+            bones = self.import_clip(armature, clip)
+        bones.assert_called_once_with(clip, armature, in_place=False)
+        self.assertIn("man_anim_cheer_face", bpy.data.actions)
+
     def test_a_facial_clip_without_facial_poses_is_skipped(self):
         bones = self.import_clip(self.armature(), self.facial_clip())
         bones.assert_not_called()

@@ -15,7 +15,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from io_cryengine_importer import cast
+from io_cryengine_importer import cast, character_import
 from mathutils import Vector
 
 from cutscene_fixtures import INTRO, INTRO_LAYER, write_level_pak
@@ -355,6 +355,23 @@ class TestCutscenes(CastTestCase):
         self.assertEqual([(INTRO, 1.0, 0.0, 60.0, round(fps / 30, 5)),
                           (INTRO, 1.0 + 2 * fps, 60.0, 120.0, round(fps / 30 / 0.5, 5))], self.strips())
 
+    def test_his_face_plays_with_his_body(self):
+        head = bpy.data.objects["head"]
+        head.shape_key_add(name="Basis")
+        head.shape_key_add(name="C_jawDrop")
+        body = bpy.data.actions.new("man.chr_anim_cin_intro_man")  # Converted before
+        body.use_fake_user = True
+        character_import._facial_action("man.chr_anim_cin_intro_man_face", bpy.data.objects[self.name],
+                                        {"C_jawDrop": [(0, 0.0), (120, 1.0)]})
+        self.play()
+        self.convert.assert_not_called()
+        animation = head.data.shape_keys.animation_data
+        strips = [s for track in animation.nla_tracks for s in track.strips]
+        self.assertEqual([1.0, 1.0 + 2 * bpy.context.scene.render.fps], [s.frame_start for s in strips])
+        self.assertTrue(all(s.action_slot for s in strips))
+        bpy.context.scene.frame_set(1 + 2 * bpy.context.scene.render.fps)
+        self.assertAlmostEqual(0.5, head.data.shape_keys.key_blocks["C_jawDrop"].value, places=2)
+
     def test_an_actor_left_unmapped_is_left_out(self):
         self.play(actors={})
         self.assertIsNone(bpy.data.objects[self.name].animation_data)
@@ -362,13 +379,28 @@ class TestCutscenes(CastTestCase):
     def test_its_cameras_cut_as_the_director_does(self):
         self.play()
         camera = bpy.data.objects["cin_intro_cam"]
-        bpy.context.view_layer.update()
+        bpy.context.scene.frame_set(1)
         self.assertEqual((100.0, 190.0, 6.0), tuple(round(v, 4) for v in camera.matrix_world.translation))
         looking = camera.matrix_world.to_3x3() @ Vector((0, 0, -1))
         self.assertEqual((0.0, 1.0, 0.0), tuple(round(v, 4) for v in looking))  # Cryengine cameras look along y
         fps = bpy.context.scene.render.fps
         self.assertEqual([(1, camera), (1 + 2 * fps, camera)],
                          sorted((m.frame, m.camera) for m in bpy.context.scene.timeline_markers))
+
+    def test_a_camera_moves_and_turns_by_its_keys(self):
+        self.play()
+        camera = bpy.data.objects["cin_intro_cam"]
+        scene = bpy.context.scene
+        scene.frame_set(1 + 4 * scene.render.fps)
+        self.assertAlmostEqual(8, camera.matrix_world.translation.z, places=4)
+        looking = camera.matrix_world.to_3x3() @ Vector((0, 0, -1))
+        self.assertEqual((1.0, 0.0, 0.0), tuple(round(v, 4) for v in looking))
+
+    def test_an_actor_moves_by_his_keys(self):
+        self.play()
+        scene = bpy.context.scene
+        scene.frame_set(1 + 4 * scene.render.fps)
+        self.assertAlmostEqual(102, bpy.data.objects[self.name].matrix_world.translation.x, places=4)
 
     def test_a_cameras_field_of_view_is_keyed(self):
         self.play()

@@ -82,6 +82,9 @@ def import_cdf(game_path, name, collection, basedir, report):
     return [armature] + list(armature.children_recursive)
 
 
+FACE_SUFFIX = "_face"  # A clip keying face and body: its face action's name is the body action's plus this
+
+
 def import_animations(armature, databases, basedir, converter, report, in_place=False):
     """Convert the chosen animation databases (game-relative .dba paths) and loose clips (.caf paths or wildcards) for the
     armature's .chr and add each clip as an action, kept with a fake user for the NLA."""
@@ -96,17 +99,23 @@ def import_animations(armature, databases, basedir, converter, report, in_place=
     for clip in clips:
         name = os.path.basename(clip)
         with open(clip, encoding="utf-8") as f:
-            weights = characters.facial_weights(f.read())
-        if weights:
-            if _facial_action(os.path.splitext(name)[0], armature, weights):
+            text = f.read()
+        weights = characters.facial_weights(text)
+        body = not weights or characters.keys_body(text)
+        if body:
+            if animations.import_animation(clip, armature, in_place=in_place):
                 report.add_imported(name)
             else:
+                report.add_skipped(name, "no animation in the converted file")
+        if weights:
+            # A cutscene clip keys face and body: its face is a separate action
+            face = os.path.splitext(name)[0] + (FACE_SUFFIX if body else "")
+            if _facial_action(face, armature, weights):
+                if not body:
+                    report.add_imported(name)
+            elif not body:
                 report.add_skipped(name, "a facial clip, but the character has no facial pose shape keys: "
                                          "import it with Facial Poses on")
-        elif animations.import_animation(clip, armature, in_place=in_place):
-            report.add_imported(name)
-        else:
-            report.add_skipped(name, "no animation in the converted file")
 
 
 def _facial_action(name, armature, weights):

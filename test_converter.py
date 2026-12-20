@@ -309,6 +309,12 @@ class TestConvertAnimations(TempDirTestCase):
         self.assertEqual([os.path.basename(c) for c in clips], ["man.chr_anim_a_in.usda", "man.chr_anim_a_loop.usda"])
         self.assertNotIn(old, clips)
 
+    def test_a_clip_an_earlier_run_just_wrote_is_not_returned_again(self):
+        # Cutscene casting converts one actor after another, seconds apart
+        old = self.write("objects/man/man.chr_anim_henry.usda", mtime=time.time())
+        clips = convert_animations(self.command, self.model, ["Animations/man/a.dba"], self.dir)
+        self.assertNotIn(old, clips)
+
     def test_nothing_chosen_does_not_run_it(self):
         self.assertEqual(convert_animations([os.path.join(self.dir, "missing.exe")], self.model, [], self.dir), [])
 

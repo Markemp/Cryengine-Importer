@@ -163,12 +163,12 @@ def convert_animations(command, model, databases, gamedir):
     run wrote, sorted. Raises OSError if the converter can't be started."""
     if not databases:
         return []
-    started = time.time() - 2  # Allow for coarse file-system timestamps
+    pattern = glob.escape(os.path.splitext(usda_path(model))[0]) + "_anim_*.usda"
+    before = {c: os.stat(c).st_mtime_ns for c in glob.glob(pattern)}
     chosen = [arg for database in databases for arg in ("-animdb", database)]
     subprocess.run([*command, model, "-usd", "-gamedir", gamedir, "-keepext", *chosen],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    stem = glob.escape(os.path.splitext(usda_path(model))[0])
-    return sorted(c for c in glob.glob(stem + "_anim_*.usda") if os.path.getmtime(c) >= started)
+    return sorted(c for c in glob.glob(pattern) if os.stat(c).st_mtime_ns != before.get(c))
 
 
 def installer_asset(release):

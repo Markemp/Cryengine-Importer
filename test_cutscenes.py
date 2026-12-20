@@ -64,6 +64,16 @@ class CutsceneTests(unittest.TestCase):
                          (camera.name, camera.position, camera.fov))
         self.assertEqual(((0.0, 14.0), (9.07344, 21.0)), camera.fov_keys)
 
+    def test_a_camera_moves_by_its_keys_each_axis_on_its_own(self):
+        [camera] = self.song().cameras
+        self.assertEqual((((0.0, 1644.5), (11.96667, 1644.6)), ((0.0, 2162.652),), ()), camera.position_keys)
+        self.assertEqual((((0.0, -14.74108),), (), ()), camera.rotation_keys)  # Euler degrees, XYZ
+
+    def test_an_actor_without_keys_stays_put(self):
+        [david] = self.song().actors
+        self.assertEqual(((), (), ()), david.position_keys)
+        self.assertEqual(((), (), ()), david.rotation_keys)
+
     def test_the_director_cuts_between_cameras(self):
         self.assertEqual(((0.0, "cin_s1950t_cam_01"), (11.36667, "cin_s1950t_cam_01")), self.song().cuts)
 

@@ -183,6 +183,17 @@ _CLIP_SAMPLE = re.compile(r'^\s*([\d.]+): \[(.*)\],?$')
 _TRACK_X = re.compile(r'\(([^,]+),')
 
 
+BODY_JOINTS = 20  # Facial clips also key a few helper bones (eyes, camera, IK targets: 7 in KCD2); body clips the skeleton
+
+
+def keys_body(usda):
+    """True if a converted clip keys the body: more than a facial clip's few bones besides its
+    pose weights (a KCD2 cutscene clip keys face and body)."""
+    joints = _CLIP_JOINTS.search(usda)
+    leaves = [j.strip().strip('"').rsplit("/", 1)[-1] for j in joints.group(1).split(",")] if joints else []
+    return sum(not leaf.startswith((POSE_PREFIX, "blend_control")) for leaf in leaves) > BODY_JOINTS
+
+
 def facial_weights(usda):
     """{pose label: [(frame, weight)]} from a converted clip's FA_POSE_ tracks, or {}
     if it has none. KCD2's facial clips animate pose weights, not bones: the

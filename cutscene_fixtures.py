@@ -23,7 +23,15 @@ SONG_LAYER = f"""<Objects>
         <Node Id="48" Type="Group" Name="cameras"/>
         <Node Id="2" Type="Camera" Name="cin_s1950t_cam_01" ParentNode="48" EntityGUID="8c88a4b0-66d3-11eb" FOV="14">
           <Track paramType="FOV"><Key time="0" value="0,14"/><Key time="9.07344" value="9.07344,21"/></Track>
-          <Track paramType="Position"/>
+          <Track paramType="Position">
+            <NewSubTrack defaultValue="0,1644.888"><Key time="0" value="0,1644.5"/><Key time="11.96667" value="11.96667,1644.6"/></NewSubTrack>
+            <NewSubTrack defaultValue="0,2158.657"><Key time="0" value="0,2162.652"/></NewSubTrack>
+            <NewSubTrack defaultValue="0,40.70501"/>
+          </Track>
+          <Track paramType="Rotation">
+            <NewSubTrack defaultValue="0,31.3561"><Key time="0" value="0,-14.74108"/></NewSubTrack>
+            <NewSubTrack defaultValue="0,-63.17709"/><NewSubTrack defaultValue="0,-34.32601"/>
+          </Track>
           <Track paramType="Animation"><Key time="0" anim="csshake_fk_standing_001" length="39.73333" speed="0.2"/></Track>
         </Node>
         <Node Id="47" Type="Entity" Name="cin_s1950t_david" ParentNode="49" EntityGUID="8ff93a5e-66d3-11eb">
@@ -56,7 +64,8 @@ def write_level_pak(folder, layers):
 
 INTRO = "cin_intro"
 # A cutscene for test_characters_blender's man (his .chrparams takes Animations/man/cinematics/cin_intro/*.caf):
-# he stands at (100, 200, 5) turned 90 degrees, plays his clip in two pieces, and one camera films him
+# he stands at (100, 200, 5) turned 90 degrees, walks to x 102 playing his clip in two pieces, and one camera
+# films him, rising from z 6 to 8 and turning from y to x
 INTRO_LAYER = f"""<Objects>
   <Entity Name="cin_intro_man" Pos="100,200,5" Rotate="0.7071068,0,0,0.7071068" EntityClass="AnimChar" EntityGuid="man">
     <Properties><Body guidBodyPresetId="soul-of-the-man"/></Properties>
@@ -70,8 +79,17 @@ INTRO_LAYER = f"""<Objects>
         </Node>
         <Node Id="2" Type="Camera" Name="cin_intro_cam" EntityGUID="cam" FOV="40">
           <Track paramType="FOV"><Key time="0" value="0,40"/><Key time="2" value="2,20"/></Track>
+          <Track paramType="Position">
+            <NewSubTrack/><NewSubTrack/><NewSubTrack><Key time="2" value="2,6"/><Key time="4" value="4,8"/></NewSubTrack>
+          </Track>
+          <Track paramType="Rotation">
+            <NewSubTrack/><NewSubTrack/><NewSubTrack><Key time="0" value="0,0"/><Key time="2" value="2,-90"/></NewSubTrack>
+          </Track>
         </Node>
         <Node Id="3" Type="Entity" Name="cin_intro_man" EntityGUID="man">
+          <Track paramType="Position">
+            <NewSubTrack><Key time="0" value="0,100"/><Key time="4" value="4,102"/></NewSubTrack><NewSubTrack/><NewSubTrack/>
+          </Track>
           <Track paramType="Animation">
             <Key time="0" anim="cin_intro_man" length="4" end="2"/>
             <Key time="2" anim="cin_intro_man" length="4" start="2" end="4" speed="0.5"/>

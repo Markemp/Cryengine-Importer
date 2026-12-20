@@ -1,10 +1,10 @@
 """KCD2 cutscenes: the TrackView sequences a level keeps in its cutscene layers (level.pak's
 layers/cin_*.xml). No bpy.
 
-A cutscene places its actors (AnimChar entities, all at the cutscene's spot: their clips carry the
-motion in scene space) and cameras (CameraSource), and its sequence plays them: each actor's
-Animation track keys pieces of clips, cameras key their field of view, and the Director cuts
-between cameras. Placements are never keyed in KCD2.
+A cutscene places its actors (AnimChar entities) and cameras (CameraSource), and its sequence plays
+them: each actor's Animation track keys pieces of clips, cameras key their field of view, and the
+Director cuts between cameras. Cameras and many actors also key their position and rotation (world
+space; Euler degrees, XYZ as Blender's), one sub-track per axis.
 """
 
 import xml.etree.ElementTree as ET
@@ -31,22 +31,27 @@ class ClipKey:
 @dataclass(frozen=True)
 class Actor:
     """A character the cutscene places: its soul (the body preset KCD2 builds it from), position,
-    rotation (w, x, y, z) and clip keys."""
+    rotation (w, x, y, z), clip keys, and its position and rotation keys (see CutsceneCamera)."""
     name: str
     soul: str
     position: tuple
     rotation: tuple
     keys: tuple
+    position_keys: tuple = ((), (), ())
+    rotation_keys: tuple = ((), (), ())
 
 
 @dataclass(frozen=True)
 class CutsceneCamera:
-    """A camera: position, rotation (w, x, y, z), field of view (degrees) and its keys ((time, degrees))."""
+    """A camera: position, rotation (w, x, y, z), field of view (degrees) and its keys ((time, degrees)),
+    and per axis its position keys ((time, metres)) and rotation keys ((time, Euler degrees))."""
     name: str
     position: tuple
     rotation: tuple
     fov: float
     fov_keys: tuple
+    position_keys: tuple = ((), (), ())
+    rotation_keys: tuple = ((), (), ())
 
 
 @dataclass(frozen=True)
@@ -78,12 +83,14 @@ def read_cutscene(pak, name):
             cuts = tuple((float(k.get("time")), k.get("node")) for k in _keys(node, "Camera"))
         elif kind == "Camera" and entity is not None:
             fov_keys = tuple((float(k.get("time")), float(k.get("value").split(",")[1])) for k in _keys(node, "FOV"))
-            cameras.append(CutsceneCamera(node.get("Name"), *_placement(entity), float(node.get("FOV", 60)), fov_keys))
+            cameras.append(CutsceneCamera(node.get("Name"), *_placement(entity), float(node.get("FOV", 60)), fov_keys,
+                                          _axis_keys(node, "Position"), _axis_keys(node, "Rotation")))
         elif kind == "Entity" and entity is not None and _keys(node, "Animation"):
             body = entity.find("Properties/Body")
             soul = body.get("guidBodyPresetId", "") if body is not None else ""
             actors.append(Actor(node.get("Name"), soul, *_placement(entity),
-                                tuple(_clip_key(k) for k in _keys(node, "Animation"))))
+                                tuple(_clip_key(k) for k in _keys(node, "Animation")),
+                                _axis_keys(node, "Position"), _axis_keys(node, "Rotation")))
     return Cutscene(name, float(sequence.get("EndTime", 0)), tuple(actors), tuple(cameras), cuts)
 
 
@@ -95,6 +102,14 @@ def _sequences(pak):
 
 def _keys(node, param):
     return [k for track in node.findall("Track") if track.get("paramType") == param for k in track.findall("Key")]
+
+
+def _axis_keys(node, param):
+    """((time, value), ...) for each axis (x, y, z) of a node's track (one sub-track per axis)."""
+    track = next((t for t in node.findall("Track") if t.get("paramType") == param), None)
+    subs = track.findall("NewSubTrack") if track is not None else []
+    axes = [tuple((float(k.get("time")), float(k.get("value").split(",")[1])) for k in s.findall("Key")) for s in subs]
+    return tuple((axes + [(), (), ()])[:3])
 
 
 def _clip_key(key):

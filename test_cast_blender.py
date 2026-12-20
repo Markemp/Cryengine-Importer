@@ -372,6 +372,10 @@ class TestCutscenes(CastTestCase):
         bpy.context.scene.frame_set(1 + 2 * bpy.context.scene.render.fps)
         self.assertAlmostEqual(0.5, head.data.shape_keys.key_blocks["C_jawDrop"].value, places=2)
 
+    def test_clips_left_unconverted_for_want_of_a_converter_are_reported(self):
+        cast.add_cutscene(self.pak, INTRO, {"cin_intro_man": self.name}, report=self.report)
+        self.assertTrue(any("cin_intro_man" in w and "Converter" in w for w in self.report.warnings), self.report.warnings)
+
     def test_an_actor_left_unmapped_is_left_out(self):
         self.play(actors={})
         self.assertIsNone(bpy.data.objects[self.name].animation_data)
@@ -424,6 +428,65 @@ class TestCutscenes(CastTestCase):
         self.assertEqual(2, len(self.strips()))
         self.assertEqual(2, len(bpy.context.scene.timeline_markers))
         self.assertEqual(["cin_intro_cam"], [o.name for o in bpy.data.objects if o.type == 'CAMERA'])
+
+
+class TestCutsceneOperators(TestCutscenes):
+    """The Cast panel's cutscene flow: pick a level.pak and a cutscene, map its actors, play it."""
+
+    @classmethod
+    def setUpClass(cls):
+        import io_cryengine_importer as addon
+        addon.register()
+        cls.addon = addon
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.addon.unregister()
+
+    def pick(self):
+        return bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene=INTRO)
+
+    def test_the_cutscene_field_suggests_the_levels_cutscenes(self):
+        picker = mock.Mock(filepath=self.pak)
+        self.assertEqual([INTRO], self.addon._cutscene_search(picker, bpy.context, "intro"))
+        self.assertEqual([], self.addon._cutscene_search(picker, bpy.context, "song"))
+
+    def test_picking_a_cutscene_lists_its_actors_to_cast(self):
+        self.assertEqual({'FINISHED'}, self.pick())
+        pending = bpy.context.scene.cryengine_cutscene
+        self.assertEqual((self.pak, INTRO), (pending.level, pending.name))
+        self.assertEqual([("cin_intro_man", "")], [(a.actor, a.character) for a in pending.actors])
+
+    def test_a_cutscene_the_level_does_not_have_is_refused(self):
+        with self.assertRaises(RuntimeError):  # The operator reports an error
+            bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene="cin_nothing")
+        self.assertEqual("", bpy.context.scene.cryengine_cutscene.name)
+
+    def test_the_actor_field_suggests_the_cast(self):
+        self.pick()
+        actor = bpy.context.scene.cryengine_cutscene.actors[0]
+        self.assertEqual([self.name], self.addon._cast_search(actor, bpy.context, ""))
+
+    def test_playing_casts_the_mapped_actors_and_clears_the_choice(self):
+        self.pick()
+        bpy.context.scene.cryengine_cutscene.actors[0].character = self.name
+        with mock.patch("io_cryengine_importer.cast.add_cutscene") as add:
+            self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_play_cutscene(convert_clips=False))
+        self.assertEqual((self.pak, INTRO, {"cin_intro_man": self.name}), add.call_args.args)
+        self.assertEqual("", bpy.context.scene.cryengine_cutscene.name)
+
+    def test_the_panel_offers_a_character_for_each_actor(self):
+        self.pick()
+        panel = mock.MagicMock()
+        panel.draw_cutscene = lambda pending: self.addon.CRYENGINE_PT_cast.draw_cutscene(panel, pending)
+        self.addon.CRYENGINE_PT_cast.draw(panel, bpy.context)
+        fields = [c.kwargs.get("text") for c in panel.layout.mock_calls if c[0].endswith(".prop")]
+        self.assertEqual(["man"], fields)  # The actor's name without its cutscene's prefix
+
+    def test_cancelling_clears_the_choice(self):
+        self.pick()
+        bpy.ops.object.cryengine_cast_cancel_cutscene()
+        self.assertEqual(("", 0), (bpy.context.scene.cryengine_cutscene.name, len(bpy.context.scene.cryengine_cutscene.actors)))
 
 
 if __name__ == "__main__":

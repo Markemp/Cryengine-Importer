@@ -279,6 +279,9 @@ def _cutscene_clips(armature, names, converter, report):
         found = [files[n] for n in sorted(missing & files.keys())]
         if found and converter:
             character_import.import_animations(armature, found, basedir, converter, report)
+        elif found:
+            report.add_warning(f"{armature.name}'s clips {', '.join(sorted(missing & files.keys()))} need converting: "
+                               f"set up Cryengine Converter 2.2.0 or newer in the add-on preferences")
     return {n.lower(): action(n.lower()) for n in names if action(n.lower()) is not None}
 
 

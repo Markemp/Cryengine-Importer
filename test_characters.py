@@ -23,7 +23,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
                                               pose_label, without_material_overrides, animation_databases,
-                                              facial_weights, clip_folders)
+                                              facial_weights, clip_folders, loose_clips)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -219,6 +219,14 @@ class TestClipFolders(unittest.TestCase):
     def test_a_named_clip_brings_its_folder(self):
         self.assertEqual(self.folders('<Animation name="walk" path="Animations/other/walk.caf"/>'),
                          [("Animations/other", 1)])
+
+    def test_each_loose_clip_is_found_by_name(self):
+        # A cutscene names its clips without a folder (cin_intro_henry, aim_bow)
+        clips = loose_clips(ET.fromstring(r"""<Params><AnimationList>
+            <Animation name="#filepath" path="Animations\humans\male"/>
+            <Animation name="*" path="*\*.caf"/></AnimationList></Params>"""), self.folder.name)
+        self.assertEqual("Animations/humans/male/cinematics/cin_intro/cin_intro_henry.caf", clips["cin_intro_henry"])
+        self.assertEqual("Animations/humans/male/aimposes/aim_bow.caf", clips["aim_bow"])
 
     def test_folders_without_clips_and_missing_files_are_left_out(self):
         self.assertEqual(self.folders("""

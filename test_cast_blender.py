@@ -16,7 +16,10 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from io_cryengine_importer import cast
-from test_characters_blender import BODY_JOINTS, CharacterTestCase, cdf, skeleton_usda
+from mathutils import Vector
+
+from cutscene_fixtures import INTRO, INTRO_LAYER, write_level_pak
+from test_characters_blender import BODY_JOINTS, CHRPARAMS, CharacterTestCase, cdf, skeleton_usda
 
 
 class CastTestCase(CharacterTestCase):
@@ -303,6 +306,92 @@ class TestWardrobeOperators(WardrobeTestCase):
         cast.wear(self.name, "Coat05_m01", report=self.report)
         bpy.ops.object.cryengine_cast_take_off(name=self.name, slot="body_coat")
         self.assertEqual({}, cast.outfit(self.name))
+
+
+class TestCutscenes(CastTestCase):
+    """A KCD2 cutscene played by the cast: actors mapped to characters, their clip keys on the NLA, its cameras."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("objects/man/man.chrparams", CHRPARAMS)
+        self.write("Animations/man/cinematics/cin_intro/cin_intro_man.caf", "caf")
+        self.pak = write_level_pak(self.game, {"cin_intro_0001.xml": INTRO_LAYER})
+        self.name = self.add()
+
+    def play(self, actors=None):
+        """Add the cutscene with the clip conversion faked: each clip becomes a 4 s action (30 fps)."""
+        def converted(converter, chr_path, clips, basedir):
+            return [self.write(f"objects/man/man.chr_anim_{os.path.basename(c)[:-4]}.usda", "#usda 1.0\n") for c in clips]
+
+        def action(clip, armature, in_place):
+            made = bpy.data.actions.new(os.path.basename(clip)[:-5])
+            made.use_frame_range, made.frame_start, made.frame_end = True, 0, 120
+            return made
+        with mock.patch("io_cryengine_importer.converter.convert_animations", side_effect=converted) as self.convert, \
+                mock.patch("io_cryengine_importer.animations.import_animation", side_effect=action):
+            cast.add_cutscene(self.pak, INTRO, {"cin_intro_man": self.name} if actors is None else actors,
+                              converter=["conv"], report=self.report)
+
+    def strips(self):
+        armature = bpy.data.objects[self.name]
+        return [(track.name, s.frame_start, s.action_frame_start, s.action_frame_end, round(s.scale, 5))
+                for track in armature.animation_data.nla_tracks for s in track.strips]
+
+    def test_an_actor_stands_where_the_cutscene_puts_him(self):
+        self.play()
+        armature = bpy.data.objects[self.name]
+        bpy.context.view_layer.update()
+        self.assertEqual((100.0, 200.0, 5.0), tuple(round(v, 4) for v in armature.matrix_world.translation))
+        self.assertAlmostEqual(math.radians(90), armature.matrix_world.to_euler().z, places=4)
+
+    def test_only_his_clips_are_converted(self):
+        self.play()
+        self.assertEqual((["conv"], bpy.data.objects[self.name]["cryengine_chr"],
+                          ["Animations/man/cinematics/cin_intro/cin_intro_man.caf"], self.game), self.convert.call_args.args)
+
+    def test_his_clip_keys_are_strips_at_their_times(self):
+        self.play()
+        fps = bpy.context.scene.render.fps  # 24: the 30 fps clips are scaled to play in real time
+        self.assertEqual([(INTRO, 1.0, 0.0, 60.0, round(fps / 30, 5)),
+                          (INTRO, 1.0 + 2 * fps, 60.0, 120.0, round(fps / 30 / 0.5, 5))], self.strips())
+
+    def test_an_actor_left_unmapped_is_left_out(self):
+        self.play(actors={})
+        self.assertIsNone(bpy.data.objects[self.name].animation_data)
+
+    def test_its_cameras_cut_as_the_director_does(self):
+        self.play()
+        camera = bpy.data.objects["cin_intro_cam"]
+        bpy.context.view_layer.update()
+        self.assertEqual((100.0, 190.0, 6.0), tuple(round(v, 4) for v in camera.matrix_world.translation))
+        looking = camera.matrix_world.to_3x3() @ Vector((0, 0, -1))
+        self.assertEqual((0.0, 1.0, 0.0), tuple(round(v, 4) for v in looking))  # Cryengine cameras look along y
+        fps = bpy.context.scene.render.fps
+        self.assertEqual([(1, camera), (1 + 2 * fps, camera)],
+                         sorted((m.frame, m.camera) for m in bpy.context.scene.timeline_markers))
+
+    def test_a_cameras_field_of_view_is_keyed(self):
+        self.play()
+        camera = bpy.data.objects["cin_intro_cam"].data
+        scene = bpy.context.scene
+        scene.frame_set(1)
+        self.assertAlmostEqual(40, math.degrees(camera.angle_y), places=3)
+        scene.frame_set(1 + 2 * scene.render.fps)
+        self.assertAlmostEqual(20, math.degrees(camera.angle_y), places=3)
+
+    def test_the_recipe_records_it(self):
+        self.play()
+        self.assertEqual([{"level": self.pak, "name": INTRO, "actors": {"cin_intro_man": self.name}, "start": 1}],
+                         self.recipe()["cutscenes"])
+
+    def test_rebuilding_plays_it_again_once(self):
+        self.play()
+        with mock.patch("io_cryengine_importer.converter.convert_animations") as convert:
+            cast.rebuild(report=self.report)
+        convert.assert_not_called()  # Its clips are still in the file
+        self.assertEqual(2, len(self.strips()))
+        self.assertEqual(2, len(bpy.context.scene.timeline_markers))
+        self.assertEqual(["cin_intro_cam"], [o.name for o in bpy.data.objects if o.type == 'CAMERA'])
 
 
 if __name__ == "__main__":

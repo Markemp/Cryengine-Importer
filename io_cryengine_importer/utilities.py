@@ -18,11 +18,13 @@ def cleanup_usd_import(new_objects):
     """Delete all EMPTY objects created by USD import hierarchy.
     USD import creates container empties (root, _materials, Armature/SkelRoot)
     that are not needed. Returns filtered list with only non-EMPTY objects.
+    One batch_remove: each objects.remove scans the whole file (River City: 7.8 s of 38).
     """
+    kept = [obj for obj in new_objects if obj.type != 'EMPTY']
     empties = [obj for obj in new_objects if obj.type == 'EMPTY']
-    for obj in empties:
-        bpy.data.objects.remove(obj, do_unlink=True)
-    return [obj for obj in new_objects if obj not in empties]
+    if empties:
+        bpy.data.batch_remove(empties)
+    return kept
 
 def import_usd_objects(path, helpers=None):
     """The objects a .usda adds, without the USD import's container empties (their

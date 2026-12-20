@@ -101,7 +101,8 @@ python test_characters.py      # also: test_materials, test_prefabs, test_mech_g
 # Blender suites: run in background Blender, never in Geoff's session
 "/c/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python-exit-code 1 --python test_characters_blender.py
                                # also: test_levels_blender, test_instancing_blender, test_prefabs_blender, test_sc_ships_blender,
-                               # test_sc_materials_blender, test_material_sets_blender, test_materials_blender, test_cast_blender
+                               # test_sc_materials_blender, test_material_sets_blender, test_materials_blender, test_cast_blender,
+                               # test_mech_import_blender
 ```
 
 Run every suite before committing. `validate_mech_import.py`, `validate_loadouts.py` and `validate_prefabs.py` check imports against the real data in `D:\depot\MWO` (inside Blender); they're slow sanity checks, not unit tests.
@@ -175,6 +176,10 @@ What the importer relies on from the converter's USD output. Change both sides t
 - Root-motion direction: on some mechs the root keys are sideways, on others the converter's metadata is. `animations.pick_travel` picks whichever candidate matches the planted feet. Don't treat either source as authoritative.
 - Additive clips are deltas in Bip01's frame; on the bind pose hit reactions roll instead of pitching. Geoff treats that as authored.
 - The Mech importer's real clip path is the modal `AnimationImportModal` in `__init__.py`, not `import_all_animations_from_files`: change and test both.
+
+### Importing into a busy scene
+
+- An import touches only the objects it makes: users import a mech beside a level and a ship. The Mech importer used to take the file's first armature as its rig and sort every object in the file by name (an Adder took the Aurora's cooler as its rig and moved the ship's laser barrels and River City's damaged cars into its collections). `bones.import_armature` returns the armature, `import_mech` passes it and its new objects (`set(bpy.data.objects)` before/after) to every step, and loadouts find parts among those by name, `.NNN` suffix allowed. Never look an armature or object up file-wide (`find_armature_in_objects(bpy.data.objects)`, `bpy.data.objects.get(name)`). Not handled yet: the Mech collections are found by name, so a second mech shares the first's.
 
 ### Characters (KCD2 is the reference game)
 

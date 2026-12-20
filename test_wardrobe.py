@@ -36,6 +36,31 @@ COMPONENTS = """\ufeff<?xml version="1.0" encoding="utf-8"?>
    </Clothing>
    </DerivedComponents></Clothing>
   </Component>
+  <Head Name="Head" FilePath="humans/male/"><Elements>
+   <SkinElement EquipmentPart="face" Model="uberlod/uberlod_head.skin" />
+  </Elements><DerivedComponents>
+   <Head Name="m_head_049" FilePath="humans/male/head/m_head_049"><Elements>
+    <SkinElement EquipmentPart="face" Model="m_head_049.skin" Material="m_head_049_m01.mtl" />
+   </Elements></Head>
+  </DerivedComponents></Head>
+  <Body Name="Body" FilePath="humans/male/body/"><Elements>
+   <SkinElement EquipmentPart="torso" Model="../uberlod/uberlod_torso.skin" />
+  </Elements><DerivedComponents>
+   <Body Name="male_body_npc" Diffuse="#999999"><Elements>
+    <SkinElement EquipmentPart="torso" Model="male_body_torso.skin" Material="male_body_mat.mtl" />
+    <SkinElement EquipmentPart="arms" Model="dummy" />
+   </Elements><DerivedComponents>
+    <Body Name="m_pale"><DerivedComponents><Body Name="m_body_pale_01" Diffuse="#FFFFFF" /></DerivedComponents></Body>
+    <Body Name="m_invisible"><Elements><SkinElement EquipmentPart="torso" Model="dummy" /></Elements></Body>
+   </DerivedComponents></Body>
+  </DerivedComponents></Body>
+  <Hair Name="Hair" FilePath="humans/male/hair/"><Elements>
+   <SkinElement EquipmentPart="head" Model="../uberlod/uberlod_hair.skin" />
+  </Elements><DerivedComponents>
+   <Hair Name="x_hair_14" Diffuse="#1E1009"><Elements>
+    <SkinElement EquipmentPart="head" Model="m_hair_14/m_hair_14.skin" Material="hair_base/m_hair_03.mtl" />
+   </Elements><DerivedComponents><Hair Name="m_hair_014_black" Diffuse="#14100C" /></DerivedComponents></Hair>
+  </DerivedComponents></Hair>
  </Component>
  <Component Name="Female" Race="Human" Gender="Female">
   <Component Name="Clothing" FilePath="humans/female/clothing/">
@@ -76,6 +101,32 @@ class TestCatalogue(unittest.TestCase):
             variant = wardrobe.find(self.catalogue, name, MALE_CHR)
             self.assertEqual(base.elements, variant.elements)
             self.assertEqual("Coat05_m01", variant.variant_of)
+
+    def test_a_head_has_its_skin_in_its_own_folder(self):
+        head = wardrobe.find(self.catalogue, "m_head_049", MALE_CHR)
+        self.assertEqual("Head", head.kind)
+        self.assertEqual((("Objects/characters/humans/male/head/m_head_049/m_head_049.skin",
+                           "Objects/characters/humans/male/head/m_head_049/m_head_049_m01.mtl"),), head.elements)
+
+    def test_a_body_variant_wears_its_base_skins_but_no_dummies(self):
+        body = wardrobe.find(self.catalogue, "m_body_pale_01", MALE_CHR)
+        self.assertEqual((("Objects/characters/humans/male/body/male_body_torso.skin",
+                           "Objects/characters/humans/male/body/male_body_mat.mtl"),), body.elements)
+
+    def test_a_component_whose_only_model_is_a_dummy_wears_nothing(self):
+        self.assertEqual((), next(c for c in self.catalogue if c.name == "m_invisible").elements)
+
+    def test_paths_going_up_a_folder_are_resolved(self):
+        self.assertEqual((("Objects/characters/humans/male/uberlod/uberlod_torso.skin", ""),),
+                         wardrobe.find(self.catalogue, "Body", MALE_CHR).elements)
+
+    def test_a_hair_colour_is_its_tint(self):
+        hair = wardrobe.find(self.catalogue, "m_hair_014_black", MALE_CHR)
+        self.assertEqual(("Hair", "#14100C"), (hair.kind, hair.tint))
+        self.assertEqual("Objects/characters/humans/male/hair/m_hair_14/m_hair_14.skin", hair.elements[0][0])
+
+    def test_heads_and_hair_are_not_offered_as_clothing(self):
+        self.assertNotIn("m_head_049", wardrobe.names(self.catalogue, MALE_CHR))
 
     def test_a_character_is_offered_its_own_gender_clothing(self):
         self.assertEqual(["Coat05_m01", "Coat05_m02", "Coat05_m02b"], wardrobe.names(self.catalogue, MALE_CHR))  # Not Decor

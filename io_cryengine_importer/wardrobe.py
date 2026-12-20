@@ -2,6 +2,7 @@
 CharacterComponent.xml) and the equipment slot each piece goes in (Libs/Tables/item/
 equipment_slot.xml). Pure Python."""
 
+import posixpath
 import xml.etree.ElementTree as ElementTree
 from collections import namedtuple
 
@@ -11,8 +12,11 @@ MODEL_FOLDER = "Objects/characters/"  # Components' FilePaths are relative to it
 
 # elements: ((model, material), ...) game-relative; variant_of: the clothing whose models a
 # derived _mNN variant wears (only its tints differ); folder: its component's FilePath;
-# features: {feature name: Feature}, a variant's overriding its base's
-Clothing = namedtuple("Clothing", "name elements variant_of folder features")
+# features: {feature name: Feature}, a variant's overriding its base's; kind: Clothing, or Head, Hair,
+# Beard or Body (a character's own looks); tint: its Diffuse colour ("#RRGGBB": a hair colour), or None
+Clothing = namedtuple("Clothing", "name elements variant_of folder features kind tint")
+LOOKS = ("Head", "Hair", "Beard", "Body")
+DUMMY = "dummy"  # A body element standing for no model
 # A piece's use of a ClothingMaterial for one feature: tile (u, v) multiplies the material's,
 # offset (u, v) and rotate (degrees) add to it. A feature naming no material keeps its base's.
 Feature = namedtuple("Feature", "material tile offset rotate")
@@ -39,39 +43,53 @@ def catalogue(text):
         for child in element:
             if child.tag == "Component":
                 visit(child, child.get("FilePath", folder))
-            elif child.tag == "Clothing":
+            elif child.tag in ("Clothing",) + LOOKS:
                 add(child, folder, None, (), {})
             else:
                 visit(child, folder)
 
     def add(element, folder, base, inherited, features):
         """base: the nearest enclosing clothing with models of its own (groupings like Decor have none)."""
-        own = tuple((MODEL_FOLDER + folder + e.get("Model"), MODEL_FOLDER + folder + e.get("Material", ""))
-                    for e in element.iterfind("Elements/*") if e.get("Model"))
+        folder = element.get("FilePath", folder).replace("\\", "/").rstrip("/") + "/"
+        own = tuple((_path(folder, e.get("Model")), _path(folder, e.get("Material", "")) if e.get("Material") else "")
+                    for e in element.iterfind("Elements/*") if e.get("Model") and e.get("Model") != DUMMY)
+        has_own = any(e.get("Model") for e in element.iterfind("Elements/*"))  # A dummy is its own: none
         features = dict(features)
         for f in element.iterfind("Features/Feature"):
             inherited_material = features[f.get("Name")].material if f.get("Name") in features else None
             number = lambda key, default: float(f.get(key, default))
             features[f.get("Name")] = Feature(f.get("Material", inherited_material), (number("TileU", 1), number("TileV", 1)),
                                               (number("OffsetU", 0), number("OffsetV", 0)), number("RotateUV", 0))
-        found.append(Clothing(element.get("Name"), own or inherited, None if own else base, folder, features))
-        for derived in element.iterfind("DerivedComponents/Clothing"):
-            add(derived, folder, element.get("Name") if own else base, own or inherited, features)
+        found.append(Clothing(element.get("Name"), own if has_own else inherited, None if has_own else base, folder,
+                              features, element.tag, element.get("Diffuse")))
+        for derived in element.iterfind(f"DerivedComponents/{element.tag}"):
+            add(derived, folder, element.get("Name") if has_own else base, own if has_own else inherited, features)
 
     visit(ElementTree.fromstring(text.lstrip("\ufeff").encode("utf-8")), "")
     return found
 
 
+def _path(folder, relative):
+    """A component's file, game-relative (some go up a folder: ../uberlod/...)."""
+    return MODEL_FOLDER + posixpath.normpath(folder + relative)
+
+
 def _owner(folder):
-    """The model folder a clothing folder's wearers live in: humans/male/clothing/ → humans/male/."""
-    return folder.lower().rsplit("clothing/", 1)[0]
+    """The model folder a component's wearers live in: humans/male/clothing/ and humans/male/head/x/ → humans/male/."""
+    parts = folder.lower().split("/")
+    return "/".join(parts[:2]) + "/" if len(parts) > 2 else ""
+
+
+def _fits(component, chr_path):
+    """Whether the character (by its .chr) can wear the component: its race's and gender's, not a template."""
+    owner = _owner(component.folder)
+    return (bool(component.elements) and not _template(component) and bool(owner)
+            and f"characters/{owner}" in chr_path.replace("\\", "/").lower())
 
 
 def names(clothes, chr_path):
     """The clothing a character (by its .chr) can wear: its race's and gender's."""
-    path = chr_path.replace("\\", "/").lower()
-    return [c.name for c in clothes if c.elements and not _template(c)
-            and _owner(c.folder) and f"characters/{_owner(c.folder)}" in path]
+    return [c.name for c in clothes if c.kind == "Clothing" and _fits(c, chr_path)]
 
 
 def _template(clothing):
@@ -80,8 +98,8 @@ def _template(clothing):
 
 
 def find(clothes, name, chr_path):
-    """The clothing called name that the character (by its .chr) can wear, or None."""
-    return next((c for c in clothes if c.name == name and c.name in names([c], chr_path)), None)
+    """The clothing (or head, hair...) called name that the character (by its .chr) can wear, or None."""
+    return next((c for c in clothes if c.name == name and _fits(c, chr_path)), None)
 
 
 def slot_rules(text):

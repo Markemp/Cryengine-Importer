@@ -35,6 +35,8 @@ def parts(owner, clip_names, leg=False, name=None):
         model, _, clip = clip_name.rpartition("_anim_")
         base, _, word = clip.lower().rpartition("_")
         word = word.split(".")[0]  # A copy's .001
+        if word == "back" and base.endswith("_sweep"):  # The Hornet's wings; chairs also turn back
+            word = OPEN_WORDS[0]
         if word not in OPEN_WORDS + CLOSE_WORDS:
             continue
         model = model.lower().split(".")[0]

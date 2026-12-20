@@ -32,16 +32,17 @@ def import_character(path, basedir, report, converter=None, facial_poses=True, m
     return os.path.splitext(os.path.basename(path))[0] if armature is not None else None
 
 
-def add_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True):
-    """import_character, returning the character's armature (or None after report.fail())."""
-    name = os.path.splitext(os.path.basename(path))[0]
+def add_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True, name=None):
+    """import_character, returning the character's armature (or None after report.fail()), named name
+    (by default its file's)."""
+    name = name or os.path.splitext(os.path.basename(path))[0]
     relative = os.path.relpath(path, basedir).replace("\\", "/")
     if relative.lower().endswith(".cdf"):
         character, problems = characters.load_character(relative, lambda game_path: _read_xml(basedir, game_path))
         for problem in problems:
             report.add_warning(problem)
     else:
-        character = _lone_character(relative, name)
+        character = _lone_character(relative, os.path.splitext(os.path.basename(path))[0])
     if character is None or not character.model:
         report.fail(f"{relative}: no character model (.chr) to import")
         return None

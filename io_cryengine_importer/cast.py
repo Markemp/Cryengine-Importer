@@ -3,12 +3,15 @@ JSON recipe (a text block in the .blend) the scene can be rebuilt from. Plain-ar
 used by the Cast panel and by scripts (the Blender MCP) alike.
 
 Recipe: {"version": 1, "characters": [{"name", "model" (game-relative), "game" (the game folder),
-"location" [x, y, z], "rotation" [x, y, z] in degrees, "outfit" {slot: item}}],
+"location" [x, y, z], "rotation" [x, y, z] in degrees, "outfit" {slot: item}, "soul" (a KCD2 NPC's)}],
 "cutscenes": [{"level" (its level.pak), "name", "actors" {actor: character}, "start" (frame)}]}.
 
 The Wardrobe dresses a character, one item per slot. An item is a KCD2 clothing name
 (CharacterComponent.xml: all its skins, the slot from equipment_slot.xml) or a .skin/.cdf file
-(game-relative in the recipe; the slot named, else the model's name).
+(game-relative in the recipe; the slot named, else the model's name). A KCD2 head, hair, beard or body
+(CharacterComponent.xml) is worn in the slot head, hair, beard or body.
+
+A KCD2 NPC is built from its soul (npcs.py): the gender's skeleton wearing the soul's looks and outfit.
 
 A KCD2 cutscene is played by the cast: each actor mapped to a character stands where the cutscene puts
 it (level coordinates: the scene origin is the level's) and plays its clip keys as NLA strips; its
@@ -23,7 +26,7 @@ import bpy
 from mathutils import Quaternion
 
 from . import (Cryengine_Importer, character_import, characters as cdfs, clothing_materials, constants, converter as
-               cry_converter, cutscenes, materials, wardrobe)
+               cry_converter, cutscenes, materials, npcs, wardrobe)
 from .import_report import ImportReport
 
 ORIGIN = "Cast Origin"
@@ -33,6 +36,8 @@ VERSION = 1
 SLOT_PROPERTY = character_import.SLOT_PROPERTY
 SKIN_FILES = (".skin", ".cdf")
 _tables = {}  # Game folder -> (clothing catalogue, slot rules, clothing tints); Nones for a game without them
+_souls = {}  # Game folder -> npcs.Data
+LOOK_ORDER = ("Body", "Beard", "Hair", "Head")  # The head last: its facial poses then move the hair and beard too
 
 
 def characters():
@@ -40,17 +45,17 @@ def characters():
     return [c["name"] for c in _load()["characters"]]
 
 
-def add_character(path, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, report=None):
+def add_character(path, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, report=None, name=None):
     """Import the character at path (.cdf, .skin or .chr in an extracted game), place it (rotation
-    in degrees) and add it to the recipe. converter (a command list) converts its models first.
-    Returns its name, or None after report.fail()."""
+    in degrees) and add it to the recipe, named name (by default its file's). converter (a command list)
+    converts its models first. Returns its name, or None after report.fail()."""
     report = report or ImportReport()
     basedir = Cryengine_Importer.get_base_dir(path)
     if basedir is None or not os.path.isfile(path):
         report.fail(f"{path}: not a character file in an extracted game")
         return None
     model = os.path.relpath(path, basedir).replace("\\", "/")
-    armature = _import(basedir, model, location, rotation, converter, report)
+    armature = _import(basedir, model, location, rotation, converter, report, name)
     if armature is None:
         return None
     recipe = _load()
@@ -58,6 +63,34 @@ def add_character(path, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
                                  "location": list(location), "rotation": list(rotation)})
     _save(recipe)
     return armature.name
+
+
+def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, unsplitter=None, report=None):
+    """Build the KCD2 NPC whose soul (name or id) is in the extracted game at game: its gender's skeleton
+    wearing the looks and outfit Storm's rules give it (npcs.py), named after the soul. What the game
+    picks at random or the tables lack is reported. Returns its name, or None after report.fail()."""
+    report = report or ImportReport()
+    if game not in _souls:
+        _souls[game] = npcs.read(game)
+    data = _souls[game]
+    preset = npcs.preset(data, soul)
+    if preset is None:
+        report.fail(f"{soul}: no human soul of that name or id in {game}")
+        return None
+    name = add_character(os.path.join(game, npcs.skeleton(preset.gender)), location, rotation, converter, report, preset.soul)
+    if name is None:
+        return None
+    recipe = _load()
+    _entry(recipe, name)["soul"] = preset.soul
+    _save(recipe)
+    for problem in [f"unreadable table {p}" for p in data.unreadable] + preset.notes:
+        report.add_warning(problem)
+    clothes = _wardrobe(game)[0] or []
+    looks = [preset.looks[k] for k in LOOK_ORDER if k in preset.looks]
+    for item in looks + preset.clothes:
+        if not any(c.name == item and not c.elements for c in clothes):  # Clean-shaven: a beard of no model
+            wear(name, item, converter=converter, unsplitter=unsplitter, report=report)
+    return name
 
 
 def place(name, location=None, rotation=None):
@@ -130,7 +163,8 @@ def _wear(armature, entry, item, slot, converter, unsplitter, report):
         if clothing is None:
             report.add_warning(f"{item}: no such clothing for {entry['name']}")
             return None
-        elements, slot, label = clothing.elements, slot or wardrobe.slot_for(item, rules), item
+        default = wardrobe.slot_for(item, rules) if clothing.kind == "Clothing" else clothing.kind.lower()
+        elements, slot, label = clothing.elements, slot or default, item
     constants.basedir, constants.texture_extension = basedir, ".dds"
     meshes = character_import.wear(armature, elements, slot, label, basedir, converter, report)
     if not meshes:
@@ -138,8 +172,10 @@ def _wear(armature, entry, item, slot, converter, unsplitter, report):
         entry.get("outfit", {}).pop(slot, None)
         return None
     tints = _wardrobe(basedir)[2]
-    if clothing is not None and tints:
+    if clothing is not None and clothing.kind == "Clothing" and tints:
         materials.dress(meshes, item, clothing.features, tints, basedir, unsplitter, report)
+    if clothing is not None and clothing.kind == "Hair" and clothing.tint:
+        materials.tint(meshes, clothing.tint)
     return slot
 
 
@@ -194,7 +230,8 @@ def rebuild(converter=None, unsplitter=None, report=None):
         _delete(_armature(entry["name"]))
     kept = []
     for entry in recipe["characters"]:
-        armature = _import(entry["game"], entry["model"], entry["location"], entry["rotation"], converter, report)
+        armature = _import(entry["game"], entry["model"], entry["location"], entry["rotation"], converter, report,
+                           entry["name"] if "soul" in entry else None)
         if armature is None:
             continue
         entry = dict(entry, name=armature.name)
@@ -337,9 +374,9 @@ def _camera(camera, start, fps):
     return obj
 
 
-def _import(basedir, model, location, rotation, converter, report):
+def _import(basedir, model, location, rotation, converter, report, name=None):
     constants.basedir, constants.texture_extension = basedir, ".dds"  # Where its materials resolve
-    armature = character_import.add_character(os.path.join(basedir, model), basedir, report, converter)
+    armature = character_import.add_character(os.path.join(basedir, model), basedir, report, converter, name=name)
     if armature is None:
         return None
     armature.parent = _origin()

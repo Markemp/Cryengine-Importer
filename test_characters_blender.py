@@ -14,7 +14,7 @@ import bpy
 from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from io_cryengine_importer import Cryengine_Importer
+from io_cryengine_importer import Cryengine_Importer, character_import
 from io_cryengine_importer.character_import import import_animations, import_character
 from io_cryengine_importer.import_report import ImportReport
 
@@ -340,6 +340,21 @@ class TestFacialPoses(CharacterTestCase):
         self.run_import()
         for bone in bpy.data.objects["man"].pose.bones:
             self.assertTrue(bone.matrix_basis == bone.matrix_basis.Identity(4), bone.name)
+
+    def wear_head(self, armature):
+        return character_import.wear(bpy.data.objects[armature], (("objects/man/head.skin", None),), "head", "worn", self.game, None, self.report)
+
+    def test_a_worn_head_brings_its_poses(self):
+        armature = self.run_import(cdf(skins=("body",)))
+        self.wear_head(armature)
+        self.assertEqual(self.keys("worn_head"), ["Basis", "L_turn", "C_jawDrop"])
+        self.assertEqual(self.keys("body"), [])
+
+    def test_a_head_worn_again_has_its_poses_once(self):
+        armature = self.run_import(cdf(skins=("body",)))
+        self.wear_head(armature)
+        self.wear_head(armature)
+        self.assertEqual(self.keys("worn_head"), ["Basis", "L_turn", "C_jawDrop"])
 
     def test_no_poses_file_no_keys(self):
         os.remove(os.path.join(self.game, "objects/man/head_poses.xml"))

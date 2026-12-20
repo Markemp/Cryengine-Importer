@@ -223,11 +223,12 @@ def _build(character, name, root, basedir, report, facial_poses=True):
     return armature
 
 
-def _bake_poses(poses, armature):
-    """A shape key per facial pose on each mesh it moves: the pose's joint deltas
-    applied to the armature, the deformed mesh stored relative to rest."""
+def _bake_poses(poses, armature, keyless=False):
+    """A shape key per facial pose on each mesh it moves (keyless: only those with no shape keys yet):
+    the pose's joint deltas applied to the armature, the deformed mesh stored relative to rest."""
     joints = {name for deltas in poses.values() for name, _, _ in deltas}
-    meshes = [o for o in armature.children if o.type == 'MESH' and any(g.name in joints for g in o.vertex_groups)]
+    meshes = [o for o in armature.children if o.type == 'MESH' and any(g.name in joints for g in o.vertex_groups)
+              and not (keyless and o.data.shape_keys)]
     rest = {mesh: _deformed(mesh) for mesh in meshes}
     for name, deltas in poses.items():
         posed = [(armature.pose.bones[bone.name], t, r) for joint, t, r in deltas if (bone := utilities.find_bone(armature, joint))]
@@ -329,7 +330,8 @@ def _layer_collection(layer, collection):
 
 def wear(armature, elements, slot, name, basedir, converter, report):
     """Bind elements (game-relative (model, material) pairs) to the armature as one item in slot,
-    taking off what was there; its meshes are named <name>_<model> and say their slot. Returns them."""
+    taking off what was there; its meshes are named <name>_<model> and say their slot. A head brings its
+    facial poses, as shape keys on the meshes they move that have none yet. Returns them."""
     take_off(armature, slot)
     for material in dict.fromkeys(m for _, m in elements):  # One run per .mtl: -mtl applies to the whole run
         sources = [os.path.normpath(os.path.join(basedir, model)) for model, m in elements if m == material]
@@ -345,6 +347,10 @@ def wear(armature, elements, slot, name, basedir, converter, report):
     for mesh in meshes:
         mesh[SLOT_PROPERTY] = slot
         mesh.matrix_basis = placed @ mesh.matrix_basis  # Skins are in character space; binding kept them at the origin
+    for model, _ in elements:
+        poses = _read_xml(basedir, os.path.splitext(model)[0] + POSES_SUFFIX)
+        if poses is not None:
+            _bake_poses(characters.parse_poses(poses), armature, keyless=True)
     return meshes
 
 

@@ -235,5 +235,47 @@ class TestDress(TestClothing):
         self.assertEqual("coat_mtl_coat", self.mesh.data.materials[0].name)
 
 
+class TestTint(unittest.TestCase):
+    """A hair colour: a copy of each material, its base colour multiplied by the colour."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.material = bpy.data.materials.new("hair_mtl_haircap")
+        self.material.use_nodes = True
+        tree = self.material.node_tree
+        self.image = tree.nodes.new('ShaderNodeTexImage')
+        tree.links.new(self.image.outputs['Color'], self.bsdf(self.material).inputs['Base Color'])
+        self.meshes = []
+        for name in ("hair", "other_hair"):
+            mesh = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+            mesh.data.materials.append(self.material)
+            self.meshes.append(mesh)
+
+    @staticmethod
+    def bsdf(material):
+        return next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+
+    def test_the_meshes_get_a_tinted_copy(self):
+        materials.tint(self.meshes, "#14100C")
+        copy = self.meshes[0].material_slots[0].material
+        self.assertEqual("hair_mtl_haircap (#14100C)", copy.name)
+        self.assertIs(copy, self.meshes[1].material_slots[0].material)
+        mix = self.bsdf(copy).inputs['Base Color'].links[0].from_node
+        self.assertEqual(('MIX', 'MULTIPLY'), (mix.type, mix.blend_type))
+        self.assertEqual('TEX_IMAGE', mix.inputs[6].links[0].from_node.type)
+        expected = [materials._srgb_to_linear(v / 255) for v in (0x14, 0x10, 0x0C)]
+        for a, b in zip(mix.inputs[7].default_value[:3], expected):
+            self.assertAlmostEqual(a, b, places=5)
+
+    def test_the_original_is_left_alone(self):
+        materials.tint(self.meshes, "#14100C")
+        self.assertEqual('TEX_IMAGE', self.bsdf(self.material).inputs['Base Color'].links[0].from_node.type)
+
+    def test_tinting_again_reuses_the_copy(self):
+        materials.tint(self.meshes[:1], "#14100C")
+        materials.tint(self.meshes[1:], "#14100C")
+        self.assertEqual(2, len(bpy.data.materials))
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

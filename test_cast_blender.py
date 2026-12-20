@@ -19,7 +19,8 @@ from io_cryengine_importer import cast, character_import
 from mathutils import Vector
 
 from cutscene_fixtures import INTRO, INTRO_LAYER, write_level_pak
-from test_characters_blender import BODY_JOINTS, CHRPARAMS, CharacterTestCase, cdf, skeleton_usda
+from test_characters_blender import BODY_JOINTS, CHRPARAMS, HEAD_JOINTS, POSES, CharacterTestCase, cdf, skeleton_usda
+from test_npcs import DAVID, FILES as SOUL_FILES
 
 
 class CastTestCase(CharacterTestCase):
@@ -306,6 +307,127 @@ class TestWardrobeOperators(WardrobeTestCase):
         cast.wear(self.name, "Coat05_m01", report=self.report)
         bpy.ops.object.cryengine_cast_take_off(name=self.name, slot="body_coat")
         self.assertEqual({}, cast.outfit(self.name))
+
+
+NPC_COMPONENTS = """<database><CharacterComponents version="6">
+ <Component Name="Male" Race="Human" Gender="Male">
+  <Component Name="Clothing" FilePath="humans/male/clothing/">
+   <Clothing Name="Coat05_m05"><Elements><SkinElement Model="coat05.skin" /></Elements></Clothing>
+  </Component>
+  <Head Name="m_head_049" FilePath="humans/male/head/m_head_049"><Elements><SkinElement Model="m_head_049.skin" /></Elements></Head>
+  <Body Name="male_body_npc" FilePath="humans/male/body/"><Elements><SkinElement Model="male_body_torso.skin" /></Elements></Body>
+  <Beard Name="m_beard_00" FilePath="humans/male/beard/"><Elements><SkinElement Model="dummy" /></Elements></Beard>
+  <Beard Name="m_beard_06" FilePath="humans/male/beard/"><Elements><SkinElement Model="beards/m_beard_06.skin" /></Elements></Beard>
+  <Hair Name="x_hair_14" FilePath="humans/male/hair/"><Elements><SkinElement Model="m_hair_14/m_hair_14.skin" /></Elements>
+   <DerivedComponents><Hair Name="m_hair_014_black" Diffuse="#14100C" /></DerivedComponents></Hair>
+ </Component>
+</CharacterComponents></database>"""
+
+
+class TestNPCs(CastTestCase):
+    """KCD2 NPCs built from their souls: test_npcs' tables, a male skeleton and David's parts."""
+
+    def setUp(self):
+        super().setUp()
+        for path, text in SOUL_FILES.items():
+            self.write(path, text)
+        self.write("Libs/Tables/Character/CharacterComponent.xml", NPC_COMPONENTS)
+        self.write("Libs/Tables/item/equipment_slot.xml", SLOTS)
+        self.write(MALE + "skeleton/male.chr", "chr")
+        self.write(MALE + "skeleton/male.usda", skeleton_usda("male", HEAD_JOINTS, weighted="Root/Hips"))
+        parts = {"body/male_body_torso": "Root/Hips", "clothing/coat05": "Root/Hips",
+                 "head/m_head_049/m_head_049": "Root/Hips/Head/FacialRoot/jaw", "hair/m_hair_14/m_hair_14": "Root/Hips/Head/FacialRoot/jaw",
+                 "head/m_head_049/beards/m_beard_06": "Root/Hips/Head/FacialRoot/jaw"}
+        for part, weighted in parts.items():
+            self.write(MALE + part + ".skin", "skin")
+            self.write(MALE + part + ".usda", skeleton_usda(os.path.basename(part), HEAD_JOINTS, weighted=weighted))
+        self.write(MALE + "head/m_head_049/m_head_049_poses.xml", POSES)
+
+    def npc(self, soul="tzel_david"):
+        return cast.add_npc(self.game, soul, report=self.report)
+
+    def test_an_npc_is_its_souls_looks_and_outfit(self):
+        self.assertEqual("tzel_david", self.npc())
+        self.assertEqual({"body": "male_body_npc", "hair": "m_hair_014_black", "head": "m_head_049", "body_coat": "Coat05_m05"},
+                         cast.outfit("tzel_david"))  # Clean-shaven: his beard wears nothing
+
+    def test_it_is_found_by_its_soul_id_too(self):
+        self.assertEqual("tzel_david", self.npc(DAVID))
+
+    def test_its_hair_follows_its_face(self):
+        self.npc()
+        self.assertEqual(["body", "head", "hair", "body_coat"], list(cast.outfit("tzel_david")))
+        for mesh in (o for o in bpy.data.objects if o.get(cast.SLOT_PROPERTY) in ("head", "hair")):
+            self.assertEqual(["Basis", "L_turn", "C_jawDrop"], [k.name for k in mesh.data.shape_keys.key_blocks], mesh.name)
+
+    def test_a_beard_is_its_heads_own_and_follows_the_face(self):
+        self.npc()
+        cast.wear("tzel_david", "m_beard_06", report=self.report)
+        beard = bpy.data.objects["m_beard_06_m_beard_06"]
+        self.assertEqual("beard", beard[cast.SLOT_PROPERTY])
+        self.assertIsNotNone(beard.data.shape_keys)
+
+    def test_its_hair_has_its_colour(self):
+        with mock.patch("io_cryengine_importer.materials.tint") as tint:
+            self.npc()
+        meshes, colour = tint.call_args.args
+        self.assertEqual("#14100C", colour)
+        self.assertEqual({"hair"}, {m[cast.SLOT_PROPERTY] for m in meshes})
+
+    def test_what_isnt_built_is_reported(self):
+        self.npc()
+        warnings = " ".join(self.report.warnings)
+        self.assertIn("HoseSeparate01_mPattern01_m01", warnings)  # The tables name it; the catalogue hasn't it
+
+    def test_the_recipe_records_the_soul_and_rebuilds_it(self):
+        self.npc()
+        self.assertEqual("tzel_david", self.recipe()["characters"][0]["soul"])
+        cast.rebuild(report=self.report)
+        self.assertEqual(["tzel_david"], cast.characters())
+        self.assertEqual("tzel_david", bpy.data.objects["tzel_david"][cast.CAST_PROPERTY])
+
+    def test_a_soul_that_isnt_a_human_builds_nothing(self):
+        self.assertIsNone(self.npc("kmal_dog_3"))
+        self.assertIsNotNone(self.report.error)
+        self.assertEqual([], cast.characters())
+
+
+class TestNPCOperators(TestNPCs):
+    """The Cast panel's Add NPC: a game folder and a soul."""
+
+    @classmethod
+    def setUpClass(cls):
+        import io_cryengine_importer as addon
+        addon.register()
+        cls.addon = addon
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.addon.unregister()
+
+    def test_the_soul_field_suggests_the_games_named_souls(self):
+        self.assertEqual(["tzel_david"], self.addon._soul_search(mock.Mock(game=self.game), bpy.context, "david"))
+        self.assertEqual([], self.addon._soul_search(mock.Mock(game=os.path.join(self.game, "nowhere")), bpy.context, ""))
+
+    def test_an_npc_is_added_from_the_panel(self):
+        self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_add_npc(game=self.game, soul="tzel_david", convert_models=False))
+        self.assertEqual(["tzel_david"], cast.characters())
+
+    def test_an_unknown_soul_is_refused(self):
+        with self.assertRaises(RuntimeError):  # The operator reports an error
+            bpy.ops.object.cryengine_cast_add_npc(game=self.game, soul="nobody", convert_models=False)
+        self.assertEqual([], cast.characters())
+
+    def test_the_game_folder_defaults_to_the_casts(self):
+        self.assertEqual("", self.addon._cast_game())
+        self.add()
+        self.assertEqual(self.game, self.addon._cast_game())
+
+    def test_the_panel_offers_add_npc(self):
+        panel = mock.MagicMock()
+        self.addon.CRYENGINE_PT_cast.draw(panel, bpy.context)
+        operators = [c.args[0] for c in panel.layout.mock_calls if c[0].endswith("operator")]
+        self.assertIn("object.cryengine_cast_add_npc", operators)
 
 
 class TestCutscenes(CastTestCase):

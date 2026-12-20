@@ -32,16 +32,17 @@ def import_character(path, basedir, report, converter=None, facial_poses=True, m
     return os.path.splitext(os.path.basename(path))[0] if armature is not None else None
 
 
-def add_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True):
-    """import_character, returning the character's armature (or None after report.fail())."""
-    name = os.path.splitext(os.path.basename(path))[0]
+def add_character(path, basedir, report, converter=None, facial_poses=True, material_overrides=True, name=None):
+    """import_character, returning the character's armature (or None after report.fail()), named name
+    (by default its file's)."""
+    name = name or os.path.splitext(os.path.basename(path))[0]
     relative = os.path.relpath(path, basedir).replace("\\", "/")
     if relative.lower().endswith(".cdf"):
         character, problems = characters.load_character(relative, lambda game_path: _read_xml(basedir, game_path))
         for problem in problems:
             report.add_warning(problem)
     else:
-        character = _lone_character(relative, name)
+        character = _lone_character(relative, os.path.splitext(os.path.basename(path))[0])
     if character is None or not character.model:
         report.fail(f"{relative}: no character model (.chr) to import")
         return None
@@ -223,11 +224,12 @@ def _build(character, name, root, basedir, report, facial_poses=True):
     return armature
 
 
-def _bake_poses(poses, armature):
-    """A shape key per facial pose on each mesh it moves: the pose's joint deltas
-    applied to the armature, the deformed mesh stored relative to rest."""
+def _bake_poses(poses, armature, keyless=False):
+    """A shape key per facial pose on each mesh it moves (keyless: only those with no shape keys yet):
+    the pose's joint deltas applied to the armature, the deformed mesh stored relative to rest."""
     joints = {name for deltas in poses.values() for name, _, _ in deltas}
-    meshes = [o for o in armature.children if o.type == 'MESH' and any(g.name in joints for g in o.vertex_groups)]
+    meshes = [o for o in armature.children if o.type == 'MESH' and any(g.name in joints for g in o.vertex_groups)
+              and not (keyless and o.data.shape_keys)]
     rest = {mesh: _deformed(mesh) for mesh in meshes}
     for name, deltas in poses.items():
         posed = [(armature.pose.bones[bone.name], t, r) for joint, t, r in deltas if (bone := utilities.find_bone(armature, joint))]
@@ -329,7 +331,8 @@ def _layer_collection(layer, collection):
 
 def wear(armature, elements, slot, name, basedir, converter, report):
     """Bind elements (game-relative (model, material) pairs) to the armature as one item in slot,
-    taking off what was there; its meshes are named <name>_<model> and say their slot. Returns them."""
+    taking off what was there; its meshes are named <name>_<model> and say their slot. A head brings its
+    facial poses, as shape keys on the meshes they move that have none yet. Returns them."""
     take_off(armature, slot)
     for material in dict.fromkeys(m for _, m in elements):  # One run per .mtl: -mtl applies to the whole run
         sources = [os.path.normpath(os.path.join(basedir, model)) for model, m in elements if m == material]
@@ -345,7 +348,17 @@ def wear(armature, elements, slot, name, basedir, converter, report):
     for mesh in meshes:
         mesh[SLOT_PROPERTY] = slot
         mesh.matrix_basis = placed @ mesh.matrix_basis  # Skins are in character space; binding kept them at the origin
+    for model, _ in elements:
+        bake_poses(armature, model, basedir)
     return meshes
+
+
+def bake_poses(armature, head, basedir):
+    """The facial poses of the head (a game-relative .skin), if it has any, as shape keys on the armature's
+    meshes they move that have none yet: a head, or hair and a beard worn after it."""
+    poses = _read_xml(basedir, os.path.splitext(head)[0] + POSES_SUFFIX)
+    if poses is not None:
+        _bake_poses(characters.parse_poses(poses), armature, keyless=True)
 
 
 def _needs_converting_with(source, material):

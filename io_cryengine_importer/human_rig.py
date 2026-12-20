@@ -29,7 +29,8 @@ CURL = {"Thumb": (0.3, 0.6, 0.8)}
 CURL_DEFAULT = (1.4, 1.6, 1.1)
 CURL_FRAMES = 10  # The curl action's length: open at 0, curled at CURL_FRAMES
 EYES = "Eyes"
-EYE_BONES = ("eye_left_bone", "eye_right_bone")
+EYE_BONES = (("eye_left_bone", "eye_right_bone"),  # KCD2's
+             ("FACIAL_LOD1_L_Eyeball", "FACIAL_LOD1_R_Eyeball"))  # Star Citizen's, from the head's skin
 EYE_TARGET = "Eyes_Target"
 EYE_AIM = "eye_aim"
 EYE_DISTANCE = 1.0  # How far in front of the eyes the target starts, in m
@@ -76,9 +77,9 @@ def add(armature, report):
             direction = (where - lower.head).normalized()
             _new(edit, f"{pole}_IK.{side}", where, where + direction * CONTROL_LENGTH, edit[root])
             rig.append((side, control, pole, upper.name, lower.name, end.name, chain_upper.name, chain_lower.name))
-    eyes = all(n in edit for n in EYE_BONES)
+    eyes = next((pair for pair in EYE_BONES if all(n in edit for n in pair)), None)
     if eyes:
-        middle = sum((edit[n].head for n in EYE_BONES), Vector()) / len(EYE_BONES)
+        middle = sum((edit[n].head for n in eyes), Vector()) / len(eyes)
         _new(edit, EYE_TARGET, middle + FORWARD * EYE_DISTANCE, middle + FORWARD * (EYE_DISTANCE + CONTROL_LENGTH), edit[root])
 
     bpy.ops.object.mode_set(mode='POSE')
@@ -97,7 +98,7 @@ def add(armature, report):
 
     fingers = _fingers(armature)
     if eyes:
-        _eyes(armature)
+        _eyes(armature, eyes)
     _collections(armature, rig, helpers, fingers, eyes)
     bpy.ops.object.mode_set(mode='OBJECT')
     _widgets(armature, rig, fingers, eyes)
@@ -121,8 +122,10 @@ def _fingers(armature):
         for finger in FINGER_NAMES:
             for number, angle in enumerate(CURL.get(finger, CURL_DEFAULT), 1):
                 bone, child = (bones_.get(f"{prefix}Hand{finger}{n}") for n in (number, number + 1))
-                if bone and child:
-                    axis = bone.matrix_local.to_3x3().inverted() @ (child.head_local - bone.head_local).cross(palm)
+                if bone and (child or bone.parent):
+                    # Along the finger: to the next joint, or on from the last (Star Citizen has no tip bones)
+                    along = child.head_local - bone.head_local if child else bone.head_local - bone.parent.head_local
+                    axis = bone.matrix_local.to_3x3().inverted() @ along.cross(palm)
                     joints.append((f"curl_{finger}.{side}", bone.name, Quaternion(axis.normalized(), angle)))
     if not joints:
         return []
@@ -155,11 +158,11 @@ def _fingers(armature):
     return [name for _, name, _ in joints]
 
 
-def _eyes(armature):
+def _eyes(armature, eyes):
     """Each eye tracks the look target along the axis it looks down at rest, as much as the eye_aim slider says."""
     armature[EYE_AIM] = 0.0
     armature.id_properties_ui(EYE_AIM).update(min=0.0, max=1.0, description="1 = the eyes look at Eyes_Target, 0 = they play their animation")
-    for name in EYE_BONES:
+    for name in eyes:
         rest = armature.data.bones[name].matrix_local.to_3x3()
         axis, sign = max(((i, s) for i in range(3) for s in (1, -1)), key=lambda a: a[1] * rest.col[a[0]].dot(FORWARD))
         con = armature.pose.bones[name].constraints.new('DAMPED_TRACK')

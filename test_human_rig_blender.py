@@ -19,12 +19,13 @@ from io_cryengine_importer.character_import import add_character
 from test_characters_blender import CharacterTestCase, cdf, skeleton_usda
 
 
-def human_joints(root="Human_Male"):
-    """KCD2's limb bones: elbows bent back, knees forward, the man facing +y."""
+def human_joints(root="Human_Male", tips=True, eyes=("eye_left_bone", "eye_right_bone")):
+    """KCD2's limb bones: elbows bent back, knees forward, the man facing +y. Star Citizen's skeleton has
+    the same names but no fingertip bones (tips=False), and its eyeballs come with the head."""
     joints = [(root, (0, 0, 0)), (f"{root}/Hips", (0, 0, 0.9)), (f"{root}/Hips/Spine", (0, 0, 1.0)),
               (f"{root}/LeftHand_IKTarget", (0, 0, 0)), (f"{root}/Hips/Spine/Head", (0, 0, 1.6)),
-              (f"{root}/Hips/Spine/Head/eye_left_bone", (-0.03, 0.1, 1.65)),
-              (f"{root}/Hips/Spine/Head/eye_right_bone", (0.03, 0.1, 1.65))]
+              (f"{root}/Hips/Spine/Head/{eyes[0]}", (-0.03, 0.1, 1.65)),
+              (f"{root}/Hips/Spine/Head/{eyes[1]}", (0.03, 0.1, 1.65))]
     for prefix, x in (("Left", -1), ("Right", 1)):
         shoulder = f"{root}/Hips/Spine/{prefix}Shoulder"
         arm, forearm = f"{shoulder}/{prefix}Arm", f"{shoulder}/{prefix}Arm/{prefix}ForeArm"
@@ -37,7 +38,7 @@ def human_joints(root="Human_Male"):
                    (f"{foot}/{prefix}ToeBase", (0.15 * x, 0.12, 0.02))]
         for finger, y in (("Thumb", 0.06), ("Index", 0.04), ("Middle", 0.02), ("Ring", 0), ("Pinky", -0.02)):
             path = f"{forearm}/{prefix}Hand"
-            for joint, z in enumerate((0.9, 0.86, 0.83, 0.81), 1):
+            for joint, z in enumerate((0.9, 0.86, 0.83, 0.81)[:4 if tips else 3], 1):
                 path += f"/{prefix}Hand{finger}{joint}"
                 joints.append((path, (0.52 * x, y, z)))
     return joints
@@ -49,11 +50,13 @@ class ManTestCase(CharacterTestCase):
 
 
 class RigTestCase(ManTestCase):
+    joints = staticmethod(human_joints)
+
     def setUp(self):
         super().setUp()
-        joints = human_joints()
+        joints = self.joints()
         for name in ("man", "body", "head"):
-            self.write(f"objects/man/{name}.usda", skeleton_usda(name, joints, weighted="Human_Male/Hips"))
+            self.write(f"objects/man/{name}.usda", skeleton_usda(name, joints, weighted=joints[1][0]))
         self.armature = self.man()
         self.assertTrue(human_rig.add(self.armature, self.report), self.report.error)
 
@@ -247,6 +250,32 @@ class TestEyes(RigTestCase):
         self.pose(human_rig.EYE_TARGET).location = (0.3, 0, 0)
         bpy.context.view_layer.update()
         self.assertNotAlmostEqual(self.looking("eye_right_bone").x, 0, places=2)
+
+
+class TestStarCitizen(RigTestCase):
+    """Star Citizen's men and women: KCD2's bone names, three finger joints, the head's eyeballs."""
+    EYES = ("FACIAL_LOD1_L_Eyeball", "FACIAL_LOD1_R_Eyeball")
+    joints = staticmethod(lambda: human_joints("World", tips=False, eyes=TestStarCitizen.EYES))
+
+    def test_a_fingers_last_joint_curls_too(self):
+        self.assertIn("LeftHandIndex3", [b.name for b in self.armature.data.collections[human_rig.FINGERS].bones])
+        self.armature["curl_Index.L"] = 1.0
+        self.armature.update_tag()
+        bpy.context.view_layer.update()
+        last = self.pose("LeftHandIndex3")
+        turned = last.matrix.to_quaternion().rotation_difference(self.pose("LeftHandIndex2").matrix.to_quaternion())
+        self.assertGreater(turned.angle, 1.0)  # Bent against the joint before, not only carried
+
+    def test_the_eyes_look_at_the_target(self):
+        self.armature[human_rig.EYE_AIM] = 1.0
+        target = self.pose(human_rig.EYE_TARGET)
+        target.location = (0, 0, 0.5)
+        self.armature.update_tag()
+        bpy.context.view_layer.update()
+        for eye in self.EYES:
+            pose = self.pose(eye)
+            looking = pose.matrix.to_3x3() @ (pose.bone.matrix_local.to_3x3().inverted() @ Vector((0, 1, 0)))
+            self.assertAt(looking.normalized(), (target.head - pose.head).normalized())
 
 
 class TestNotHuman(ManTestCase):

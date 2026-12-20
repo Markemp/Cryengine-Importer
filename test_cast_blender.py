@@ -388,6 +388,13 @@ class TestNPCs(NPCTestCase):
         self.assertEqual(["tzel_david"], cast.characters())
         self.assertEqual("tzel_david", bpy.data.objects["tzel_david"][cast.CAST_PROPERTY])
 
+    def test_a_second_npc_of_one_soul_is_drawn_from_its_own_name(self):
+        from io_cryengine_importer import npcs
+        with mock.patch.object(npcs, "preset", wraps=npcs.preset) as preset:
+            self.assertEqual("tzel_man_5", self.npc("tzel_man_5"))
+            self.assertEqual("tzel_man_5.001", self.npc("tzel_man_5"))
+        self.assertEqual(["tzel_man_5", "tzel_man_5.001"], [c.kwargs["seed"] for c in preset.call_args_list])
+
     def test_a_soul_that_isnt_a_human_builds_nothing(self):
         self.assertIsNone(self.npc("kmal_dog_3"))
         self.assertIsNotNone(self.report.error)

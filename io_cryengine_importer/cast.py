@@ -3,11 +3,16 @@ JSON recipe (a text block in the .blend) the scene can be rebuilt from. Plain-ar
 used by the Cast panel and by scripts (the Blender MCP) alike.
 
 Recipe: {"version": 1, "characters": [{"name", "model" (game-relative), "game" (the game folder),
-"location" [x, y, z], "rotation" [x, y, z] in degrees, "outfit" {slot: item}}]}.
+"location" [x, y, z], "rotation" [x, y, z] in degrees, "outfit" {slot: item}}],
+"cutscenes": [{"level" (its level.pak), "name", "actors" {actor: character}, "start" (frame)}]}.
 
 The Wardrobe dresses a character, one item per slot. An item is a KCD2 clothing name
 (CharacterComponent.xml: all its skins, the slot from equipment_slot.xml) or a .skin/.cdf file
-(game-relative in the recipe; the slot named, else the model's name)."""
+(game-relative in the recipe; the slot named, else the model's name).
+
+A KCD2 cutscene is played by the cast: each actor mapped to a character stands where the cutscene puts
+it (level coordinates: the scene origin is the level's) and plays its clip keys as NLA strips; its
+cameras are placed with their field of view keyed, and the Director's cuts are camera markers."""
 
 import json
 import math
@@ -15,8 +20,10 @@ import os
 import re
 
 import bpy
+from mathutils import Quaternion
 
-from . import Cryengine_Importer, character_import, characters as cdfs, clothing_materials, constants, materials, wardrobe
+from . import (Cryengine_Importer, character_import, characters as cdfs, clothing_materials, constants, converter as
+               cry_converter, cutscenes, materials, wardrobe)
 from .import_report import ImportReport
 
 ORIGIN = "Cast Origin"
@@ -197,6 +204,137 @@ def rebuild(converter=None, unsplitter=None, report=None):
         kept.append(entry)
     recipe["characters"] = kept
     _save(recipe)
+    _clear_cutscenes()
+    for entry in recipe.get("cutscenes", []):
+        _play(entry["level"], entry["name"], entry["actors"], entry["start"], converter, report)
+
+
+def add_cutscene(level_pak, name, actors, start=1, converter=None, report=None):
+    """Play the level.pak's cutscene called name from frame start: actors maps its actors to the
+    cast's characters (an actor left out isn't played). converter converts the clips. Recorded in the recipe."""
+    report = report or ImportReport()
+    if _play(level_pak, name, actors, start, converter, report):
+        recipe = _load()
+        recipe.setdefault("cutscenes", []).append({"level": level_pak, "name": name, "actors": dict(actors), "start": start})
+        _save(recipe)
+
+
+CLIP_FPS = 30  # KCD2's clips; the converter writes one frame per key
+CUTSCENE_PROPERTY = "cryengine_cutscene"  # Marks a camera a cutscene made
+
+
+def _clear_cutscenes():
+    """Remove the cameras and cut markers playing cutscenes made (strips go with their characters)."""
+    scene = bpy.context.scene
+    for marker in [m for m in scene.timeline_markers if m.camera and CUTSCENE_PROPERTY in m.camera]:
+        scene.timeline_markers.remove(marker)
+    for obj in [o for o in bpy.data.objects if CUTSCENE_PROPERTY in o]:
+        bpy.data.objects.remove(obj)
+
+
+def _play(level_pak, name, actors, start, converter, report):
+    cutscene = cutscenes.read_cutscene(level_pak, name)
+    if cutscene is None:
+        report.fail(f"{level_pak} has no cutscene {name}")
+        return False
+    scene = bpy.context.scene
+    fps = scene.render.fps / scene.render.fps_base
+    for actor in cutscene.actors:
+        armature = _armature(actors[actor.name]) if actor.name in actors else None
+        if armature is None:
+            continue
+        place(armature[CAST_PROPERTY], actor.position,
+              [math.degrees(a) for a in Quaternion(actor.rotation).to_euler()])
+        _key_transform(armature, actor, start, fps)
+        clips = _cutscene_clips(armature, [k.clip for k in actor.keys if k.clip], converter, report)
+        keys = {o.data.shape_keys for o in armature.children_recursive if o.type == 'MESH' and o.data.shape_keys}
+        for key in actor.keys:
+            action = clips.get((key.clip or "").lower())
+            if action is None:
+                continue
+            _strip(armature, name, key, action, start + key.time * fps, fps)
+            face = bpy.data.actions.get(action.name + character_import.FACE_SUFFIX)
+            for shape_keys in keys if face else ():
+                slot = next((s for s in face.slots if s.identifier == "KE" + shape_keys.name), None)
+                if slot is not None:
+                    _strip(shape_keys, name, key, face, start + key.time * fps, fps).action_slot = slot
+    cameras = {c.name: _camera(c, start, fps) for c in cutscene.cameras}
+    for time, camera in cutscene.cuts:
+        scene.timeline_markers.new(camera, frame=round(start + time * fps)).camera = cameras.get(camera)
+    scene.frame_end = max(scene.frame_end, math.ceil(start + cutscene.length * fps))
+    return True
+
+
+def _cutscene_clips(armature, names, converter, report):
+    """{clip name (lower case): action} for the armature's clips of these names, converting those
+    not imported before (the loose .caf clips its .chrparams takes)."""
+    stem = os.path.basename(os.path.splitext(cry_converter.usda_path(armature[character_import.CHR_PROPERTY]))[0])
+    action = lambda clip: bpy.data.actions.get(f"{stem}_anim_{clip}")
+    missing = {n.lower() for n in names if action(n.lower()) is None}
+    if missing:
+        root, basedir = Cryengine_Importer._chrparams(armature)
+        files = cdfs.loose_clips(root, basedir) if root is not None else {}
+        for clip in sorted(missing - files.keys()):
+            report.add_skipped(clip, f"no clip of that name for {armature.name}")
+        found = [files[n] for n in sorted(missing & files.keys())]
+        if found and converter:
+            character_import.import_animations(armature, found, basedir, converter, report)
+        elif found:
+            report.add_warning(f"{armature.name}'s clips {', '.join(sorted(missing & files.keys()))} need converting: "
+                               f"set up Cryengine Converter 2.2.0 or newer in the add-on preferences")
+    return {n.lower(): action(n.lower()) for n in names if action(n.lower()) is not None}
+
+
+def _strip(owner, track_name, key, action, frame, fps):
+    """A strip playing the key's piece of the clip from frame, on the first of the owner's
+    (armature's or shape keys') tracks named track_name it fits on."""
+    animation = owner.animation_data or owner.animation_data_create()
+    tracks = [t for t in animation.nla_tracks if t.name == track_name]
+    for track in tracks + [None]:
+        if track is None:
+            track = animation.nla_tracks.new()
+            track.name = track_name
+        try:
+            strip = track.strips.new(key.clip, round(frame), action)
+            break
+        except RuntimeError:  # It overlaps a strip on this track
+            continue
+    strip.action_frame_start = key.start * CLIP_FPS
+    strip.action_frame_end = max(key.end * CLIP_FPS, strip.action_frame_start + 1)
+    strip.scale = fps / CLIP_FPS / (key.speed or 1)
+    return strip
+
+
+def _key_transform(obj, keyed, start, fps, pitch=0):
+    """Key the object's location and rotation by a cutscene actor's or camera's keys, each axis on
+    its own (rotations Euler XYZ in degrees, pitch added to x)."""
+    for i, keys in enumerate(keyed.position_keys):
+        for time, value in keys:
+            obj.location[i] = value
+            obj.keyframe_insert("location", index=i, frame=start + time * fps)
+    for i, keys in enumerate(keyed.rotation_keys):
+        for time, value in keys:
+            obj.rotation_euler[i] = math.radians(value + (pitch if i == 0 else 0))
+            obj.keyframe_insert("rotation_euler", index=i, frame=start + time * fps)
+
+
+def _camera(camera, start, fps):
+    """A Blender camera where the cutscene's is, its vertical field of view keyed."""
+    data = bpy.data.cameras.new(camera.name)
+    data.sensor_fit = 'VERTICAL'  # Cryengine's field of view is vertical
+    obj = bpy.data.objects.new(camera.name, data)
+    obj[CUTSCENE_PROPERTY] = camera.name
+    bpy.context.scene.collection.objects.link(obj)
+    obj.parent = _origin()
+    obj.location = camera.position
+    # Cryengine cameras look along y, z up; Blender's along -z, y up: 90 degrees more about x (Euler XYZ turns x first)
+    obj.rotation_euler = (Quaternion(camera.rotation) @ Quaternion((1, 0, 0), math.radians(90))).to_euler('XYZ')
+    _key_transform(obj, camera, start, fps, pitch=90)
+    data.angle_y = math.radians(camera.fov)
+    for time, fov in camera.fov_keys:
+        data.angle_y = math.radians(fov)
+        data.keyframe_insert("lens", frame=start + time * fps)
+    return obj
 
 
 def _import(basedir, model, location, rotation, converter, report):

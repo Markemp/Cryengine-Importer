@@ -29,6 +29,7 @@ from bpy.props import (
         CollectionProperty,
         FloatProperty,
         IntProperty,
+        PointerProperty,
         StringProperty,
         EnumProperty)
 from bpy_extras.io_utils import ImportHelper, orientation_helper
@@ -41,7 +42,7 @@ from . import animations
 from . import bones
 from . import sc_animations, sc_lights, sc_parts
 from . import material_sets
-from . import cast
+from . import cast, cutscenes
 from . import unsplitter
 from .import_report import ImportReport
 
@@ -1234,6 +1235,95 @@ class CastTakeOff(bpy.types.Operator):
         return {'FINISHED'}
 
 
+_cutscene_names = {}  # level.pak -> its cutscenes: reading them takes a second or two
+
+
+def _cutscene_search(self, context, edit_text):
+    """The Add Cutscene dialog's suggestions: the cutscenes of the level.pak selected in the file browser."""
+    if not self.filepath.lower().endswith(".pak") or not os.path.isfile(self.filepath):
+        return []
+    if self.filepath not in _cutscene_names:
+        _cutscene_names[self.filepath] = cutscenes.cutscene_names(self.filepath)
+    return [n for n in _cutscene_names[self.filepath] if edit_text.lower() in n.lower()]
+
+
+def _cast_search(self, context, edit_text):
+    """An actor's character suggestions: the Cast."""
+    return [n for n in cast.characters() if edit_text.lower() in n.lower()]
+
+
+class CastCutsceneActor(bpy.types.PropertyGroup):
+    actor: StringProperty()
+    character: StringProperty(name="Character", search=_cast_search,
+                              description="The Cast's character playing this actor; empty: left out")
+
+
+class CastCutscene(bpy.types.PropertyGroup):
+    """The cutscene being cast in the Cast panel."""
+    level: StringProperty()
+    name: StringProperty()
+    actors: CollectionProperty(type=CastCutsceneActor)
+
+
+class CastPickCutscene(bpy.types.Operator, ImportHelper):
+    """Cast a KCD2 cutscene: pick its level's level.pak, then the cutscene; map its actors in the Cast panel"""
+    bl_idname = "object.cryengine_cast_pick_cutscene"
+    bl_label = "Add Cutscene"
+    filename_ext = ".pak"
+    filter_glob: StringProperty(default="*.pak", options={'HIDDEN'})
+    cutscene: StringProperty(name="Cutscene", search=_cutscene_search,
+                             description="One of the cutscenes in the selected level.pak")
+
+    def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
+        found = cutscenes.read_cutscene(self.properties.filepath, self.cutscene)
+        if found is None:
+            self.report({'ERROR'}, f"{os.path.basename(self.properties.filepath)} has no cutscene {self.cutscene!r}")
+            return {'CANCELLED'}
+        pending = context.scene.cryengine_cutscene
+        pending.level, pending.name = self.properties.filepath, found.name
+        pending.actors.clear()
+        for actor in found.actors:
+            pending.actors.add().actor = actor.name
+        return {'FINISHED'}
+
+
+class CastPlayCutscene(bpy.types.Operator):
+    """Play the cutscene with the characters chosen for its actors, from the current frame"""
+    bl_idname = "object.cryengine_cast_play_cutscene"
+    bl_label = "Play Cutscene"
+    bl_options = {'UNDO'}
+    convert_clips: BoolProperty(name="Convert Clips", default=True)
+
+    def execute(self, context):
+        pending = context.scene.cryengine_cutscene
+        report = ImportReport()
+        command = (Cryengine_Importer.converter_command(context, report, minimum=converter.ANIMATION_MINIMUM_VERSION,
+                                                        purpose="convert the cutscene's clips")
+                   if self.convert_clips else None)
+        cast.add_cutscene(pending.level, pending.name, {a.actor: a.character for a in pending.actors if a.character},
+                          start=context.scene.frame_current, converter=command, report=report)
+        _clear_cutscene(pending)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'}
+
+
+class CastCancelCutscene(bpy.types.Operator):
+    """Leave this cutscene uncast"""
+    bl_idname = "object.cryengine_cast_cancel_cutscene"
+    bl_label = "Cancel"
+
+    def execute(self, context):
+        _clear_cutscene(context.scene.cryengine_cutscene)
+        return {'FINISHED'}
+
+
+def _clear_cutscene(pending):
+    pending.level = pending.name = ""
+    pending.actors.clear()
+
+
 class CRYENGINE_PT_cast(bpy.types.Panel):
     bl_label = "Cast"
     bl_space_type = 'VIEW_3D'
@@ -1251,6 +1341,21 @@ class CRYENGINE_PT_cast(bpy.types.Panel):
         row = self.layout.row(align=True)
         row.operator(CastAdd.bl_idname, icon='ADD')
         row.operator(CastRebuild.bl_idname, text="Rebuild", icon='FILE_REFRESH')
+        pending = context.scene.cryengine_cutscene
+        if pending.name:
+            self.draw_cutscene(pending)
+        else:
+            self.layout.operator(CastPickCutscene.bl_idname, icon='SEQUENCE')
+
+    def draw_cutscene(self, pending):
+        """The cutscene being cast: a character for each of its actors."""
+        box = self.layout.box()
+        box.label(text=pending.name, icon='SEQUENCE')
+        for actor in pending.actors:
+            box.prop(actor, "character", text=actor.actor.removeprefix(pending.name.split("__")[0] + "_"))
+        row = box.row(align=True)
+        row.operator(CastPlayCutscene.bl_idname, text="Play", icon='PLAY')
+        row.operator(CastCancelCutscene.bl_idname)
 
     def draw_wardrobe(self, name):
         """The selected character's outfit, one row per slot, and ways to add to it."""
@@ -1317,6 +1422,11 @@ classes = (
      CastWear,
      CastWearFile,
      CastTakeOff,
+     CastCutsceneActor,
+     CastCutscene,
+     CastPickCutscene,
+     CastPlayCutscene,
+     CastCancelCutscene,
      CRYENGINE_PT_cast,
      MessageOperator
  )
@@ -1324,6 +1434,7 @@ classes = (
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
+    bpy.types.Scene.cryengine_cutscene = PointerProperty(type=CastCutscene)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_asset_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_mech_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_prefab_import)
@@ -1338,6 +1449,7 @@ def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_level_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_character_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_sc_ship_import)
+    del bpy.types.Scene.cryengine_cutscene
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

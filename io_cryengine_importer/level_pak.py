@@ -82,6 +82,13 @@ def layer_names(leveldata):
     return {i: n[0] for i, n in names.items() if i != 0 and len(n) == 1}
 
 
+def read_matching(pak, wanted):
+    """{name: bytes} of the pak's entries whose name (lower case, forward slashes) wanted accepts."""
+    with zipfile.ZipFile(pak) as archive:
+        return {name: _read(archive, info) for info in archive.infolist()
+                for name in [info.filename.replace("\\", "/").lower()] if wanted(name)}
+
+
 def _read_entries(pak, wanted):
     """{wanted name: bytes or None}, names matched case-insensitively and with
     either slash."""

@@ -15,8 +15,11 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from io_cryengine_importer import cast
-from test_characters_blender import BODY_JOINTS, CharacterTestCase, cdf, skeleton_usda
+from io_cryengine_importer import cast, character_import
+from mathutils import Vector
+
+from cutscene_fixtures import INTRO, INTRO_LAYER, write_level_pak
+from test_characters_blender import BODY_JOINTS, CHRPARAMS, CharacterTestCase, cdf, skeleton_usda
 
 
 class CastTestCase(CharacterTestCase):
@@ -303,6 +306,187 @@ class TestWardrobeOperators(WardrobeTestCase):
         cast.wear(self.name, "Coat05_m01", report=self.report)
         bpy.ops.object.cryengine_cast_take_off(name=self.name, slot="body_coat")
         self.assertEqual({}, cast.outfit(self.name))
+
+
+class TestCutscenes(CastTestCase):
+    """A KCD2 cutscene played by the cast: actors mapped to characters, their clip keys on the NLA, its cameras."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("objects/man/man.chrparams", CHRPARAMS)
+        self.write("Animations/man/cinematics/cin_intro/cin_intro_man.caf", "caf")
+        self.pak = write_level_pak(self.game, {"cin_intro_0001.xml": INTRO_LAYER})
+        self.name = self.add()
+
+    def play(self, actors=None):
+        """Add the cutscene with the clip conversion faked: each clip becomes a 4 s action (30 fps)."""
+        def converted(converter, chr_path, clips, basedir):
+            return [self.write(f"objects/man/man.chr_anim_{os.path.basename(c)[:-4]}.usda", "#usda 1.0\n") for c in clips]
+
+        def action(clip, armature, in_place):
+            made = bpy.data.actions.new(os.path.basename(clip)[:-5])
+            made.use_frame_range, made.frame_start, made.frame_end = True, 0, 120
+            return made
+        with mock.patch("io_cryengine_importer.converter.convert_animations", side_effect=converted) as self.convert, \
+                mock.patch("io_cryengine_importer.animations.import_animation", side_effect=action):
+            cast.add_cutscene(self.pak, INTRO, {"cin_intro_man": self.name} if actors is None else actors,
+                              converter=["conv"], report=self.report)
+
+    def strips(self):
+        armature = bpy.data.objects[self.name]
+        return [(track.name, s.frame_start, s.action_frame_start, s.action_frame_end, round(s.scale, 5))
+                for track in armature.animation_data.nla_tracks for s in track.strips]
+
+    def test_an_actor_stands_where_the_cutscene_puts_him(self):
+        self.play()
+        armature = bpy.data.objects[self.name]
+        bpy.context.view_layer.update()
+        self.assertEqual((100.0, 200.0, 5.0), tuple(round(v, 4) for v in armature.matrix_world.translation))
+        self.assertAlmostEqual(math.radians(90), armature.matrix_world.to_euler().z, places=4)
+
+    def test_only_his_clips_are_converted(self):
+        self.play()
+        self.assertEqual((["conv"], bpy.data.objects[self.name]["cryengine_chr"],
+                          ["Animations/man/cinematics/cin_intro/cin_intro_man.caf"], self.game), self.convert.call_args.args)
+
+    def test_his_clip_keys_are_strips_at_their_times(self):
+        self.play()
+        fps = bpy.context.scene.render.fps  # 24: the 30 fps clips are scaled to play in real time
+        self.assertEqual([(INTRO, 1.0, 0.0, 60.0, round(fps / 30, 5)),
+                          (INTRO, 1.0 + 2 * fps, 60.0, 120.0, round(fps / 30 / 0.5, 5))], self.strips())
+
+    def test_his_face_plays_with_his_body(self):
+        head = bpy.data.objects["head"]
+        head.shape_key_add(name="Basis")
+        head.shape_key_add(name="C_jawDrop")
+        body = bpy.data.actions.new("man.chr_anim_cin_intro_man")  # Converted before
+        body.use_fake_user = True
+        character_import._facial_action("man.chr_anim_cin_intro_man_face", bpy.data.objects[self.name],
+                                        {"C_jawDrop": [(0, 0.0), (120, 1.0)]})
+        self.play()
+        self.convert.assert_not_called()
+        animation = head.data.shape_keys.animation_data
+        strips = [s for track in animation.nla_tracks for s in track.strips]
+        self.assertEqual([1.0, 1.0 + 2 * bpy.context.scene.render.fps], [s.frame_start for s in strips])
+        self.assertTrue(all(s.action_slot for s in strips))
+        bpy.context.scene.frame_set(1 + 2 * bpy.context.scene.render.fps)
+        self.assertAlmostEqual(0.5, head.data.shape_keys.key_blocks["C_jawDrop"].value, places=2)
+
+    def test_clips_left_unconverted_for_want_of_a_converter_are_reported(self):
+        cast.add_cutscene(self.pak, INTRO, {"cin_intro_man": self.name}, report=self.report)
+        self.assertTrue(any("cin_intro_man" in w and "Converter" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_an_actor_left_unmapped_is_left_out(self):
+        self.play(actors={})
+        self.assertIsNone(bpy.data.objects[self.name].animation_data)
+
+    def test_its_cameras_cut_as_the_director_does(self):
+        self.play()
+        camera = bpy.data.objects["cin_intro_cam"]
+        bpy.context.scene.frame_set(1)
+        self.assertEqual((100.0, 190.0, 6.0), tuple(round(v, 4) for v in camera.matrix_world.translation))
+        looking = camera.matrix_world.to_3x3() @ Vector((0, 0, -1))
+        self.assertEqual((0.0, 1.0, 0.0), tuple(round(v, 4) for v in looking))  # Cryengine cameras look along y
+        fps = bpy.context.scene.render.fps
+        self.assertEqual([(1, camera), (1 + 2 * fps, camera)],
+                         sorted((m.frame, m.camera) for m in bpy.context.scene.timeline_markers))
+
+    def test_a_camera_moves_and_turns_by_its_keys(self):
+        self.play()
+        camera = bpy.data.objects["cin_intro_cam"]
+        scene = bpy.context.scene
+        scene.frame_set(1 + 4 * scene.render.fps)
+        self.assertAlmostEqual(8, camera.matrix_world.translation.z, places=4)
+        looking = camera.matrix_world.to_3x3() @ Vector((0, 0, -1))
+        self.assertEqual((1.0, 0.0, 0.0), tuple(round(v, 4) for v in looking))
+
+    def test_an_actor_moves_by_his_keys(self):
+        self.play()
+        scene = bpy.context.scene
+        scene.frame_set(1 + 4 * scene.render.fps)
+        self.assertAlmostEqual(102, bpy.data.objects[self.name].matrix_world.translation.x, places=4)
+
+    def test_a_cameras_field_of_view_is_keyed(self):
+        self.play()
+        camera = bpy.data.objects["cin_intro_cam"].data
+        scene = bpy.context.scene
+        scene.frame_set(1)
+        self.assertAlmostEqual(40, math.degrees(camera.angle_y), places=3)
+        scene.frame_set(1 + 2 * scene.render.fps)
+        self.assertAlmostEqual(20, math.degrees(camera.angle_y), places=3)
+
+    def test_the_recipe_records_it(self):
+        self.play()
+        self.assertEqual([{"level": self.pak, "name": INTRO, "actors": {"cin_intro_man": self.name}, "start": 1}],
+                         self.recipe()["cutscenes"])
+
+    def test_rebuilding_plays_it_again_once(self):
+        self.play()
+        with mock.patch("io_cryengine_importer.converter.convert_animations") as convert:
+            cast.rebuild(report=self.report)
+        convert.assert_not_called()  # Its clips are still in the file
+        self.assertEqual(2, len(self.strips()))
+        self.assertEqual(2, len(bpy.context.scene.timeline_markers))
+        self.assertEqual(["cin_intro_cam"], [o.name for o in bpy.data.objects if o.type == 'CAMERA'])
+
+
+class TestCutsceneOperators(TestCutscenes):
+    """The Cast panel's cutscene flow: pick a level.pak and a cutscene, map its actors, play it."""
+
+    @classmethod
+    def setUpClass(cls):
+        import io_cryengine_importer as addon
+        addon.register()
+        cls.addon = addon
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.addon.unregister()
+
+    def pick(self):
+        return bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene=INTRO)
+
+    def test_the_cutscene_field_suggests_the_levels_cutscenes(self):
+        picker = mock.Mock(filepath=self.pak)
+        self.assertEqual([INTRO], self.addon._cutscene_search(picker, bpy.context, "intro"))
+        self.assertEqual([], self.addon._cutscene_search(picker, bpy.context, "song"))
+
+    def test_picking_a_cutscene_lists_its_actors_to_cast(self):
+        self.assertEqual({'FINISHED'}, self.pick())
+        pending = bpy.context.scene.cryengine_cutscene
+        self.assertEqual((self.pak, INTRO), (pending.level, pending.name))
+        self.assertEqual([("cin_intro_man", "")], [(a.actor, a.character) for a in pending.actors])
+
+    def test_a_cutscene_the_level_does_not_have_is_refused(self):
+        with self.assertRaises(RuntimeError):  # The operator reports an error
+            bpy.ops.object.cryengine_cast_pick_cutscene(filepath=self.pak, cutscene="cin_nothing")
+        self.assertEqual("", bpy.context.scene.cryengine_cutscene.name)
+
+    def test_the_actor_field_suggests_the_cast(self):
+        self.pick()
+        actor = bpy.context.scene.cryengine_cutscene.actors[0]
+        self.assertEqual([self.name], self.addon._cast_search(actor, bpy.context, ""))
+
+    def test_playing_casts_the_mapped_actors_and_clears_the_choice(self):
+        self.pick()
+        bpy.context.scene.cryengine_cutscene.actors[0].character = self.name
+        with mock.patch("io_cryengine_importer.cast.add_cutscene") as add:
+            self.assertEqual({'FINISHED'}, bpy.ops.object.cryengine_cast_play_cutscene(convert_clips=False))
+        self.assertEqual((self.pak, INTRO, {"cin_intro_man": self.name}), add.call_args.args)
+        self.assertEqual("", bpy.context.scene.cryengine_cutscene.name)
+
+    def test_the_panel_offers_a_character_for_each_actor(self):
+        self.pick()
+        panel = mock.MagicMock()
+        panel.draw_cutscene = lambda pending: self.addon.CRYENGINE_PT_cast.draw_cutscene(panel, pending)
+        self.addon.CRYENGINE_PT_cast.draw(panel, bpy.context)
+        fields = [c.kwargs.get("text") for c in panel.layout.mock_calls if c[0].endswith(".prop")]
+        self.assertEqual(["man"], fields)  # The actor's name without its cutscene's prefix
+
+    def test_cancelling_clears_the_choice(self):
+        self.pick()
+        bpy.ops.object.cryengine_cast_cancel_cutscene()
+        self.assertEqual(("", 0), (bpy.context.scene.cryengine_cutscene.name, len(bpy.context.scene.cryengine_cutscene.actors)))
 
 
 if __name__ == "__main__":

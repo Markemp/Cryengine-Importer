@@ -23,7 +23,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
                                               pose_label, without_material_overrides, animation_databases,
-                                              facial_weights, clip_folders)
+                                              facial_weights, clip_folders, loose_clips, keys_body)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -220,6 +220,14 @@ class TestClipFolders(unittest.TestCase):
         self.assertEqual(self.folders('<Animation name="walk" path="Animations/other/walk.caf"/>'),
                          [("Animations/other", 1)])
 
+    def test_each_loose_clip_is_found_by_name(self):
+        # A cutscene names its clips without a folder (cin_intro_henry, aim_bow)
+        clips = loose_clips(ET.fromstring(r"""<Params><AnimationList>
+            <Animation name="#filepath" path="Animations\humans\male"/>
+            <Animation name="*" path="*\*.caf"/></AnimationList></Params>"""), self.folder.name)
+        self.assertEqual("Animations/humans/male/cinematics/cin_intro/cin_intro_henry.caf", clips["cin_intro_henry"])
+        self.assertEqual("Animations/humans/male/aimposes/aim_bow.caf", clips["aim_bow"])
+
     def test_folders_without_clips_and_missing_files_are_left_out(self):
         self.assertEqual(self.folders("""
             <Animation name="#filepath" path="Animations/humans/facials"/>
@@ -268,6 +276,14 @@ class TestFacialWeights(unittest.TestCase):
 
     def test_a_clip_of_bones_has_none(self):
         self.assertEqual(facial_weights(clip_usda(["Hips", "Hips/Spine"], [(0.1, 0.2)])), {})
+
+    def test_a_facial_clip_keys_only_a_few_helper_bones(self):
+        helpers = ["Hips/Head/eye_left_bone", "Hips/Head/eye_right_bone", "camera", "Spine_IKTarget"]
+        self.assertFalse(keys_body(clip_usda(["FA_POSE_C_jawDrop", *helpers], [(0.5, 0, 0, 0, 0)])))
+
+    def test_a_cutscene_clip_keys_face_and_body(self):
+        bones = [f"Hips/bone_{i}" for i in range(30)]
+        self.assertTrue(keys_body(clip_usda(["FA_POSE_C_jawDrop", *bones], [(0.5, *[0] * 30)])))
 
 
 class TestPoses(unittest.TestCase):

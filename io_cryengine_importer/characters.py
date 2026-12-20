@@ -147,6 +147,13 @@ def clip_folders(chrparams, basedir):
     sorted (game-relative folder, count). A wildcard in an entry's folder searches every
     folder below its fixed part, that one included, as the converter does (KCD2's
     "*\\*.caf" under #filepath brings each cutscene's folder)."""
+    counts = collections.Counter(posixpath.dirname(f) for f in loose_clips(chrparams, basedir).values())
+    return sorted(counts.items())
+
+
+def loose_clips(chrparams, basedir):
+    """The loose .caf clips a .chrparams root takes, by name (file name without .caf, lower case):
+    {name: game-relative path}. A KCD2 cutscene names its clips this way."""
     files, base = set(), ""
     for entry in chrparams.iterfind("AnimationList/Animation"):
         name, path = entry.get("name", ""), entry.get("path", "").replace("\\", "/")
@@ -160,8 +167,8 @@ def clip_folders(chrparams, basedir):
             for folder, _, names in (os.walk(top) if wild >= 0 else [(top, None, _listdir(top))]):
                 files.update(os.path.join(folder, n) for n in names
                              if n.lower().endswith(".caf") and fnmatch.fnmatch(n.lower(), pattern.lower()))
-    counts = collections.Counter(os.path.relpath(os.path.dirname(f), basedir).replace(os.sep, "/") for f in files)
-    return sorted(counts.items())
+    return {os.path.splitext(os.path.basename(f))[0].lower(): os.path.relpath(f, basedir).replace(os.sep, "/")
+            for f in sorted(files)}
 
 
 def _listdir(folder):
@@ -174,6 +181,17 @@ def _listdir(folder):
 _CLIP_JOINTS = re.compile(r'def SkelAnimation[^{]*\{\s*uniform token\[\] joints = \[([^\]]*)\]')
 _CLIP_SAMPLE = re.compile(r'^\s*([\d.]+): \[(.*)\],?$')
 _TRACK_X = re.compile(r'\(([^,]+),')
+
+
+BODY_JOINTS = 20  # Facial clips also key a few helper bones (eyes, camera, IK targets: 7 in KCD2); body clips the skeleton
+
+
+def keys_body(usda):
+    """True if a converted clip keys the body: more than a facial clip's few bones besides its
+    pose weights (a KCD2 cutscene clip keys face and body)."""
+    joints = _CLIP_JOINTS.search(usda)
+    leaves = [j.strip().strip('"').rsplit("/", 1)[-1] for j in joints.group(1).split(",")] if joints else []
+    return sum(not leaf.startswith((POSE_PREFIX, "blend_control")) for leaf in leaves) > BODY_JOINTS
 
 
 def facial_weights(usda):

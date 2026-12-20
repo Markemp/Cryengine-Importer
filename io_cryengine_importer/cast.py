@@ -72,11 +72,12 @@ def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
     picks at random or the tables lack is reported. Returns its name, or None after report.fail()."""
     report = report or ImportReport()
     data = _soul_data(game)
-    preset = npcs.preset(data, soul)
+    name = _free_name(data.ids.get(soul, soul))  # What the game draws at random is drawn from it: a second NPC differs
+    preset = npcs.preset(data, soul, seed=name)
     if preset is None:
         report.fail(f"{soul}: no human soul of that name or id in {game}")
         return None
-    name = add_character(os.path.join(game, npcs.skeleton(preset.gender)), location, rotation, converter, report, preset.soul)
+    name = add_character(os.path.join(game, npcs.skeleton(preset.gender)), location, rotation, converter, report, name)
     if name is None:
         return None
     recipe = _load()
@@ -91,6 +92,12 @@ def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
         if not any(c.name == item and not c.elements for c in clothes):  # Clean-shaven: a beard of no model
             wear(name, item, converter=converter, unsplitter=unsplitter, report=report)
     return name
+
+
+def _free_name(name):
+    """name, or the first of name.001, name.002... no object has."""
+    numbered = (f"{name}.{i:03}" for i in range(1, 1000))
+    return name if name not in bpy.data.objects else next(n for n in numbered if n not in bpy.data.objects)
 
 
 def souls(game):
@@ -285,13 +292,12 @@ def auto_cast(level_pak, name, actors, named_only=True, converter=None, unsplitt
         report.fail(f"{level_pak}: no cutscene {name} in a game's Levels folder")
         return filled
     data = _soul_data(game)
-    named = set(npcs.names(data))
     spare = [(c["soul"], c["name"]) for c in _load()["characters"] if "soul" in c and c["name"] not in filled.values()]
     for actor in cutscene.actors:
         if filled.get(actor.name):
             continue
         preset = npcs.preset(data, actor.soul)
-        if preset is None or (named_only and preset.soul not in named):
+        if preset is None or (named_only and not npcs.named(data, preset.soul)):
             reason = "no human soul" if preset is None else f"{preset.soul} is generic (named souls only)"
             report.add_warning(f"{actor.name}: {reason}, left out")
             continue

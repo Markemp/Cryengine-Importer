@@ -39,7 +39,7 @@ from . import Cryengine_Importer
 from . import converter
 from . import animations
 from . import bones
-from . import sc_animations, sc_lights
+from . import sc_animations, sc_lights, sc_parts
 from . import material_sets
 from . import cast
 from . import unsplitter
@@ -906,20 +906,77 @@ class SCLightState(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class SCLandingGear(bpy.types.Operator):
-    """Raise or lower the active Star Citizen ship's landing gear"""
-    bl_idname = "object.sc_landing_gear"
-    bl_label = "Landing Gear"
+class SCShipParts(bpy.types.Operator):
+    """Open or close a group of the active Star Citizen ship's parts (landing gear: lower or raise), or one part"""
+    bl_idname = "object.sc_ship_parts"
+    bl_label = "Ship Parts"
     bl_options = {'REGISTER', 'UNDO'}
-    down: BoolProperty(name="Down", default=True)
+    open: BoolProperty(name="Open", default=True)
+    group: StringProperty(name="Group")
+    part: StringProperty(name="Part", description="One part of the group; empty for all")
 
     @classmethod
     def poll(cls, context):
         return context.object is not None
 
     def execute(self, context):
-        sc_animations.set_landing_gear(context.object, down=self.down)
+        sc_animations.set_parts(context.object, self.open, self.group, self.part or None)
         return {'FINISHED'}
+
+
+class SCAnimateParts(bpy.types.Operator):
+    """Play the group's (or part's) opening or closing animation from the current frame, as NLA strips"""
+    bl_idname = "object.sc_animate_parts"
+    bl_label = "Animate Ship Parts"
+    bl_options = {'REGISTER', 'UNDO'}
+    open: BoolProperty(name="Open", default=True)
+    group: StringProperty(name="Group")
+    part: StringProperty(name="Part", description="One part of the group; empty for all")
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None
+
+    def execute(self, context):
+        sc_animations.animate_parts(context.object, self.open, context.scene.frame_current, self.group,
+                                    self.part or None)
+        return {'FINISHED'}
+
+
+class SCExpandParts(bpy.types.Operator):
+    """Show or hide the group's parts"""
+    bl_idname = "object.sc_expand_parts"
+    bl_label = "Expand Ship Parts"
+    group: StringProperty(name="Group")
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None
+
+    def execute(self, context):
+        ship = context.object
+        expanded = list(ship.get(sc_animations.EXPANDED_PROPERTY, ()))
+        ship[sc_animations.EXPANDED_PROPERTY] = ([g for g in expanded if g != self.group] if self.group in expanded
+                                                 else expanded + [self.group])
+        return {'FINISHED'}
+
+
+def _parts_row(layout, ship, group, label=None, text=None, expandable=False):
+    """A row of the Star Citizen Ship panel: a group's (or part's) Open/Close switch and its Animate buttons."""
+    row = layout.row(align=True)
+    if expandable:
+        expanded = group in ship.get(sc_animations.EXPANDED_PROPERTY, ())
+        row.operator(SCExpandParts.bl_idname, text="", emboss=False,
+                     icon='DISCLOSURE_TRI_DOWN' if expanded else 'DISCLOSURE_TRI_RIGHT').group = group
+    row.label(text=text or label or group)
+    state = sc_animations.group_state(ship, group, label)
+    gear = group == sc_parts.LANDING_GEAR
+    for opened, word in ((True, "Down" if gear else "Open"), (False, "Up" if gear else "Close")):
+        op = row.operator(SCShipParts.bl_idname, text=word, depress=state is opened)
+        op.open, op.group, op.part = opened, group, label or ""
+    for opened, icon in ((True, 'PLAY'), (False, 'PLAY_REVERSE')):
+        op = row.operator(SCAnimateParts.bl_idname, text="", icon=icon)
+        op.open, op.group, op.part = opened, group, label or ""
 
 
 class SCShipPanel(bpy.types.Panel):
@@ -931,16 +988,19 @@ class SCShipPanel(bpy.types.Panel):
     @classmethod
     def poll(cls, context):
         return context.object is not None and any(p in context.object for p in (
-            sc_lights.STATE_PROPERTY, sc_animations.GEAR_DOWN_PROPERTY))
+            sc_lights.STATE_PROPERTY, sc_animations.CLIPS_PROPERTY))
 
     def draw(self, context):
         ship = context.object
-        if sc_animations.GEAR_DOWN_PROPERTY in ship:
-            row = self.layout.row(align=True)
-            row.label(text="Landing Gear")
-            for down, text in ((True, "Down"), (False, "Up")):
-                row.operator(SCLandingGear.bl_idname, text=text,
-                             depress=bool(ship[sc_animations.GEAR_DOWN_PROPERTY]) == down).down = down
+        groups = {}
+        for part in sc_animations.ship_parts(ship) if sc_animations.CLIPS_PROPERTY in ship else ():
+            groups.setdefault(part.group, []).append(part)
+        for group in sorted(groups, key=lambda g: [*sc_parts.GROUP_ORDER, g].index(g)):
+            box = self.layout.column(align=True)
+            _parts_row(box, ship, group, expandable=True)
+            if group in ship.get(sc_animations.EXPANDED_PROPERTY, ()):
+                for part in groups[group]:
+                    _parts_row(box, ship, group, part.label, text="    " + part.label)
         if sc_lights.STATE_PROPERTY in ship:
             current = ship[sc_lights.STATE_PROPERTY]
             row = self.layout.row(align=True)
@@ -1233,7 +1293,9 @@ classes = (
      BakePathSpeed,
      MechRigPanel,
      SCLightState,
-     SCLandingGear,
+     SCShipParts,
+     SCAnimateParts,
+     SCExpandParts,
      SCShipPanel,
      ApplyMaterialSet,
      PaintPreset,

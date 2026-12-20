@@ -21,7 +21,7 @@ from io_cryengine_importer.dataforge import open_dataforge
 from io_cryengine_importer import constants, material_sets, placements, sc_containers, sc_lights
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.sc_ship_import import LANDING_GEAR_PROPERTY, PORT_PROPERTY, import_ship
-from io_cryengine_importer.sc_animations import CLIPS_PROPERTY, GEAR_DOWN_PROPERTY, set_landing_gear
+from io_cryengine_importer.sc_animations import CLIPS_PROPERTY, EXPANDED_PROPERTY, animate_parts, group_state, set_parts, ship_parts
 
 GLADIUS = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius"
 GIMBAL = "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2"
@@ -463,19 +463,61 @@ class TestLandingGearClips(GearClipsTestCase):
         self.assertAlmostEqual(90, self.angle(self.ship(), "gear_door"), places=2)  # Not canopy_open's 180
         self.assertIsNone(self.leg().animation_data.action if self.leg().animation_data else None)
 
+    def test_the_ship_lists_its_parts_by_group(self):
+        self.run_import()
+        self.assertEqual({("Landing Gear", "Landing Gear Front"), ("Landing Gear", "Landingdoor"),
+                          ("Doors", "Canopy")},
+                         {(p.group, p.label) for p in ship_parts(self.ship())})
+
     def test_the_gear_goes_up_and_down(self):
         self.run_import()
-        set_landing_gear(self.ship(), down=False)
+        set_parts(self.ship(), False, "Landing Gear")
         self.assertAlmostEqual(0, self.angle(self.leg(), "wheel"), places=2)
         self.assertAlmostEqual(0, self.angle(self.ship(), "gear_door"), places=2)  # landingdoor_open's first frame
-        set_landing_gear(self.ship(), down=True)
+        set_parts(self.ship(), True, "Landing Gear")
         self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)
 
-    def test_the_ship_remembers_whether_its_gear_is_down(self):
+    def test_the_ship_remembers_which_parts_are_open(self):
         self.run_import()
-        self.assertTrue(self.ship()[GEAR_DOWN_PROPERTY])
-        set_landing_gear(self.ship(), down=False)
-        self.assertFalse(self.ship()[GEAR_DOWN_PROPERTY])
+        self.assertEqual((True, None), (group_state(self.ship(), "Landing Gear"), group_state(self.ship(), "Doors")))
+        set_parts(self.ship(), False, "Landing Gear")
+        self.assertFalse(group_state(self.ship(), "Landing Gear"))
+
+    def test_a_part_opens_on_its_own(self):
+        self.run_import()
+        set_parts(self.ship(), True, "Doors", "Canopy")
+        self.assertAlmostEqual(180, self.angle(self.ship(), "gear_door"), places=2)
+        self.assertTrue(group_state(self.ship(), "Doors", "Canopy"))
+        self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)
+
+    def test_a_group_is_animated_from_a_frame(self):
+        self.run_import()
+        set_parts(self.ship(), False, "Landing Gear")
+        animate_parts(self.ship(), True, 100, "Landing Gear")
+        [strip] = [s for track in self.leg().animation_data.nla_tracks for s in track.strips]
+        self.assertEqual(("AEGS_Gladius_Landing_Gear_anim_gear_deploy", 100), (strip.action.name, strip.frame_start))
+        scene = bpy.context.scene
+        scene.frame_set(50)
+        self.assertAlmostEqual(0, self.angle(self.leg(), "wheel"), places=2)  # Still up before it starts
+        scene.frame_set(110)
+        self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)
+        self.assertAlmostEqual(90, self.angle(self.ship(), "gear_door"), places=2)
+
+    def test_the_panel_lists_the_groups_and_an_expanded_groups_parts(self):
+        from unittest import mock
+        from io_cryengine_importer import SCShipPanel
+        self.run_import()
+        self.ship()[EXPANDED_PROPERTY] = ["Landing Gear"]
+        panel = mock.MagicMock()
+        SCShipPanel.draw(panel, mock.MagicMock(object=self.ship()))
+        labels = [c.kwargs["text"].strip() for c in panel.layout.mock_calls if c[0].endswith("label")]
+        self.assertEqual(["Landing Gear", "Landingdoor", "Landing Gear Front", "Doors"], labels)
+
+    def test_overlapping_animations_go_on_their_own_tracks(self):
+        self.run_import()
+        animate_parts(self.ship(), False, 100, "Landing Gear")
+        animate_parts(self.ship(), True, 105, "Landing Gear")
+        self.assertEqual(2, len(self.leg().animation_data.nla_tracks))
 
     def test_missing_clips_are_converted(self):
         os.replace(os.path.join(self.game, GEAR + "_anim_gear_deploy.usda"),
@@ -489,16 +531,41 @@ class TestLandingGearClips(GearClipsTestCase):
         self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)
 
 
+class TestLoadoutItemParts(GearClipsTestCase):
+    """A loadout item whose model has clips (the Aurora's exterior doors are items on hardpoint_door_left)
+    brings its parts to the ship."""
+
+    def setUp(self):
+        super().setUp()
+        self.model_file(GIMBAL + ".chrparams", SHIP_CHRPARAMS)
+        joints = [("mount", I), ("mount/hardpoint_weapon", T((0, 0, 0.3)))]
+        self.clip(GIMBAL, "hatch_open", joints, "mount/hardpoint_weapon", {0: GEAR_UP, 10: GEAR_DOWN})
+        self.clip(GIMBAL, "hatch_close", joints, "mount/hardpoint_weapon", {0: GEAR_DOWN, 10: GEAR_UP})
+
+    def test_its_parts_open_and_close_with_the_ships(self):
+        self.run_import()
+        [gimbal] = [o for o in self.on_port("hardpoint_gun_nose") if o.type == 'ARMATURE']
+        self.assertIn(("Doors", "Gun Nose Hatch", gimbal.name), {(p.group, p.label, p.owner) for p in ship_parts(self.ship())})
+        set_parts(self.ship(), True, "Doors", "Gun Nose Hatch")
+        self.assertAlmostEqual(90, self.angle(gimbal, "hardpoint_weapon"), places=2)
+
+
 class TestLegsSharingAModel(GearClipsTestCase):
     def game_data(self):
         return gladius_builder(gear=(("Hardpoint_Landing_Gear_Front", GEAR + ".cga"),
-                                     ("Hardpoint_Landing_Gear_Front", GEAR + ".cga")))
+                                     ("Hardpoint_cooler_left", GEAR + ".cga")))
 
     def test_share_its_clips(self):
         self.run_import()
         left, right = [o for o in self.gear() if o.type == 'ARMATURE']
         self.assertEqual(list(left[CLIPS_PROPERTY]), list(right[CLIPS_PROPERTY]))
         self.assertEqual(4, len(bpy.data.actions))  # The gear's two clips, the ship's two
+
+    def test_one_leg_up_leaves_the_group_mixed(self):
+        self.run_import()
+        set_parts(self.ship(), False, "Landing Gear", "Landing Gear Front")
+        self.assertIsNone(group_state(self.ship(), "Landing Gear"))
+        self.assertFalse(group_state(self.ship(), "Landing Gear", "Landing Gear Front"))
 
 
 class TestShipOperator(ShipTestCase):
@@ -556,14 +623,35 @@ class TestShipOperator(ShipTestCase):
             bpy.ops.object.sc_light_state(state='EMERGENCY')
         set_state.assert_called_once_with(ship, "emergency")
 
-    def test_the_landing_gear_operator_raises_and_lowers_the_active_ships_gear(self):
-        from unittest import mock
+    def active_ship(self):
         ship = bpy.data.objects.new("Ship", None)
         bpy.context.scene.collection.objects.link(ship)
         bpy.context.view_layer.objects.active = ship
-        with mock.patch("io_cryengine_importer.sc_animations.set_landing_gear") as set_gear:
-            bpy.ops.object.sc_landing_gear(down=False)
-        set_gear.assert_called_once_with(ship, down=False)
+        return ship
+
+    def test_the_parts_operator_opens_and_closes_the_active_ships_group_or_part(self):
+        from unittest import mock
+        ship = self.active_ship()
+        with mock.patch("io_cryengine_importer.sc_animations.set_parts") as switch:
+            bpy.ops.object.sc_ship_parts(open=False, group="Landing Gear")
+            bpy.ops.object.sc_ship_parts(open=True, group="Doors", part="Canopy")
+        self.assertEqual([mock.call(ship, False, "Landing Gear", None), mock.call(ship, True, "Doors", "Canopy")],
+                         switch.call_args_list)
+
+    def test_the_animate_operator_starts_at_the_current_frame(self):
+        from unittest import mock
+        ship = self.active_ship()
+        bpy.context.scene.frame_set(42)
+        with mock.patch("io_cryengine_importer.sc_animations.animate_parts") as animate:
+            bpy.ops.object.sc_animate_parts(open=True, group="Landing Gear")
+        animate.assert_called_once_with(ship, True, 42, "Landing Gear", None)
+
+    def test_a_group_can_be_expanded(self):
+        ship = self.active_ship()
+        bpy.ops.object.sc_expand_parts(group="Doors")
+        self.assertEqual(["Doors"], list(ship[EXPANDED_PROPERTY]))
+        bpy.ops.object.sc_expand_parts(group="Doors")
+        self.assertEqual([], list(ship[EXPANDED_PROPERTY]))
 
     def test_the_file_browser_says_which_file_to_pick(self):
         from unittest import mock

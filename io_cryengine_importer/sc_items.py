@@ -12,6 +12,7 @@ from mathutils import Euler, Matrix
 from . import character_import, constants, conversion, converter as cry_converter, materials, sc_entities, utilities
 
 PORT_PROPERTY = "sc_item_port"  # The port an item fills, on each object placed there
+MODEL_PROPERTY = "sc_model"  # On an item's armature: its model (game path), whose clips it may have
 
 
 def attach(dcb, entries, host, entity, basedir, collection, components, report, helpers=None):
@@ -35,6 +36,8 @@ def attach(dcb, entries, host, entity, basedir, collection, components, report, 
             report.add_skipped(entry.item, f"no .usda for {entry.geometry}")
             continue
         hang(placed, host, bone, host.matrix_world @ matrix @ offset_matrix(port), PORT_PROPERTY, entry.port)
+        for armature in (o for o in placed if o.type == 'ARMATURE'):
+            armature[MODEL_PROPERTY] = entry.geometry
         report.add_imported(entry.item)
         if any(e.geometry for e in entry.entries):
             attach(dcb, entry.entries, host_of(placed), entry.item, basedir, target, components, report, item_helpers)

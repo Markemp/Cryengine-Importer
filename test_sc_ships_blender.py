@@ -519,6 +519,19 @@ class TestLandingGearClips(GearClipsTestCase):
         animate_parts(self.ship(), True, 105, "Landing Gear")
         self.assertEqual(2, len(self.leg().animation_data.nla_tracks))
 
+    def test_a_part_without_a_closing_clip_closes_by_playing_its_opening_one_backwards(self):
+        # The Hornet's legs and gear doors only have a deploy clip
+        os.remove(os.path.join(self.game, GEAR + "_anim_gear_retract.usda"))
+        self.run_import()
+        animate_parts(self.ship(), False, 100, "Landing Gear")
+        [strip] = [s for track in self.leg().animation_data.nla_tracks for s in track.strips]
+        self.assertEqual(("AEGS_Gladius_Landing_Gear_anim_gear_deploy", True), (strip.action.name, strip.use_reverse))
+        scene = bpy.context.scene
+        scene.frame_set(100)
+        self.assertAlmostEqual(90, self.angle(self.leg(), "wheel"), places=2)  # Down as it starts
+        scene.frame_set(110)
+        self.assertAlmostEqual(0, self.angle(self.leg(), "wheel"), places=2)
+
     def test_missing_clips_are_converted(self):
         os.replace(os.path.join(self.game, GEAR + "_anim_gear_deploy.usda"),
                    os.path.join(self.game, GEAR + "_anim_gear_deploy.fixture"))

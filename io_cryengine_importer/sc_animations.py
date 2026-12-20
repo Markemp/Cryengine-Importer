@@ -114,17 +114,19 @@ def group_state(ship, group, label=None):
 
 def animate_parts(ship, opened, frame, group=None, label=None):
     """Play the parts' opening (or closing) clips from frame: an NLA strip on each part's armature, on
-    a new track where the armature's tracks are taken there. A part without that clip is left out."""
+    a new track where the armature's tracks are taken there. A part without that clip plays its other
+    one backwards (the Hornet's legs only have a deploy clip)."""
     for armature, part in _chosen(ship, group, label):
         clip = part.open if opened else part.close
-        if clip is None:
-            continue
+        reverse = clip is None
+        if reverse:
+            clip = part.close if opened else part.open
         data = armature.animation_data or armature.animation_data_create()
         action = _actions()[clip]
         for track in [*data.nla_tracks, None]:
             track = track or data.nla_tracks.new()
             try:
-                track.strips.new(clip, int(frame), action)
+                track.strips.new(clip, int(frame), action).use_reverse = reverse
                 break
             except RuntimeError:  # Overlaps a strip already there
                 continue

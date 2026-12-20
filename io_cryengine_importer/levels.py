@@ -107,10 +107,11 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         return targets[name]
 
     target("Brushes")
+    proxies = {}  # prototype -> is a collision proxy: one check per model, not per placement
     for placement in placements:
         if placement.kind == "vegetation":
             target("Vegetation", exclude=True)[1].append(placement)
-        elif _hidden_in_game(placement, prototype_for):
+        elif _hidden_in_game(placement, prototype_for, proxies):
             target("Hidden In Game", exclude=True)[1].append(placement)
         elif placement.kind == "brush":
             target("Brushes")[1].append(placement)
@@ -236,15 +237,20 @@ def _layer_collection(target, layer):
     return target(name, entities, exclude=name.lower() != MAIN_LAYER)
 
 
-def _hidden_in_game(placement, prototype_for):
+def _hidden_in_game(placement, prototype_for, proxies):
     """Editor helpers and invisible volumes: HiddenInGame entities, models drawn with
-    the editor's nodraw material, and collision proxies."""
+    the editor's nodraw material, and collision proxies (proxies caches them by prototype)."""
     if placement.hidden:
         return True
     material = (placement.material or "").replace("\\", "/")
     if material.rsplit("/", 1)[-1].lower() == NODRAW:
         return True
-    return placement.kind != "vegetation" and _is_collision_proxy(prototype_for(placement))
+    if placement.kind == "vegetation":
+        return False
+    prototype = prototype_for(placement)
+    if prototype not in proxies:
+        proxies[prototype] = _is_collision_proxy(prototype)
+    return proxies[prototype]
 
 
 def _add_lights_and_report_others(others, target, report):

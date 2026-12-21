@@ -189,6 +189,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 - Mech armatures are rebuilt by `bones.import_armature` (tails re-aimed, rolls zeroed), so `animations.retarget_action` conjugates every key: `c⁻¹·q·c` with `c = anim_rest⁻¹ @ mech_rest`.
 - Character armatures keep the USD rest pose, so `c` is the identity; `retarget_action` skips any bone with `|w|` within `SAME_REST` of 1. That took a KCD2 clip from 3.6 s to 0.2 s.
 - Some mechs are asymmetric in the game's own data: the Summoner's `.cdf` places its left arm 1.1 m higher than its right, with a left elbow part the right lacks (its gun arm points forward). Check symmetry with numbers or a level camera: in a camera looking down, even an orthographic one, the far arm projects higher and looks raised (issue #33's Phoenix Hawk is an exact mirror in 4.0).
+- Every MWO mech skeleton comes with a stray 3-vertex, zero-thickness mesh at the origin (`<mech>.001`): it has been there since the beginning, probably from a template skeleton the mechs share. Expected; leave it.
 - MWO walk clips hold Bip01 at −90° about Z and the pelvis at +90°: never reset the root to rest. Mechs face +Y in model space.
 - Root-motion direction: on some mechs the root keys are sideways, on others the converter's metadata is. `animations.pick_travel` picks whichever candidate matches the planted feet. Don't treat either source as authoritative.
 - Additive clips are deltas in Bip01's frame; on the bind pose hit reactions roll instead of pitching. Geoff treats that as authored.

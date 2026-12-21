@@ -49,7 +49,7 @@ Imports a mech from `Objects/mechs/<mech>/<mech>.cdf` onto one rigged armature, 
 
 - **Add Control Bones** adds IK controls for the feet, knees, hands and so on, shown in the *Control Bones* collection.
 - **Import Loadouts** links each variant's weapons into `Variants/<VARIANT>` collections.
-- **Import Animations** adds the mech's clips as actions (with a name filter) for the NLA editor. **In Place** holds the root still so clips play on the spot, as the game does; the distance each clip travels is kept on the action.
+- **Import Animations** adds the mech's clips as actions (with a name filter) for the NLA editor. **In Place** holds the root still so clips play on the spot, as the game does; the distance each clip travels is kept on the action. Additive clips (`_additive_` in the name: hit reactions, the King Crab's claw doors) hold offsets from a pose: put them on a strip above a base clip with **Blend** set to **Combine**. **Add** sums their rotations and throws the mech apart.
 - The **Mech Rig** panel (3D view sidebar, with a mech armature selected) has **Snap IK to Animation**, which moves the IK controls onto the current animated pose, and **Bake Path Speed**, which keys a Follow Path constraint so the mech moves along its curve as fast as its NLA clips walk.
 
 ### Cryengine Level (`level.pak`)

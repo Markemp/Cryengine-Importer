@@ -396,12 +396,10 @@ def get_skeleton_name_from_cdf(cdf_path):
 
 
 def discover_animation_files(directory, skeleton_name):
-    """Find all animation USDA files for a given skeleton in a directory.
-    Animation files follow the pattern: {skeleton_name}_anim_*.usda
-    Returns a list of file paths.
-    """
-    pattern = os.path.join(directory, f"{skeleton_name}_anim_*.usda")
-    return sorted(glob.glob(pattern))
+    """The skeleton's clip files in a directory: {skeleton_name}.chr_anim_*.usda (converter
+    2.2 with -keepext) if there are any, else {skeleton_name}_anim_*.usda. Sorted paths."""
+    keepext = sorted(glob.glob(os.path.join(directory, f"{skeleton_name}.chr_anim_*.usda")))
+    return keepext or sorted(glob.glob(os.path.join(directory, f"{skeleton_name}_anim_*.usda")))
 
 
 def import_animation(anim_file, main_armature, in_place=False):

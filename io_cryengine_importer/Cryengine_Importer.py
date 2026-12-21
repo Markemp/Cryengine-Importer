@@ -692,8 +692,8 @@ def import_asset(filepath, import_animations=True):
     return {'FINISHED'}
 
 def find_mech_animations(cdf_file, bodydir, pattern):
-    """The mech's animation clips (<skeleton>_anim_*.usda in the body
-    directory), filtered by pattern."""
+    """The mech's animation clips (<skeleton>.chr_anim_*.usda or <skeleton>_anim_*.usda
+    in the body directory), filtered by pattern."""
     skeleton = (animations.get_skeleton_name_from_cdf(cdf_file)
                 or os.path.splitext(os.path.basename(cdf_file))[0])
     return animations.filter_animation_files(
@@ -718,9 +718,10 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     cockpit_matfile = os.path.join(mechdir, "cockpit_standard", mech +
                                    "_a_cockpit_standard.mtl")
     # Without the skeleton nothing can be placed: fail early with a clear message.
-    skeleton_file = os.path.join(bodydir, mech + ".usda")
+    # <mech>.chr.usda from converter 2.2 with -keepext, else <mech>.usda
+    skeleton_file = cry_converter.existing_usda(os.path.join(bodydir, mech + ".chr"))
     if not os.path.isfile(skeleton_file):
-        report.fail(f"Skeleton {skeleton_file} not found. Convert the mech folder with "
+        report.fail(f"Skeleton {os.path.join(bodydir, mech + '.usda')} not found. Convert the mech folder with "
                     f"Cryengine Converter 2.0+ (USD output) first.")
         return report
     # Set material mode. # iterate through areas in current screen

@@ -169,7 +169,9 @@ def fix_submaterials(mats_raw):
         print("Does not have Submats")
         return mats_raw
 
-def create_materials(matfile, basedir, use_dds=True, use_tif=False):
+def create_materials(matfile, basedir, use_dds=True, use_tif=False, paint_name=None):
+    """The .mtl's materials by submaterial name. Painted ones share the paint group paint_name
+    (a mech's own, "Adder.001 Paint"; default "<mech> Paint")."""
     # Identify material format
     materials = {}  # All the materials found for the asset
     if use_dds == True:
@@ -201,7 +203,7 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False):
                 build_glass(material, info, file_extension)
             elif info.shader in PBR_SHADERS:
                 if "CUSTOMIZEDSKIN" in info.flags and paint is None:
-                    paint = paint_group(f"{mech_name(matfile)} Paint", info.skin_colors)
+                    paint = paint_group(paint_name or f"{mech_name(matfile)} Paint", info.skin_colors)
                 build_material(material, info, file_extension, paint)
             else:
                 tree_nodes = material.node_tree

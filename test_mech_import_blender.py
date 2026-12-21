@@ -27,7 +27,7 @@ def mesh(name, collection):
     return obj
 
 
-class TestMechImportLeavesTheSceneAlone(unittest.TestCase):
+class MechSceneTestCase(unittest.TestCase):
     def setUp(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.folder = tempfile.TemporaryDirectory()
@@ -46,13 +46,17 @@ class TestMechImportLeavesTheSceneAlone(unittest.TestCase):
         self.stranger = mesh("adr_right_arm_laser", self.ship)
 
         # The mech
-        collections.set_up_collections(self.cdf)
-        mech = bpy.data.collections[constants.MECH_COLLECTION]
-        self.armature = bpy.data.objects.new("Skeleton", bpy.data.armatures.new("Skeleton"))
-        mech.objects.link(self.armature)
-        self.laser = mesh("adr_right_arm_laser", mech)   # .001: the stranger has the name
-        self.damaged = mesh("adr_left_torso_damaged", mech)
+        self.armature, self.laser, self.damaged = self.add_mech()
         self.mech_objects = {self.armature, self.laser, self.damaged}
+
+    def add_mech(self):
+        """A mech as the importer has it before sorting: armature, a weapon and a damaged part."""
+        armature = bpy.data.objects.new("Skeleton", bpy.data.armatures.new("Skeleton"))
+        bpy.context.scene.collection.objects.link(armature)
+        collections.set_up_collections(self.cdf, armature)
+        laser = mesh("adr_right_arm_laser", bpy.context.scene.collection)   # .001: the stranger has the name
+        damaged = mesh("adr_left_torso_damaged", bpy.context.scene.collection)
+        return armature, laser, damaged
 
     def tearDown(self):
         self.folder.cleanup()
@@ -60,31 +64,64 @@ class TestMechImportLeavesTheSceneAlone(unittest.TestCase):
     def collections_of(self, obj):
         return {c.name for c in obj.users_collection}
 
+
+class TestMechImportLeavesTheSceneAlone(MechSceneTestCase):
     def test_sorting_moves_only_the_mechs_objects(self):
         ci.add_objects_to_collections(self.armature, self.mech_objects)
         for obj in (self.cooler, self.barrel, self.car, self.stranger):
             self.assertEqual({"Ship"}, self.collections_of(obj), obj.name)
-        self.assertEqual({constants.MECH_COLLECTION}, self.collections_of(self.armature))
-        self.assertEqual({constants.WEAPONS_COLLECTION}, self.collections_of(self.laser))
-        self.assertEqual({constants.DAMAGED_PARTS_COLLECTION}, self.collections_of(self.damaged))
+        self.assertEqual({"Adder"}, self.collections_of(self.armature))
+        self.assertEqual({"Adder Weapons"}, self.collections_of(self.laser))
+        self.assertEqual({"Adder Damaged Parts"}, self.collections_of(self.damaged))
+
+    def test_the_armature_is_named_after_the_mech_and_its_collection_after_it(self):
+        self.assertEqual("Adder", self.armature.name)
+        mechs = bpy.data.collections[constants.MECHS_COLLECTION]
+        self.assertEqual(["Adder"], [c.name for c in mechs.children])
+        self.assertIn(mechs, list(bpy.context.scene.collection.children))
 
     def test_a_variant_links_the_mechs_own_weapon_not_one_of_the_same_name(self):
         resolved = {"right_arm": {"attachments": ["adr_right_arm_laser"], "unresolved": []}}
         with mock.patch.object(ci.loadouts, "resolve_variant", return_value=resolved):
-            ci.apply_loadouts(self.mech_dir, self.folder.name, objects=self.mech_objects)
-        self.assertIn("ADR-A", self.collections_of(self.laser))
-        self.assertNotIn("ADR-A", self.collections_of(self.stranger))
-
+            ci.apply_loadouts(self.mech_dir, self.folder.name, objects=self.mech_objects, armature=self.armature)
+        self.assertIn("Adder ADR-A", self.collections_of(self.laser))
+        self.assertNotIn("Adder ADR-A", self.collections_of(self.stranger))
 
     def test_the_collections_hidden_after_import_stay_out_of_renders(self):
         """The outliner eye hides a collection in the viewport only: a render drew every
         weapon, variant and damaged part (an Atlas rendered with all 211 weapons)."""
-        hidden = (constants.WIDGETS_COLLECTION, constants.EMPTIES_COLLECTION, constants.WEAPONS_COLLECTION,
-                  constants.DAMAGED_PARTS_COLLECTION, constants.COCKPIT_COLLECTION, "ADR-A")
-        for name in hidden:
-            self.assertTrue(bpy.data.collections[name].hide_render, name)
-        for name in (constants.MECH_COLLECTION, constants.VARIANTS_COLLECTION):
-            self.assertFalse(bpy.data.collections[name].hide_render, name)
+        for kind in (constants.WIDGETS_COLLECTION, constants.EMPTIES_COLLECTION, constants.WEAPONS_COLLECTION,
+                     constants.DAMAGED_PARTS_COLLECTION, constants.COCKPIT_COLLECTION):
+            self.assertTrue(collections.mech_part(self.armature, kind).hide_render, kind)
+        self.assertTrue(collections.mech_variant(self.armature, "ADR-A").hide_render)
+        self.assertFalse(collections.mech_root(self.armature).hide_render)
+        self.assertFalse(collections.mech_part(self.armature, constants.VARIANTS_COLLECTION).hide_render)
+
+
+class TestTwoMechs(MechSceneTestCase):
+    """Two Adders in one scene: the second import used to crash on the first's Mech collection."""
+
+    def setUp(self):
+        super().setUp()
+        ci.add_objects_to_collections(self.armature, self.mech_objects)
+        self.second = self.add_mech()
+        ci.add_objects_to_collections(self.second[0], set(self.second))
+
+    def test_each_mech_has_its_own_collections_under_mechs(self):
+        mechs = bpy.data.collections[constants.MECHS_COLLECTION]
+        self.assertEqual(["Adder", "Adder.001"], sorted(c.name for c in mechs.children))
+        self.assertEqual("Adder.001", self.second[0].name)
+        self.assertEqual({"Adder.001 Weapons"}, self.collections_of(self.second[1]))
+
+    def test_a_part_named_like_the_first_mechs_is_still_sorted(self):
+        self.assertTrue(self.second[2].name.endswith(".001"))
+        self.assertEqual({"Adder.001 Damaged Parts"}, self.collections_of(self.second[2]))
+
+    def test_mechs_is_found_again_after_being_renamed(self):
+        bpy.data.collections[constants.MECHS_COLLECTION].name = "My Mechs"
+        armature, *_ = self.add_mech()
+        self.assertEqual(3, len(bpy.data.collections["My Mechs"].children))
+        self.assertNotIn(constants.MECHS_COLLECTION, bpy.data.collections)
 
 
 if __name__ == "__main__":

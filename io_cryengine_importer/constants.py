@@ -8,7 +8,7 @@ EMPTIES_COLLECTION = "Empties"
 WEAPONS_COLLECTION = "Weapons"
 DAMAGED_PARTS_COLLECTION = "Damaged Parts"
 VARIANTS_COLLECTION = "Variants"
-MECH_COLLECTION = "Mech"
+MECHS_COLLECTION = "Mechs"  # Holds every mech's own collection
 COCKPIT_COLLECTION = "Cockpit"
 
 basedir = ""

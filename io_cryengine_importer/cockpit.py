@@ -68,7 +68,7 @@ def import_cockpit(parent_attachment, basedir, mechname, armature, report=None):
 
     cockpit_root = bpy.data.objects.new(f"{mechname}_cockpit_root", None)
     cockpit_root.empty_display_type = 'PLAIN_AXES'
-    collections.link_object_to_collection(cockpit_root, constants.COCKPIT_COLLECTION)
+    collections.link_object_to_collection(cockpit_root, collections.mech_part(armature, constants.COCKPIT_COLLECTION))
     cockpit_root.rotation_mode = 'QUATERNION'
     cockpit_root.parent = armature
     cockpit_root.parent_bone = parent_bonename
@@ -110,7 +110,7 @@ def import_cockpit(parent_attachment, basedir, mechname, armature, report=None):
             bpy.data.objects.remove(obj, do_unlink=True)
 
         for index, obj in enumerate(meshes):
-            collections.move_object_to_collection(obj, constants.COCKPIT_COLLECTION)
+            collections.move_object_to_collection(obj, collections.mech_part(armature, constants.COCKPIT_COLLECTION))
             if index == 0:
                 obj.matrix_world = mathutils.Matrix.Identity(4)
                 obj.rotation_mode = 'QUATERNION'

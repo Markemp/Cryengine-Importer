@@ -28,6 +28,7 @@ from dataforge_fixtures import (BOOLEAN, CLASS, INT32, REFERENCE, SINGLE, STRING
 from io_cryengine_importer.dataforge import DataForge, Reference, read_guid
 
 GLADIUS_ID = "6048f4e2-cccb-c978-e90a-674923548f91"
+SABRE_ID = "1b6f5a6e-7d0c-4a3b-9e2f-5c8d1a2b3c4d"
 GATLING_ID = "590303e4-a3e3-49fc-a02b-c9f02663a506"
 
 
@@ -151,6 +152,19 @@ class DataForgeTests(unittest.TestCase):
         # Bytes of EntityClassDefinition.AudioAreaAmbience in SC 4.6's Game2.dcb, and the id .soc files use for it.
         self.assertEqual(uuid.UUID("590303e4-a3e3-49fc-a02b-c9f02663a506"),
                          read_guid(bytes.fromhex("fc49e3a3e403035906a56326f0c92ba0")))
+
+    def test_version_8_records_carry_an_extra_field(self):
+        # SC 5.0's Game2.dcb: each record is 36 bytes, a field after the file name
+        b = DataForgeBuilder()
+        b.struct("Entity", Prop("name", STRING))
+        ship = b.struct("Ship", Prop("name", STRING), Prop("crew", INT32))
+        b.record("Ship.AEGS_Gladius", ship, GLADIUS_ID, "Gladius", 1)
+        b.record("Ship.AEGS_Sabre", ship, SABRE_ID, "Sabre", 1)
+
+        dcb = DataForge(b.build(version=8))
+
+        self.assertEqual(("Ship", SABRE_ID), (dcb.find("Ship.AEGS_Sabre").type_name, str(dcb.find("Ship.AEGS_Sabre").id)))
+        self.assertEqual("Sabre", dcb.read(dcb.find("Ship.AEGS_Sabre"))["name"])
 
     def test_other_versions_are_refused(self):
         with self.assertRaises(ValueError):

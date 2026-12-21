@@ -1,18 +1,20 @@
 # Cryengine Importer
 
-Cryengine Importer is a Blender add-on that brings Cryengine game assets into Blender: single models, prefabs, whole levels, characters and MechWarrior Online mechs, with their materials, skeletons and animations. It reads the USD (`.usda`) files written by [Cryengine Converter](https://github.com/Markemp/Cryengine-Converter), and for levels and characters it can run the converter for you.
+Cryengine Importer is a Blender add-on that brings Cryengine game assets into Blender: single models, prefabs, whole levels, characters, MechWarrior Online mechs and Star Citizen ships, with their materials, skeletons and animations. It reads the USD (`.usda`) files written by [Cryengine Converter](https://github.com/Markemp/Cryengine-Converter), and most importers run the converter for you.
+
+It was built and tested on MechWarrior Online, Kingdom Come: Deliverance II and Star Citizen; other Cryengine games mostly work for models, prefabs and levels.
 
 **Version 4.0 needs Blender 5.0 or newer.** Blender 5 removed Collada, so 4.0 moved from Collada (`.dae`) to USD. For Blender 4.x, use the 3.1 release of the add-on with Collada output from the converter.
 
 ## Requirements
 
 - **Blender 5.0+**
-- **Cryengine Converter 2.1.2+** (2.2.0+ for character animations). The add-on can download and install it for you; see [Setting up the converter](#setting-up-the-converter).
+- **Cryengine Converter 2.2.0+** (2.1.2 still reads plain models, but animations and Star Citizen need 2.2.0). The add-on can download and install it for you; see [Setting up the converter](#setting-up-the-converter).
 - **An extracted game.** Unpack the game's `.pak` files (they're zip files; 7-Zip works) into one folder, keeping their paths. That folder, the one holding `Objects/`, `Textures/`, `Prefabs/`, `Levels/`, is the *game directory*. Level imports read `level.pak` directly, but the models and textures it refers to must be extracted.
 
 ## Installation
 
-1. Download `io_cryengine_importer-<version>.zip` from the [Releases page](https://github.com/Markemp/Cryengine-Importer/releases) (4.0 is listed as a pre-release until it ships).
+1. Download `io_cryengine_importer-<version>.zip` from the [Releases page](https://github.com/Markemp/Cryengine-Importer/releases).
 2. In Blender, open **Edit → Preferences → Add-ons**, click the **⌄** menu at the top right and choose **Install from Disk…**.
 3. Pick the zip, then make sure **Cryengine Importer** is ticked.
 
@@ -39,18 +41,28 @@ Imports one converted model with its materials. *Import Animations* also brings 
 
 Convert the model first, e.g. `cgf-converter chair.cgf -gamedir D:\depot\MWO`.
 
-### Cryengine Prefab (`.xml`)
+### Cryengine Prefab (`.xml`, `.socpak`)
 
-Imports a prefab library from the game's `Prefabs` folder: each prefab becomes a collection of real, editable objects placed where the prefab puts them, with full `.mtl` materials, lights and material overrides. Use it to build or dress your own scenes. The models must already be converted.
+Imports a prefab library from the game's `Prefabs` folder: each prefab becomes a collection placed where the prefab puts it, with full `.mtl` materials, lights, material overrides and the prefabs it nests. Use it to build or dress your own scenes. Small prefabs come in as real, editable objects; above 5,000 placements they become Geometry Nodes instances, as levels do.
+
+It also imports a Star Citizen object container (`.socpak`: hangars, stations, ship interiors), everything hung on one empty named after it:
+
+- **Child Containers** brings in the containers it places (a hangar's elevators, a station's modules), and theirs.
+- **Lights** brings in its lights, switchable between normal and emergency in the *Star Citizen Ship* panel.
+- Animated parts (doors, elevators) come in with their clips, switchable in the same panel.
+
+**Convert Models** converts missing or outdated models first.
 
 ### Mech (`.cdf`, MechWarrior Online)
 
-Imports a mech from `Objects/mechs/<mech>/<mech>.cdf` onto one rigged armature, with MWO's paint materials. Convert the mech's folder first.
+Imports a mech from `Objects/mechs/<mech>/<mech>.cdf` onto one rigged armature, with MWO's paint materials. Convert the mech's folder first, e.g. `foreach ($f in (Get-ChildItem -Recurse *.cga,*.cgf,*.chr)) { cgf-converter $f -usd -gamedir D:\depot\MWO -anim }` from that folder in PowerShell.
+
+Each mech gets its own collection under a *Mechs* collection, so a scene can hold several, two of a kind included, each with its own paint. Its camos and paint colours are in the *Material Sets* panel.
 
 - **Add Control Bones** adds IK controls for the feet, knees, hands and so on, shown in the *Control Bones* collection.
 - **Import Loadouts** links each variant's weapons into `Variants/<VARIANT>` collections.
 - **Import Animations** adds the mech's clips as actions (with a name filter) for the NLA editor. **In Place** holds the root still so clips play on the spot, as the game does; the distance each clip travels is kept on the action. Additive clips (`_additive_` in the name: hit reactions, the King Crab's claw doors) hold offsets from a pose: put them on a strip above a base clip with **Blend** set to **Combine**. **Add** sums their rotations and throws the mech apart.
-- The **Mech Rig** panel (3D view sidebar, with a mech armature selected) has **Snap IK to Animation**, which moves the IK controls onto the current animated pose, and **Bake Path Speed**, which keys a Follow Path constraint so the mech moves along its curve as fast as its NLA clips walk.
+- The **IK Rig** panel (3D view sidebar, Cryengine tab, with a mech armature selected) has an **IK / Animation** slider (0 plays the clips, 1 hands the limbs to the IK controls), **Snap IK to Animation**, which moves the IK controls onto the current animated pose, and **Bake Path Speed**, which keys a Follow Path constraint so the mech moves along its curve as fast as its NLA clips walk.
 
 ### Cryengine Level (`level.pak`)
 
@@ -78,6 +90,28 @@ With a character's armature selected, **File → Import → Import Cryengine Cha
 
 Facial clips (KCD2's `facials.dba`) become actions on the head's shape keys, so import the character with **Facial Poses** on. To play one, assign it to the head's shape keys in the Dope Sheet's *Shape Key Editor*, or add it as an NLA strip there.
 
+### Star Citizen Ship (`Game2.dcb`)
+
+Imports a Star Citizen ship or ground vehicle from the game's DataForge database (`Data/Game2.dcb`), with its default loadout and paints, converting the models it needs. Pick the ship in the **Ship** field (it suggests the 859 ships and vehicles as you type), or leave it empty to search a list.
+
+- Loadout items sit on their hardpoints, nested items on their items' hardpoints, in a `<ship> Components` collection. The landing gear comes in down.
+- **Interiors** brings in the ship's object containers as Geometry Nodes instances, one collection per container; **Lights** brings in their lights. A Carrack's interior lights slow EEVEE renders: turn their groups off in the panel for exterior shots.
+
+The **Star Citizen Ship** panel (Cryengine sidebar tab, with the ship selected):
+
+- **Parts**: the ship's moving parts grouped as Landing Gear, Doors, Elevators, Compartments, Storage, Seats and Beds, Screens and Other. Each group opens or closes at once, or expands to switch its parts one by one; a search box finds parts by name. The ▶ and ◀ buttons play the real clips onto the NLA from the current frame.
+- **Lights**: normal or emergency lighting, a brightness slider, and each container's lights on or off.
+
+The ship's paints are in the *Material Sets* panel.
+
+### Material Sets (Cryengine sidebar tab)
+
+Switches what a selected mech, character, ship or asset wears, keeping the original as *Default*:
+
+- **MechWarrior Online camos** (from the game's paint tables) and the mech's three paint colours, each with the game's named colour presets.
+- **Star Citizen paints**: each paint's palette and, where it has one, its own material.
+- **Material variants**: sibling `.mtl` files with the same parts (`_snow`, `_night` and `_moss` on MWO, `_dark` and `_wet` on KCD2, hair colours and damage on Star Citizen).
+
 ### Cast and Wardrobe (Cryengine sidebar tab)
 
 The **Cast** panel builds a scene of characters: **Add Character** imports one at the scene origin (the *Cast Origin* empty), and the cast is recorded in the *Cast Recipe* text block, so **Rebuild** brings it all back. Select a character to see its outfit: **Wear Clothing** searches its game's clothing (Kingdom Come: Deliverance 2), **Wear File** puts on any `.skin` or `.cdf`, one item per slot.
@@ -85,14 +119,22 @@ The **Cast** panel builds a scene of characters: **Add Character** imports one a
 KCD2 clothing is coloured at runtime from a shared set of materials, the *material atlas*, which lives in the game's `Engine/Engine.pak`. To see it:
 
 1. Extract `Engine.pak`'s `EngineAssets` folder into your extracted game folder (beside `Objects` and `Libs`).
-2. Install [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter/releases) 1.3.0 or newer, and set its path in the add-on preferences (or put it on your `PATH`). It makes textures Blender can't read (split, or BC5 SNORM normal maps) readable.
+2. Install [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter/releases) 1.3.1 or newer (1.3.0 could mix up textures whose names start alike), and set its path in the add-on preferences (or put it on your `PATH`). It makes textures Blender can't read (split, or BC5 SNORM normal maps) readable.
 
 Clothing shows as new: the game's grime, scratches and blood aren't drawn.
 
+Kingdom Come: Deliverance II also has:
+
+- **Add NPC**: builds one of the game's named characters from their soul (head, hair, beard and outfit, by the game's own rules), e.g. `tzel_david`.
+- **Add Cutscene**: pick a `level.pak` and one of its cutscenes, then a cast character for each actor (or **Auto-cast** to build the named NPCs). **Play** places and animates them from the current frame, adds the cutscene's cameras and marks its cuts. Lights, props and audio aren't brought in yet.
+- **Add IK Rig**: an IK rig for a selected KCD2 or Star Citizen human: arm and leg IK with poles, finger curl sliders, and eyes on a target. It's controlled from the *IK Rig* panel, starts at 0 on its *IK / Animation* slider so clips still play, and **Snap IK to Animation** moves the controls onto the current pose.
+
 ## Known limits
 
-- Mech, Asset and Prefab imports need the models converted beforehand.
+- Mech and Asset imports need the models converted beforehand.
 - Level terrain is imported as a mesh without its terrain materials yet; decals, roads and water volumes aren't imported.
+- Star Citizen: planets and other procedural locations aren't imported. Materials that blend several layers (`LayerBlend`: weapons, components) show their first layer only. Legacy `Prefabs/*.xml` work, but their editor (Designer) meshes are left out.
+- MechWarrior Online materials can look too shiny: the game uses an older specular model than Blender's.
 - Converting runs on Windows only.
 
 ## Reporting issues

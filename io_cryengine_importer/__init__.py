@@ -687,7 +687,7 @@ class SCShipPicker(SCShipOptions, bpy.types.Operator):
 
 class CryengineAnimationDatabase(bpy.types.PropertyGroup):
     """One of a character's animation databases (name: its game-relative .dba path) or folders of
-    loose clips (name: "<folder>/*.caf", clips: how many)"""
+    loose clips (name: "<folder>/*.caf"); clips: how many it holds (0 if unknown)"""
     chosen: BoolProperty(name="Import", default=False)
     clips: IntProperty(default=0)
 
@@ -698,11 +698,12 @@ class CRYENGINE_UL_animation_databases(bpy.types.UIList):
         self.use_filter_show = True  # The name filter open: hundreds of databases and folders to search
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        if item.clips:  # A folder of loose clips: a cutscene's, aim poses...
+        if not item.name.lower().endswith(".dba"):  # A folder of loose clips: a cutscene's, aim poses...
             layout.prop(item, "chosen", text=f"{posixpath.basename(posixpath.dirname(item.name))} ({item.clips} clips)",
                         icon='FILE_FOLDER')
         else:
-            layout.prop(item, "chosen", text=os.path.splitext(os.path.basename(item.name))[0])
+            name = os.path.splitext(os.path.basename(item.name))[0]
+            layout.prop(item, "chosen", text=f"{name} ({item.clips} clips)" if item.clips else name)
 
 
 class CharacterAnimationImporter(bpy.types.Operator):
@@ -728,8 +729,9 @@ class CharacterAnimationImporter(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.databases.clear()
-        for path in Cryengine_Importer.character_animation_databases(context.active_object):
-            self.databases.add().name = path
+        for path, clips in Cryengine_Importer.character_animation_databases(context.active_object):
+            item = self.databases.add()
+            item.name, item.clips = path, clips or 0
         for pattern, count in Cryengine_Importer.character_clip_folders(context.active_object):
             item = self.databases.add()
             item.name, item.clips = pattern, count
@@ -740,7 +742,7 @@ class CharacterAnimationImporter(bpy.types.Operator):
 
     def draw(self, context):
         layout = self.layout
-        folders = sum(1 for d in self.databases if d.clips)
+        folders = sum(1 for d in self.databases if not d.name.lower().endswith(".dba"))
         layout.label(text=f"{len(self.databases) - folders} databases, {folders} folders of loose clips: "
                           "tick the ones to convert and import")
         layout.template_list("CRYENGINE_UL_animation_databases", "", self, "databases",

@@ -604,8 +604,9 @@ class TestCharacterAnimations(AnimationTestCase):
                          os.path.normcase(os.path.join(self.game, "objects", "man", "man.chr")))
 
     def test_lists_the_databases_its_chrparams_names(self):
+        # The fixtures aren't real databases, so their clip counts are unknown
         self.assertEqual(Cryengine_Importer.character_animation_databases(self.armature()),
-                         ["Animations/man/man_baker.dba", "Animations/man/man_combat.dba"])
+                         [("Animations/man/man_baker.dba", None), ("Animations/man/man_combat.dba", None)])
 
     def test_lists_the_folders_of_loose_clips_its_chrparams_takes(self):
         self.assertEqual(Cryengine_Importer.character_clip_folders(self.armature()),

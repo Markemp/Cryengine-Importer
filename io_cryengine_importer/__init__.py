@@ -1003,7 +1003,7 @@ class SCExpandParts(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def _parts_row(layout, ship, group, label=None, text=None, expandable=False):
+def _parts_row(layout, ship, found, group, label=None, text=None, expandable=False):
     """A row of the Star Citizen Ship panel: a group's (or part's) Open/Close switch and its Animate buttons."""
     row = layout.row(align=True)
     if expandable:
@@ -1011,7 +1011,7 @@ def _parts_row(layout, ship, group, label=None, text=None, expandable=False):
         row.operator(SCExpandParts.bl_idname, text="", emboss=False,
                      icon='DISCLOSURE_TRI_DOWN' if expanded else 'DISCLOSURE_TRI_RIGHT').group = group
     row.label(text=text or label or group)
-    state = sc_animations.group_state(ship, group, label)
+    state = sc_animations.group_state(ship, group, label, found)
     gear = group == sc_parts.LANDING_GEAR
     for opened, word in ((True, "Down" if gear else "Open"), (False, "Up" if gear else "Close")):
         op = row.operator(SCShipParts.bl_idname, text=word, depress=state is opened)
@@ -1035,14 +1035,15 @@ class SCShipPanel(bpy.types.Panel):
     def draw(self, context):
         ship = context.object
         groups = {}
-        for part in sc_animations.ship_parts(ship) if sc_animations.CLIPS_PROPERTY in ship else ():
+        found = sc_animations.find_parts(ship) if sc_animations.CLIPS_PROPERTY in ship else []  # Once: 18 ms on a Carrack
+        for _, part in found:
             groups.setdefault(part.group, []).append(part)
         for group in sorted(groups, key=lambda g: [*sc_parts.GROUP_ORDER, g].index(g)):
             box = self.layout.column(align=True)
-            _parts_row(box, ship, group, expandable=True)
+            _parts_row(box, ship, found, group, expandable=True)
             if group in ship.get(sc_animations.EXPANDED_PROPERTY, ()):
                 for part in groups[group]:
-                    _parts_row(box, ship, group, part.label, text="    " + part.label)
+                    _parts_row(box, ship, found, group, part.label, text="    " + part.label)
         if sc_lights.STATE_PROPERTY in ship:
             current = ship[sc_lights.STATE_PROPERTY]
             row = self.layout.row(align=True)

@@ -78,6 +78,11 @@ def ship_parts(ship):
     return [part for _, part in _armature_parts(ship)]
 
 
+def find_parts(ship):
+    """[(armature, part)] of the ship, for group_state to share: finding them takes 18 ms on a Carrack."""
+    return _armature_parts(ship)
+
+
 def _armature_parts(ship):
     """[(armature, part)] for the ship and the armatures it carries (never looked up file-wide)."""
     found = []
@@ -91,8 +96,8 @@ def _armature_parts(ship):
     return found
 
 
-def _chosen(ship, group, label):
-    return [(a, p) for a, p in _armature_parts(ship)
+def _chosen(ship, group, label, found=None):
+    return [(a, p) for a, p in (_armature_parts(ship) if found is None else found)
             if (group is None or p.group == group) and (label is None or p.label == label)]
 
 
@@ -110,11 +115,11 @@ def set_parts(ship, opened, group=None, label=None):
     ship[PARTS_PROPERTY] = json.dumps(state)
 
 
-def group_state(ship, group, label=None):
+def group_state(ship, group, label=None, found=None):
     """True if the group's parts (or its part called label) are all open, False if all closed, None
-    if mixed or not known (a part as modelled)."""
+    if mixed or not known (a part as modelled). found: the ship's find_parts, if already found."""
     state = _state(ship)
-    values = {state.get(_key(p)) for _, p in _chosen(ship, group, label)}
+    values = {state.get(_key(p)) for _, p in _chosen(ship, group, label, found)}
     return values.pop() if len(values) == 1 else None
 
 

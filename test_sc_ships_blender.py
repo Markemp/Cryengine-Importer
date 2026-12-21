@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import bpy
 from mathutils import Matrix, Vector
@@ -21,7 +22,8 @@ from io_cryengine_importer.dataforge import open_dataforge
 from io_cryengine_importer import constants, material_sets, placements, sc_containers, sc_lights
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.sc_ship_import import LANDING_GEAR_PROPERTY, PORT_PROPERTY, import_ship
-from io_cryengine_importer.sc_animations import CLIPS_PROPERTY, EXPANDED_PROPERTY, animate_parts, group_state, set_parts, ship_parts
+from io_cryengine_importer.sc_animations import (CLIPS_PROPERTY, EXPANDED_PROPERTY, animate_parts, find_parts,
+                                                 group_state, set_parts, ship_parts)
 
 GLADIUS = "Objects/Spaceships/Ships/AEGS/Gladius/AEGS_Gladius"
 GIMBAL = "Objects/Spaceships/Weapon_Mounts/Gimbal/mount_gimbal_s2"
@@ -1164,6 +1166,17 @@ class TestContainerDoors(ContainerDoorsTestCase):
         self.assertEqual([90, 90], [self.angle(a) for a in self.airlocks()])
         set_parts(root, False, "Doors")
         self.assertEqual([0, 0], [self.angle(a) for a in self.airlocks()])
+
+    def test_a_rows_state_can_come_from_parts_found_once(self):
+        # The panel finds the parts once per redraw: with ~160 rows, finding them per row took seconds
+        root = bpy.data.objects["hangar"]
+        found = find_parts(root)
+        set_parts(root, False, "Doors")
+        set_parts(root, True, "Doors", "Airlock A.001 Door")
+        with mock.patch("io_cryengine_importer.sc_animations._armature_parts", side_effect=AssertionError):
+            self.assertEqual([None, False, True], [group_state(root, "Doors", found=found),
+                                                   group_state(root, "Doors", "Airlock A Door", found),
+                                                   group_state(root, "Doors", "Airlock A.001 Door", found)])
 
     def test_a_model_with_joints_but_no_clips_leaves_no_armature(self):
         self.assertEqual(self.airlocks(), [o for o in bpy.data.objects if o.type == 'ARMATURE'])

@@ -1167,6 +1167,11 @@ class TestContainerDoors(ContainerDoorsTestCase):
         set_parts(root, False, "Doors")
         self.assertEqual([0, 0], [self.angle(a) for a in self.airlocks()])
 
+    def test_closing_a_part_whose_clips_match_plays_its_close_clip(self):
+        animate_parts(bpy.data.objects["hangar"], False, 1, "Doors", "Airlock A Door")
+        strip = self.airlocks()[0].animation_data.nla_tracks[0].strips[0]
+        self.assertEqual(("airlock_a_anim_airlock_a_door_close", False), (strip.action.name, strip.use_reverse))
+
     def test_a_rows_state_can_come_from_parts_found_once(self):
         # The panel finds the parts once per redraw: with ~160 rows, finding them per row took seconds
         root = bpy.data.objects["hangar"]
@@ -1182,6 +1187,30 @@ class TestContainerDoors(ContainerDoorsTestCase):
         self.assertEqual(self.airlocks(), [o for o in bpy.data.objects if o.type == 'ARMATURE'])
         self.assertTrue(any(o.type == 'MESH' and o.name.startswith("cabinet") and o.parent == bpy.data.objects["hangar"]
                             for o in bpy.data.objects))
+
+
+class TestCloseClipRunningTheWrongWay(ContainerDoorsTestCase):
+    """The Carrack's blast shield: its close clip runs from closed to open, like its open clip, so its
+    last frame is open. Closed is where the opening clip starts, and closing plays that clip backwards."""
+
+    def setUp(self):
+        super().setUp()
+        self.model_file(f"{AIRLOCK}_anim_airlock_a_door_close.usda", clip_usda(
+            "airlock_a", AIRLOCK_JOINTS, "airlock_a_door_close", "airlock/door_left", {0: GEAR_UP, 10: GEAR_DOWN}))
+        os.makedirs(os.path.join(self.game, "ObjectContainers", "PU"))
+        write_socpak(os.path.join(self.game, HANGAR), {"hangar.soc": soc_file(self.models, self.records)})
+        sc_containers.import_socpak(os.path.join(self.game, HANGAR), self.game, self.report, dcb=self.dcb)
+        self.root = bpy.data.objects["hangar"]
+
+    def test_closed_is_where_the_opening_clip_starts(self):
+        set_parts(self.root, True, "Doors")
+        set_parts(self.root, False, "Doors")
+        self.assertEqual([0, 0], [self.angle(a) for a in self.airlocks()])
+
+    def test_closing_plays_the_opening_clip_backwards(self):
+        animate_parts(self.root, False, 1, "Doors", "Airlock A Door")
+        strip = self.airlocks()[0].animation_data.nla_tracks[0].strips[0]
+        self.assertEqual(("airlock_a_anim_airlock_a_door_open", True), (strip.action.name, strip.use_reverse))
 
 
 class TestShipInteriorDoors(ContainerDoorsTestCase):

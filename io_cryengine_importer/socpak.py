@@ -17,6 +17,8 @@ LOCAL_HEADER_SIZE = 30
 INCLUDED_OBJECTS = 0x10
 ENTITIES = 0x4
 NAME_SLOT = 256
+# Instance records (quaternion, position, uniform scale) carry no model index (always 0) and their
+# boxes never fit the first model: what they place is unknown, so they are only stepped over.
 BRUSH, INSTANCE = 1, 16
 # A record's fixed part; a tail of varying, undecoded length follows it.
 RECORD_CORE = {BRUSH: 176, INSTANCE: 128}
@@ -254,7 +256,8 @@ def _included_objects(data, at):
             at += 4
             continue
         kind, index, matrix = found
-        brushes.append(Brush(game_path(models[index]), matrix))
+        if kind == BRUSH:
+            brushes.append(Brush(game_path(models[index]), matrix))
         at += RECORD_CORE[kind]
     return brushes
 
@@ -264,7 +267,7 @@ def _sane(values):
 
 
 def _record(data, at, end, model_count):
-    """(kind, model index, matrix) if a plausible record starts here, else None."""
+    """(kind, model index, matrix; None for an instance) if a plausible record starts here, else None."""
     if at + 4 > end:
         return None
     kind, = struct.unpack_from("<I", data, at)
@@ -290,12 +293,4 @@ def _record(data, at, end, model_count):
     x, y, z, w, px, py, pz, scale = values
     if abs(math.sqrt(x * x + y * y + z * z + w * w) - 1) > 1e-3 or not 1e-4 < scale < 1e4:
         return None
-    return kind, index, _matrix(x, y, z, w, (px, py, pz), scale)
-
-
-def _matrix(x, y, z, w, position, scale):
-    """3x4 matrix from a unit quaternion (x, y, z, w), a position and a uniform scale."""
-    s = scale
-    return (s * (1 - 2 * (y * y + z * z)), s * 2 * (x * y - z * w), s * 2 * (x * z + y * w), position[0],
-            s * 2 * (x * y + z * w), s * (1 - 2 * (x * x + z * z)), s * 2 * (y * z - x * w), position[1],
-            s * 2 * (x * z - y * w), s * 2 * (y * z + x * w), s * (1 - 2 * (x * x + y * y)), position[2])
+    return kind, index, None

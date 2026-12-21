@@ -112,13 +112,14 @@ class SocBrushesTests(unittest.TestCase):
                                              brush_record(0, IDENTITY, tail=b"")])
         self.assertEqual(["a.cgf", "b.cgf", "a.cgf"], [b.model for b in soc_brushes(data)])
 
-    def test_an_instance_becomes_a_matrix_from_its_rotation_position_and_scale(self):
-        half = math.sqrt(0.5)  # 90 degrees about Z
-        data = soc_file(["rock.cgf"], [instance_record(0, (0, 0, half, half), (1, 2, 3), 2.0)])
-        brush, = soc_brushes(data)
-        self.assertEqual("rock.cgf", brush.model)
-        for got, want in zip(brush.matrix, (0, -2, 0, 1, 2, 0, 0, 2, 0, 0, 2, 3)):
-            self.assertAlmostEqual(want, got)
+    def test_instance_records_are_stepped_over_not_placed(self):
+        # Kind-16 records carry no model index (always 0, in every container sampled) and their
+        # boxes never fit the first model: placing it gave hangars stray copies of their first model.
+        half = math.sqrt(0.5)
+        data = soc_file(["certificate.cgf", "wall.cgf"], [brush_record(1, IDENTITY),
+                                                          instance_record(0, (0, 0, half, half), (1, 2, 3), 2.0),
+                                                          brush_record(0, IDENTITY)])
+        self.assertEqual(["wall.cgf", "certificate.cgf"], [b.model for b in soc_brushes(data)])
 
     def test_a_soc_without_brushes_has_none(self):
         data = struct.pack("<4sIII", b"CrCh", 0x746, 0, 16)

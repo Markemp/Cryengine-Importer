@@ -134,6 +134,36 @@ class TestHardSurface(HardSurfaceTestCase):
                              and link.from_socket.name.startswith("Tint") for link in material.node_tree.links))
 
 
+class TestWearBlend(unittest.TestCase):
+    """The SC Wear Blend group's factor, worked out from its Math nodes."""
+
+    def factor(self, **given):
+        group = materials.sc_wear_group()
+        ops = {'ADD': lambda a, b: a + b, 'SUBTRACT': lambda a, b: a - b, 'MULTIPLY': lambda a, b: a * b,
+               'MINIMUM': min, 'MAXIMUM': max}
+
+        def value(socket):
+            if not socket.is_linked:
+                return socket.default_value
+            source = socket.links[0].from_node
+            if source.type == 'GROUP_INPUT':
+                return given[socket.links[0].from_socket.name]
+            result = ops[source.operation](value(source.inputs[0]), value(source.inputs[1]))
+            return min(max(result, 0.0), 1.0) if source.use_clamp else result
+        [output] = [n for n in group.nodes if n.type == 'GROUP_OUTPUT']
+        return value(output.inputs["Factor"])
+
+    def test_a_clean_paint_shows_no_wear_even_on_a_fully_masked_edge(self):
+        # The Carrack's Lunar New Year paint (Wear 0): its front and rear meshes' masks are mostly 1
+        self.assertEqual(0.0, self.factor(Mask=1.0, Wear=0.0, **{"Base Height": 0.2, "Wear Height": 0.5}))
+
+    def test_a_worn_paint_wears_through_on_masked_edges(self):
+        self.assertEqual(1.0, self.factor(Mask=1.0, Wear=0.5, **{"Base Height": 0.5, "Wear Height": 0.5}))
+
+    def test_a_worn_paint_stays_clean_off_the_edges(self):
+        self.assertEqual(0.0, self.factor(Mask=0.0, Wear=0.5, **{"Base Height": 0.5, "Wear Height": 0.5}))
+
+
 class TestBareMetal(HardSurfaceTestCase):
     def test_a_layer_without_a_diffuse_map_takes_its_mtls_diffuse(self):
         # The Gladius's intake fins: raw steel is black, its look is in its spec map.

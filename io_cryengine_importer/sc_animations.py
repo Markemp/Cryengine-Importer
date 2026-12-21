@@ -84,7 +84,8 @@ def _armature_parts(ship):
     for armature in [ship, *(o for o in ship.children_recursive if o.type == 'ARMATURE')]:
         clips = [n for n in armature.get(CLIPS_PROPERTY, ()) if n in _actions()]
         leg = armature.get(LANDING_GEAR_PROPERTY)
-        place = leg or (armature.get(PORT_PROPERTY) if armature is not ship else None)
+        # A container's model (a door: no port, no leg) is named after its object, so copies stay apart
+        place = leg or (armature.get(PORT_PROPERTY) or armature.name if armature is not ship else None)
         name = sc_parts.place_name(place) if place else None
         found += [(armature, part) for part in sc_parts.parts(armature.name, clips, leg=bool(leg), name=name)]
     return found

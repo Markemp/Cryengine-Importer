@@ -1127,7 +1127,11 @@ class TestContainerDoors(ContainerDoorsTestCase):
 
     def test_the_container_switches_them_as_parts(self):
         root = bpy.data.objects["hangar"]
-        self.assertEqual([("Door", "Doors")] * 2, [(p.label, p.group) for p in ship_parts(root)])
+        # Named after their object, so each copy has a row of its own
+        self.assertEqual([("Airlock A Door", "Doors"), ("Airlock A.001 Door", "Doors")],
+                         sorted((p.label, p.group) for p in ship_parts(root)))
+        set_parts(root, True, "Doors", "Airlock A.001 Door")
+        self.assertEqual([0, 90], [self.angle(a) for a in self.airlocks()])
         set_parts(root, True, "Doors")
         self.assertEqual([90, 90], [self.angle(a) for a in self.airlocks()])
         set_parts(root, False, "Doors")

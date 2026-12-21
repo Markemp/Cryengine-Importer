@@ -22,7 +22,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.sc_parts import Part, parts, place_name
+from io_cryengine_importer.sc_parts import GROUP_ORDER, Part, parts, place_name
 
 AURORA = "rsi_aurora_gs"
 
@@ -44,6 +44,29 @@ class PartTests(unittest.TestCase):
         self.assertEqual({"Canopy": "Doors", "Cooler Left": "Compartments", "Landingdoor": "Landing Gear",
                           "Exterior Door Left": "Doors", "Vtol": "Other"},
                          {p.label: p.group for p in found})
+
+    def test_a_clip_that_names_no_group_takes_its_models(self):
+        # The Carrack's cargo doors: the clip's words left after the model's are only "cargo"
+        [part] = parts("door-021", clips("anvl_crk_door", "anvl_crk_door_cargo_open", "anvl_crk_door_cargo_close"))
+        self.assertEqual(("Cargo", "Doors"), (part.label, part.group))
+
+    def test_containers_models_have_groups_of_their_own(self):
+        def group(model, clip):
+            [part] = parts(model, clips(model, clip))
+            return part.group
+        self.assertEqual(["Doors", "Doors", "Elevators", "Storage", "Storage", "Seats and Beds", "Seats and Beds",
+                          "Screens", "Compartments", "Other"],
+                         [group("LoadingPlatformFrontGate_FreightElevator", "open"), group("col_a_shutters_c", "open"),
+                          group("LoadingPlatform_FreightElevator", "open"), group("crk_crew_quarters_locker_mid", "close"),
+                          group("anvl_crk_gunrack", "anvl_crk_gunrack_close"), group("orig_890j_bridge_seat", "seat_deploy"),
+                          group("med_bay_bed_b", "open"), group("rsi_aurora_dashboard_pilot", "dashboard_deploy"),
+                          group("anvl_crk_eng_component_case_powerplant", "close"),
+                          # "rack" is in Carrack: only gun and weapon racks count
+                          group("anvl_carrack_misc", "vtol_open")])
+
+    def test_groups_are_listed_in_order(self):
+        self.assertEqual(("Landing Gear", "Doors", "Elevators", "Compartments", "Storage", "Seats and Beds", "Screens",
+                          "Other"), GROUP_ORDER)
 
     def test_a_clip_that_neither_opens_nor_closes_is_no_part(self):
         self.assertEqual([], parts(AURORA, clips(AURORA, f"{AURORA}_vtol", f"{AURORA}_comp_bot_compress")))

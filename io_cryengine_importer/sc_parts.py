@@ -11,9 +11,15 @@ from dataclasses import dataclass
 OPEN_WORDS = ("open", "deploy", "extend")  # The side that ends open (gear: down)
 CLOSE_WORDS = ("close", "retract")
 LANDING_GEAR = "Landing Gear"
+# Words are matched inside names, so none may hide in a common one ("rack" is in Carrack, "lift" in Starlifter)
 GROUPS = ((LANDING_GEAR, ("landing", "gear")),
-          ("Doors", ("door", "canopy", "ramp", "hatch")),
-          ("Compartments", ("comp", "panel", "cooler", "fuel", "storage")))
+          ("Doors", ("door", "canopy", "ramp", "hatch", "gate", "shutter", "iris")),
+          ("Elevators", ("elevator", "platform")),
+          ("Compartments", ("comp", "panel", "cooler", "fuel")),
+          ("Storage", ("storage", "locker", "gunrack", "weaponrack", "weapon_rack", "crate", "box", "container",
+                       "cabinet", "cupboard", "drawer", "safe", "case", "itembank", "canister", "wardrobe", "wall_kit")),
+          ("Seats and Beds", ("seat", "chair", "stool", "bench", "bed")),
+          ("Screens", ("screen", "dashboard", "console", "monitor", "kiosk", "terminal", "display")))
 OTHER = "Other"
 GROUP_ORDER = (*(name for name, _ in GROUPS), OTHER)  # As the panel lists them
 
@@ -43,7 +49,7 @@ def parts(owner, clip_names, leg=False, name=None):
         key = ("", model) if leg else (_without_shared_words(base, model), model)
         side = sides.setdefault(key, [None, None])
         side[0 if word in OPEN_WORDS else 1] = side[0 if word in OPEN_WORDS else 1] or clip_name
-    return [Part(owner, _part_label(owner, base, name, leg), LANDING_GEAR if leg else _group(base or f"{model} {name}"),
+    return [Part(owner, _part_label(owner, base, name, leg), LANDING_GEAR if leg else _group(base, f"{model} {name}"),
                  opened, closed)
             for (base, model), (opened, closed) in sorted(sides.items())]
 
@@ -76,5 +82,10 @@ def _label(base):
     return " ".join(w.capitalize() for w in base.split("_") if w)
 
 
-def _group(text):
-    return next((group for group, words in GROUPS if any(w in text.lower() for w in words)), OTHER)
+def _group(*texts):
+    """The group the first text naming one says (the clip's own words, then its model's), else Other."""
+    for text in texts:
+        found = next((group for group, words in GROUPS if any(w in text.lower() for w in words)), None)
+        if found:
+            return found
+    return OTHER

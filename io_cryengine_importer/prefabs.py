@@ -72,6 +72,7 @@ def _parse_object(elem):
         geometry_path=geometry,
         material=elem.attrib.get("Material"),
         parent_id=elem.attrib.get("Parent"),
+        hidden_in_game=elem.attrib.get("HiddenInGame") == "1",
         pos=_parse_vec(elem.attrib.get("Pos")),
         rotate=_parse_vec(elem.attrib.get("Rotate")),
         scale=_parse_vec(elem.attrib.get("Scale")),
@@ -363,21 +364,37 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
             obj.rotation_mode = 'QUATERNION'
             _place(obj, world, groups, group_objects)
 
-        if instances:
-            _, missing = instancing.place_instances(placements, prefab_coll, prototype_for)
-            report.add_imported(f"{prefab.name} ({len(placements) - len(missing)} instances)")
-        else:
-            placed, missing = instancing.place_objects(placements, prefab_coll, prototype_for)
-            for placement, obj in placed:
-                obj.rotation_mode = 'QUATERNION'
-                _place(obj, placement.matrix, placement.groups, group_objects)
-                report.add_imported(placement.name)
+        hidden = [p for p in placements if p.hidden]  # Editor helpers: kept, but excluded like levels'
+        missing = []
+        for collection, kind in ((prefab_coll, [p for p in placements if not p.hidden]),
+                                 (_hidden_collection(prefab.name) if hidden else None, hidden)):
+            if not kind:
+                continue
+            if instances:
+                _, lost = instancing.place_instances(kind, collection, prototype_for)
+                report.add_imported(f"{collection.name} ({len(kind) - len(lost)} instances)")
+            else:
+                placed, lost = instancing.place_objects(kind, collection, prototype_for)
+                for placement, obj in placed:
+                    obj.rotation_mode = 'QUATERNION'
+                    _place(obj, placement.matrix, placement.groups, group_objects)
+                    report.add_imported(placement.name)
+            missing += lost
         for placement in missing:
             usd_path = _resolve_usda_path(basedir, placement.mesh)
             reason = f"USD not found: {usd_path}" if not os.path.isfile(usd_path) else "USD import had no mesh"
             report.add_skipped(placement.name, reason)
 
     return library_name
+
+
+def _hidden_collection(prefab_name):
+    """The prefab's excluded '<prefab> Hidden In Game' collection, for editor helpers."""
+    collection = _ensure_collection(f"{prefab_name} Hidden In Game", prefab_name)
+    layer = collections._find_layer_collection(bpy.context.view_layer.layer_collection, collection.name)
+    if layer is not None:
+        layer.exclude = True
+    return collection
 
 
 def _load_library(basedir, name, report):

@@ -208,7 +208,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 ### KCD2 prefabs
 
 - KCD2's `Prefabs/**/*.xml` (1,560, 1,060 with brushes) hold one prefab each, `<Prefab Id>` the root (no `PrefabsLibrary`): `parse_prefabs_library` takes the root as the file's only prefab, named after the file. Nested prefabs (1,372) are `Type="Prefab"` with `PrefabTemplate` (the placed file's root `Id`) and `PrefabTemplateName` (its path under `Prefabs/`, no `.xml`), read as SC's `PrefabGUID`/`PrefabName`. Many prefabs are gameplay logic only (the shooting range: tag points, smart areas, ports; its targets are `exteriorDecoration/archery/*`).
-- Converter output of KCD2 building models holds `shadowproxy_*` and `WH_MergeNode*` meshes about 10× too large (the city house's: vertices 30–220 m out): not yet looked into (2026-12-20).
+- KCD2 building models are a merged mesh (`WH_MergeNode*`) plus a `shadowproxy_*` the game draws only into shadow maps. Both came out 6–12× too large until converter PR #302 (VertsUVs vertices are in metres in KCD2, packed only in SC): reconvert older KCD2 output by hand, as the version stamp is unchanged. Shadow proxies are dropped like `_occlusion_` meshes (`instancing.HELPER_PREFIXES`); the Asset import keeps both kinds hidden.
 
 ### Levels
 

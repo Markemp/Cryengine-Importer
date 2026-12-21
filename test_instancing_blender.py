@@ -117,6 +117,22 @@ class TestPrototypeCleanup(BlenderTestCase):
         self.assertNotIn("_occlusion_boulder", bpy.data.objects)
         self.assertEqual(len(bpy.data.meshes), 1)
 
+    def test_shadow_proxy_is_dropped(self):
+        # KCD2 buildings carry a shadowproxy_* mesh, drawn only into shadow maps, on top of the real one.
+        path = self.write("house.usda", usda(("WH_MergeNode017", (0, 0, 0)), ("shadowproxy_house", (0, 0, 0))))
+        prototype = load_prototype(path, self.collection, {})
+        self.assertEqual([c.name for c in prototype.children], ["WH_MergeNode017 (prototype)"])
+        self.assertNotIn("shadowproxy_house", bpy.data.objects)
+
+    def test_an_asset_import_hides_meshes_the_game_never_draws(self):
+        from io_cryengine_importer import Cryengine_Importer
+        path = self.write("house.usda", usda(("house", (0, 0, 0)), ("shadowproxy_house", (0, 0, 0)),
+                                             ("_occlusion_house", (0, 0, 0))))
+        Cryengine_Importer.import_asset_geometry(path)
+        hidden = {o.name for o in bpy.data.objects if o.type == 'MESH' and o.hide_get() and o.hide_render}
+        self.assertEqual({"shadowproxy_house", "_occlusion_house"}, hidden)
+        self.assertTrue(bpy.data.objects["house"].visible_get())
+
     def test_occluder_only_model_is_none(self):
         path = self.write("occluder.usda", usda(("_occlusion_box", (0, 0, 0))))
         self.assertIsNone(load_prototype(path, self.collection, {}))

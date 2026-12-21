@@ -693,6 +693,10 @@ class CryengineAnimationDatabase(bpy.types.PropertyGroup):
 
 
 class CRYENGINE_UL_animation_databases(bpy.types.UIList):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.use_filter_show = True  # The name filter open: hundreds of databases and folders to search
+
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if item.clips:  # A folder of loose clips: a cutscene's, aim poses...
             layout.prop(item, "chosen", text=f"{posixpath.basename(posixpath.dirname(item.name))} ({item.clips} clips)",

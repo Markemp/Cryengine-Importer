@@ -1,4 +1,4 @@
-"""Writes small DataForge (.dcb, version 6) files, so the reader is tested without
+"""Writes small DataForge (.dcb, version 6 or 8) files, so the reader is tested without
 Star Citizen's 300 MB Game2.dcb."""
 
 import struct
@@ -120,7 +120,10 @@ class DataForgeBuilder:
         for s in range(len(self.structs)):
             out += struct.pack("<II", len(self.instances[s]), s)
         for (name, s, record_id, index, _), (name_off, file_off) in zip(self.records, record_names):
-            out += struct.pack("<III", name_off, file_off, s) + guid_bytes(record_id)
+            out += struct.pack("<II", name_off, file_off)
+            if version == 8:
+                out += struct.pack("<I", 0xDEADBEEF)  # SC 5.0's extra record field, meaning unknown
+            out += struct.pack("<I", s) + guid_bytes(record_id)
             out += struct.pack("<HH", index, self._size(s))
         for p in POOLS:
             out += pools[p]

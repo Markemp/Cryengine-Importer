@@ -1,4 +1,4 @@
-"""Reads Star Citizen's DataForge database (Game2.dcb, version 6). No bpy.
+"""Reads Star Citizen's DataForge database (Game2.dcb, version 6, or 8 since SC 5.0). No bpy.
 
 Only the definitions and the record list are parsed up front; a record's values are read by
 seeking to its row, so a lookup touches a few KB of the 300 MB. Open the file with
@@ -87,8 +87,8 @@ class DataForge:
     def __init__(self, data):
         self.data = data
         version = struct.unpack_from("<I", data, 4)[0]
-        if version != 6:
-            raise ValueError(f"DataForge version {version} isn't supported (only 6)")
+        if version not in (6, 8):
+            raise ValueError(f"DataForge version {version} isn't supported (only 6 and 8)")
         counts = struct.unpack_from("<24I", data, 16)
         n_structs, n_props, n_enums, n_mappings, n_records = counts[:5]
         values_len, names_len = struct.unpack_from("<II", data, 112)
@@ -100,8 +100,11 @@ class DataForge:
         at += n_props * 12 + n_enums * 8
         mappings = list(struct.iter_unpack("<II", data[at:at + n_mappings * 8]))
         at += n_mappings * 8
-        raw_records = list(struct.iter_unpack("<III16sHH", data[at:at + n_records * 32]))
-        at += n_records * 32
+        # Version 8 records have a field of unknown meaning after the file name
+        record_format = "<IIxxxxI16sHH" if version == 8 else "<III16sHH"
+        size = struct.calcsize(record_format)
+        raw_records = list(struct.iter_unpack(record_format, data[at:at + n_records * size]))
+        at += n_records * size
 
         self._pool_offsets = {}
         for (data_type, size), count in zip(_POOLS, counts[5:]):

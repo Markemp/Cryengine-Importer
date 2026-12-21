@@ -143,6 +143,12 @@ def animation_databases(chrparams, basedir):
     return sorted(found)
 
 
+def clip_sources(chrparams, basedir):
+    """What the converter's -animdb takes for a .chrparams root: its databases, then its loose clips
+    (Star Citizen's animated doors name theirs), game-relative, only those on disk."""
+    return animation_databases(chrparams, basedir) + list(loose_clips(chrparams, basedir).values())
+
+
 def dba_clips(path):
     """How many clips the .dba at path holds, read from its header (the converter's readers name the fields):
     KCD2's (CrCh 0x746) and MWO's (CryTek 0x745) Controller 905 chunk, after its key counts; Star Citizen's

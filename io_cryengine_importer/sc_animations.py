@@ -48,6 +48,11 @@ def import_clips(armature, source, basedir, converter, report):
     armature[CLIPS_PROPERTY] = names
 
 
+def animated(source, basedir):
+    """Whether the model at source has clips: a .chrparams beside it naming databases or loose clips on disk."""
+    return bool(_databases(source, basedir))
+
+
 def existing_clips(source):
     """The model's converted clips (<model>_anim_*.usda) if they're all from a converter that writes
     clips (2.2.0), else []."""
@@ -65,7 +70,7 @@ def _databases(source, basedir):
         root = CryXmlReader.CryXmlSerializer().read_file(chrparams)
     except (OSError, ET.ParseError, ValueError):
         return []
-    return characters.animation_databases(root, basedir)
+    return characters.clip_sources(root, basedir)
 
 
 def ship_parts(ship):
@@ -79,7 +84,8 @@ def _armature_parts(ship):
     for armature in [ship, *(o for o in ship.children_recursive if o.type == 'ARMATURE')]:
         clips = [n for n in armature.get(CLIPS_PROPERTY, ()) if n in _actions()]
         leg = armature.get(LANDING_GEAR_PROPERTY)
-        place = leg or (armature.get(PORT_PROPERTY) if armature is not ship else None)
+        # A container's model (a door: no port, no leg) is named after its object, so copies stay apart
+        place = leg or (armature.get(PORT_PROPERTY) or armature.name if armature is not ship else None)
         name = sc_parts.place_name(place) if place else None
         found += [(armature, part) for part in sc_parts.parts(armature.name, clips, leg=bool(leg), name=name)]
     return found

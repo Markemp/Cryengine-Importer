@@ -76,7 +76,9 @@ def _import(usd_path, collection):
         return None
     new_objects = list(set(bpy.data.objects) - before)
     materials.rebuild_usd_materials(usd_path, new_objects, constants.texture_extension)
-    meshes = [o for o in utilities.cleanup_usd_import(new_objects) if o.type == 'MESH']
+    kept = utilities.cleanup_usd_import(new_objects)
+    meshes = [o for o in kept if o.type == 'MESH']
+    _drop_armatures(meshes, [o for o in kept if o.type == 'ARMATURE'])
     multi_node = len(meshes) > 1  # Decided before helpers go: the game still sees those nodes
     for obj in [m for m in meshes if m.name.lower().startswith(HELPER_PREFIXES)]:
         meshes.remove(obj)
@@ -100,6 +102,22 @@ def _import(usd_path, collection):
         mesh.parent = root
         mesh.matrix_local = local
     return root
+
+
+def _drop_armatures(meshes, armatures):
+    """A prototype is shared by every copy, so a skeleton (a door's joints) could only move them all:
+    its meshes keep the rest pose where they are, and the armature goes."""
+    for mesh in meshes:
+        world = mesh.matrix_world.copy()
+        for modifier in [m for m in mesh.modifiers if m.type == 'ARMATURE']:
+            mesh.modifiers.remove(modifier)
+        if mesh.parent in armatures:
+            mesh.parent = None
+            mesh.matrix_world = world
+    for armature in armatures:
+        data = armature.data
+        bpy.data.objects.remove(armature)
+        bpy.data.armatures.remove(data)
 
 
 def place_objects(placements, collection, prototype_for):

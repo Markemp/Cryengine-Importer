@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import bpy
 
-from . import instancing, placements, sc_entities, sc_items, sc_lights, socpak, utilities
+from . import instancing, placements, sc_animations, sc_entities, sc_items, sc_lights, socpak, utilities
 from .collections import _find_layer_collection
 from .placements import Placement
 from .prefabs import override_mtl_path
@@ -93,6 +93,13 @@ class Prototypes:
         if layer is not None:
             layer.exclude = True
         self.basedir, self.report, self.cache, self.missing = basedir, report, {}, set()
+        self._animated = {}
+
+    def animated(self, model):
+        """Whether the model has clips, so its copies come in as objects of their own (asked once per model)."""
+        if model not in self._animated:
+            self._animated[model] = sc_animations.animated(os.path.join(self.basedir, model), self.basedir)
+        return self._animated[model]
 
     def __call__(self, placement):
         return instancing.load_prototype(sc_items.usda_path(os.path.join(self.basedir, placement.mesh)),
@@ -104,10 +111,13 @@ class Prototypes:
             self.report.add_skipped(model, "no .usda")
 
 
-def place_container(dcb, container, collection, where, parent, prototypes, basedir, report, instances=True):
+def place_container(dcb, container, collection, where, parent, prototypes, basedir, report, instances=True,
+                    converter=None):
     """Place what container holds in collection (and its Entities and Lights children) at the
     world matrix where; parent(obj) parents each top-level object. Brushes and entities are
-    Geometry Nodes instances, or objects unless instances. Returns (objects placed, lights placed)."""
+    Geometry Nodes instances, or objects unless instances. Animated models (doors, elevators: clips
+    beside them) are objects of their own, each with its armature and clips (converted with converter
+    if they aren't yet), to open and close as parts. Returns (objects placed, lights placed)."""
     def hang(obj, matrix_world):
         parent(obj)
         obj.matrix_world = matrix_world
@@ -124,14 +134,33 @@ def place_container(dcb, container, collection, where, parent, prototypes, based
         prototypes.missing.update(p.mesh for p in lost)
         return len(placements) - len(lost)
 
-    count = place([Placement(b.model, b.matrix, "brush", os.path.splitext(os.path.basename(b.model))[0])
-                   for b in container.brushes], collection)
+    def animate(placement, target):
+        objects = sc_items.import_model(basedir, placement.mesh, placement.name, target, report,
+                                        placement.material or "")
+        if objects is None:
+            prototypes.missing.add(placement.mesh)
+            return 0
+        matrix = where @ instancing.to_matrix(placement.matrix)
+        for obj in (o for o in objects if o.parent is None):
+            hang(obj, matrix @ obj.matrix_world)
+        armature = next((o for o in objects if o.type == 'ARMATURE'), None)
+        if armature is not None:
+            sc_animations.import_clips(armature, os.path.join(basedir, placement.mesh), basedir, converter, report)
+        return 1
+
+    def place_all(placements, target):
+        moving = [p for p in placements if prototypes.animated(p.mesh)]
+        return (place([p for p in placements if p not in moving], target)
+                + sum(animate(p, target) for p in moving))
+
+    count = place_all([Placement(b.model, b.matrix, "brush", os.path.splitext(os.path.basename(b.model))[0])
+                       for b in container.brushes], collection)
     if container.entities:
         target = bpy.data.collections.new(f"{collection.name} Entities")
         collection.children.link(target)
-        count += place([Placement(e.geometry, e.entity.matrix, "entity", e.entity.name,
-                                  material=e.entity.material or None) for e in container.entities if not e.is_object()],
-                       target)
+        count += place_all([Placement(e.geometry, e.entity.matrix, "entity", e.entity.name,
+                                      material=e.entity.material or None)
+                            for e in container.entities if not e.is_object()], target)
         for e in (e for e in container.entities if e.is_object()):
             helpers = {}
             objects = sc_items.import_model(basedir, e.geometry, e.entity.name, target, report, e.material, helpers)
@@ -181,11 +210,14 @@ def import_socpak(path, basedir, report, dcb=None, converter=None, children=True
             collections[parent_index].children.link(collection)
         collections[index] = collection
         placed, lit = place_container(dcb, container, collection, instancing.to_matrix(matrix),
-                                      lambda obj: setattr(obj, "parent", host), prototypes, basedir, report, instances)
+                                      lambda obj: setattr(obj, "parent", host), prototypes, basedir, report, instances,
+                                      converter)
         if lit:
             host[sc_lights.STATE_PROPERTY] = "default"
         report.add_imported(f"{collection.name} ({placed} objects, {lit} lights)")
     prototypes.report_missing()
+    if any(sc_animations.CLIPS_PROPERTY in o for o in host.children_recursive):
+        host[sc_animations.CLIPS_PROPERTY] = []  # Its parts are its animated models' (the ship panel lists them)
     return host.name
 
 

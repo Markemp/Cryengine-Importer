@@ -24,7 +24,8 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
                                               pose_label, without_material_overrides, animation_databases,
-                                              facial_weights, clip_folders, loose_clips, keys_body, dba_clips)
+                                              facial_weights, clip_folders, loose_clips, keys_body, dba_clips,
+                                              clip_sources)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -269,6 +270,15 @@ class TestClipFolders(unittest.TestCase):
             <Animation name="*" path="*\*.caf"/></AnimationList></Params>"""), self.folder.name)
         self.assertEqual("Animations/humans/male/cinematics/cin_intro/cin_intro_henry.caf", clips["cin_intro_henry"])
         self.assertEqual("Animations/humans/male/aimposes/aim_bow.caf", clips["aim_bow"])
+
+    def test_clip_sources_are_the_databases_and_the_loose_clips_on_disk(self):
+        # SC's animated doors list their clips by name under a #filepath; a missing one is left out
+        sources = clip_sources(ET.fromstring(r"""<Params><AnimationList>
+            <Animation name="$TracksDatabase" path="Animations\humans\male\*.dba"/>
+            <Animation name="#filepath" path="Animations\humans\male\aimposes"/>
+            <Animation name="bow" path="aim_bow.caf"/>
+            <Animation name="gone" path="aim_gone.caf"/></AnimationList></Params>"""), self.folder.name)
+        self.assertEqual(["Animations/humans/male/male_a.dba", "Animations/humans/male/aimposes/aim_bow.caf"], sources)
 
     def test_folders_without_clips_and_missing_files_are_left_out(self):
         self.assertEqual(self.folders("""

@@ -273,6 +273,37 @@ class TestDiscoverAnimationsFromChrparams(unittest.TestCase):
         self.assertEqual(files, [])
 
 
+class TestDiscoverAnimationFiles(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def _touch(self, *names):
+        for n in names:
+            open(os.path.join(self.dir, n), "w").close()
+        return [os.path.join(self.dir, n) for n in names]
+
+    def test_finds_clips_named_after_the_skeleton(self):
+        from io_cryengine_importer.animations import discover_animation_files
+        clips = self._touch("kingcrab_anim_stand.usda", "kingcrab_anim_walk_fwd.usda")
+        self.assertEqual(discover_animation_files(self.dir, "kingcrab"), sorted(clips))
+
+    def test_finds_clips_converted_with_keepext(self):
+        # -keepext keeps the .chr's extension in its clips' names too.
+        from io_cryengine_importer.animations import discover_animation_files
+        clips = self._touch("kingcrab.chr_anim_stand.usda")
+        self.assertEqual(discover_animation_files(self.dir, "kingcrab"), clips)
+
+    def test_prefers_keepext_clips_over_older_ones(self):
+        # Both sets after reconverting with -keepext: the newer names are the current conversion.
+        from io_cryengine_importer.animations import discover_animation_files
+        self._touch("kingcrab_anim_stand.usda")
+        new = self._touch("kingcrab.chr_anim_stand.usda")
+        self.assertEqual(discover_animation_files(self.dir, "kingcrab"), new)
+
+
 class TestDiscoverAssetAnimations(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()

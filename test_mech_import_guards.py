@@ -70,6 +70,17 @@ class TestImportMechSkeletonGuard(unittest.TestCase):
         geometry.assert_not_called()
 
 
+    def test_skeleton_converted_with_keepext_is_read(self):
+        # Converter 2.2 with -keepext writes <mech>.chr.usda for the skeleton.
+        keepext = os.path.join(self.mech_dir, "body", "madcatmkii.chr.usda")
+        open(keepext, "w").close()
+        with patch.object(ci.collections, "set_up_collections"), \
+             patch.object(ci.bones, "import_armature", return_value=False) as import_armature, \
+             patch.object(ci, "set_viewport_shading"):
+            self._import()
+        self.assertEqual(import_armature.call_args.args[0], keepext)
+
+
 class TestImportMechUsesItsOwnArmature(unittest.TestCase):
     """Every step gets the armature import_armature built, never the file's first armature
     (an Adder imported beside a Star Citizen ship took the ship's cooler as its rig)."""
@@ -225,7 +236,6 @@ class TestGetBaseDir(unittest.TestCase):
         self.assertEqual(report.severity, 'ERROR')
         self.assertIn("Prefabs", report.summary())
         library.assert_not_called()
-
 
 class TestFindMechAnimations(unittest.TestCase):
     WALK = r"D:\body\adder_anim_walk_fwd.usda"

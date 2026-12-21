@@ -22,7 +22,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 import tempfile
 from io_cryengine_importer.prefabs import (ParsedPrefab, _parse_object, archetype_classes, expand_references,
-                                         override_mtl_path, resolve_archetypes)
+                                         override_mtl_path, parse_prefabs_library, resolve_archetypes)
 from io_cryengine_importer.placements import flatten
 
 FLOODLIGHT_BRUSH = """<Object Type="Brush" Name="rivercity_military_base_building_a_11"
@@ -116,6 +116,40 @@ ARCHETYPE_LIBRARY = """<EntityPrototypeLibrary Name="DefaultSpaceShips">
  <EntityPrototype Name="ORIG.ORIG_350r" Id="{201F6921}" Library="DefaultSpaceShips" Class="ORIG_350r"/>
  <EntityPrototype Name="AEGS.AEGS_Gladius" Id="{743552FD}" Library="DefaultSpaceShips" Class="AEGS_Gladius"/>
 </EntityPrototypeLibrary>"""
+
+
+class TestKCD2Prefabs(unittest.TestCase):
+    """KCD2 writes one prefab per file, <Prefab> the root, and places nested prefabs by PrefabTemplate (the
+    placed file's root Id) and PrefabTemplateName (its path under Prefabs, no .xml)."""
+    RANGE = """<Prefab Id="d4e8a865">
+  <Objects>
+    <Object Type="Brush" Name="target_stand4" Id="626e53f5" Pos="0.4,-0.1,0" Rotate="1,0,0,0"
+        Prefab="Objects/manmade/task_specific_props/combat/archery/target_stand.cgf"/>
+    <Object Type="Prefab" Name="special/deterrentArea1" Id="1d2c71eb" Pos="8,0.5,-1" Rotate="1,0,0,0"
+        PrefabTemplate="6fc20267" PrefabTemplateName="special/deterrentArea"/>
+  </Objects>
+</Prefab>"""
+
+    def test_a_file_holding_one_prefab(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "shootingRange.xml")
+            with open(path, "w") as f:
+                f.write(self.RANGE)
+            _, prefabs = parse_prefabs_library(path)
+        self.assertEqual([("d4e8a865", "shootingRange")], [(p.id, p.name) for p in prefabs])
+        self.assertEqual(["Brush", "Prefab"], [o.type for o in prefabs[0].objects])
+
+    def test_a_template_reference_loads_the_file_it_names(self):
+        shooting_range = prefab("Prefabs", "shootingRange", "d4e8a865",
+                                *[ET.tostring(o, encoding="unicode") for o in ET.fromstring(self.RANGE).find("Objects")])
+        area = prefab("Prefabs", "deterrentArea", "6fc20267", CRATE)
+        loaded = []
+        expanded, missing = expand_references([shooting_range], lambda name: loaded.append(name) or [area])
+        self.assertEqual((["special/deterrentArea"], []), (loaded, missing))
+        placements, _ = flatten(expanded[0].objects)
+        self.assertEqual(["Objects/manmade/task_specific_props/combat/archery/target_stand.cgf", "objects/crate.cgf"],
+                         [p.mesh for p in placements])
+        self.assertEqual((9, 0.5, -1), placements[1].matrix[3::4])
 
 
 class TestEntityArchetypes(unittest.TestCase):

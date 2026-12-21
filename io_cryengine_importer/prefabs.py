@@ -53,8 +53,9 @@ def _parse_object(elem):
         geometry = properties.get("objModel") or properties.get("object_Model")
     elif obj_type == "EntityArchetype":  # Star Citizen: a DataForge entity (see resolve_archetypes)
         properties = {"Prototype": elem.attrib.get("Prototype", ""), "PrototypeName": elem.attrib.get("PrototypeName", "")}
-    elif obj_type == "Prefab":  # Star Citizen: a prefab placing another (see expand_references)
-        properties = {"PrefabGUID": elem.attrib.get("PrefabGUID", ""), "PrefabName": elem.attrib.get("PrefabName", "")}
+    elif obj_type == "Prefab":  # A prefab placing another (see expand_references); KCD2 names it a template
+        properties = {"PrefabGUID": elem.attrib.get("PrefabGUID") or elem.attrib.get("PrefabTemplate", ""),
+                      "PrefabName": elem.attrib.get("PrefabName") or elem.attrib.get("PrefabTemplateName", "")}
 
     children = []
     if obj_type == "Group":
@@ -89,7 +90,7 @@ def override_mtl_path(material):
 def expand_references(prefabs, load_library):
     """The prefabs with each Type="Prefab" object (a reference) holding copies of the objects of
     the prefab it names, as a Group holds its members: found by PrefabGUID, else by PrefabName
-    (<library>.<prefab>), among prefabs and then in the library load_library(name) returns.
+    (<library>.<prefab>; KCD2's, a one-prefab file's path under Prefabs), among prefabs and then in the library load_library(name) returns.
     Copies' ids are prefixed with the reference's, so a prefab placed twice stays apart.
     Returns (prefabs, [names of references not found or looping back on themselves])."""
     by_id, by_name, loaded, missing = {}, {}, set(), []
@@ -188,7 +189,8 @@ def parse_prefabs_library(xml_path):
     library_name = root.attrib.get("Name", "Prefabs")
 
     prefabs = []
-    for prefab_elem in root.findall("Prefab"):
+    # KCD2 writes one prefab per file, the root itself, named after the file
+    for prefab_elem in [root] if root.tag == "Prefab" else root.findall("Prefab"):
         objects = []
         objs_elem = prefab_elem.find("Objects")
         if objs_elem is not None:
@@ -196,7 +198,7 @@ def parse_prefabs_library(xml_path):
                 objects.append(_parse_object(obj_elem))
         prefabs.append(ParsedPrefab(
             id=prefab_elem.attrib.get("Id", ""),
-            name=prefab_elem.attrib.get("Name", ""),
+            name=prefab_elem.attrib.get("Name") or os.path.splitext(os.path.basename(xml_path))[0],
             library=prefab_elem.attrib.get("Library", library_name),
             objects=objects,
         ))

@@ -205,6 +205,11 @@ What the importer relies on from the converter's USD output. Change both sides t
 - A `.cdf` may assign a placeholder material (KCD2's knight uses `preview.mtl`): that's what **Material Overrides** off is for.
 - The armature stores its `.chr` path in the `cryengine_chr` custom property; the animation operator finds the `.chrparams` beside it. `.chrparams` `$TracksDatabase` entries may be wildcards (`Animations\humans\male\*.dba`); KCD2's male lists 269 databases plus `facials.dba`.
 
+### KCD2 prefabs
+
+- KCD2's `Prefabs/**/*.xml` (1,560, 1,060 with brushes) hold one prefab each, `<Prefab Id>` the root (no `PrefabsLibrary`): `parse_prefabs_library` takes the root as the file's only prefab, named after the file. Nested prefabs (1,372) are `Type="Prefab"` with `PrefabTemplate` (the placed file's root `Id`) and `PrefabTemplateName` (its path under `Prefabs/`, no `.xml`), read as SC's `PrefabGUID`/`PrefabName`. Many prefabs are gameplay logic only (the shooting range: tag points, smart areas, ports; its targets are `exteriorDecoration/archery/*`).
+- Converter output of KCD2 building models holds `shadowproxy_*` and `WH_MergeNode*` meshes about 10× too large (the city house's: vertices 30–220 m out): not yet looked into (2026-12-20).
+
 ### Levels
 
 - `level.pak` paths are relative to the level folder. Brushes inside the pak (`%level%/Brush/N.cgf`) are extracted next to it and converted; the importer then looks for `Levels/<level>/brush/N.usda`.

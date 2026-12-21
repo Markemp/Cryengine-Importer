@@ -93,6 +93,13 @@ class TestFlattenFlatList(MatrixAssertions):
         [p], _ = flatten([brush("rock")])
         self.assertEqual((p.layer, p.hidden), (None, False))
 
+    def test_a_ghost_dummy_is_an_editor_helper(self):
+        # KCD2's pose mannequins mark where NPCs stand to work; the game never draws them
+        ghost = ParsedObject(id="6", name="woodpicking1", type="Entity", entity_class="GhostDummy",
+                             geometry_path="objects/intermediates/poses/woodpicking.cgf")
+        [p], _ = flatten([ghost])
+        self.assertTrue(p.hidden)
+
     def test_destroyed_model_is_a_second_placement_in_the_same_place(self):
         tower = ParsedObject(id="7", name="tower", type="Entity", entity_class="MWDestructable", pos=(1, 2, 3),
                              geometry_path="objects/tower.cgf", destroyed_path="objects/tower_dead.cgf", layer="conquest")

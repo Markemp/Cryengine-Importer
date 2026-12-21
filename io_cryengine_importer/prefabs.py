@@ -53,8 +53,9 @@ def _parse_object(elem):
         geometry = properties.get("objModel") or properties.get("object_Model")
     elif obj_type == "EntityArchetype":  # Star Citizen: a DataForge entity (see resolve_archetypes)
         properties = {"Prototype": elem.attrib.get("Prototype", ""), "PrototypeName": elem.attrib.get("PrototypeName", "")}
-    elif obj_type == "Prefab":  # Star Citizen: a prefab placing another (see expand_references)
-        properties = {"PrefabGUID": elem.attrib.get("PrefabGUID", ""), "PrefabName": elem.attrib.get("PrefabName", "")}
+    elif obj_type == "Prefab":  # A prefab placing another (see expand_references); KCD2 names it a template
+        properties = {"PrefabGUID": elem.attrib.get("PrefabGUID") or elem.attrib.get("PrefabTemplate", ""),
+                      "PrefabName": elem.attrib.get("PrefabName") or elem.attrib.get("PrefabTemplateName", "")}
 
     children = []
     if obj_type == "Group":
@@ -71,6 +72,7 @@ def _parse_object(elem):
         geometry_path=geometry,
         material=elem.attrib.get("Material"),
         parent_id=elem.attrib.get("Parent"),
+        hidden_in_game=elem.attrib.get("HiddenInGame") == "1",
         pos=_parse_vec(elem.attrib.get("Pos")),
         rotate=_parse_vec(elem.attrib.get("Rotate")),
         scale=_parse_vec(elem.attrib.get("Scale")),
@@ -89,7 +91,7 @@ def override_mtl_path(material):
 def expand_references(prefabs, load_library):
     """The prefabs with each Type="Prefab" object (a reference) holding copies of the objects of
     the prefab it names, as a Group holds its members: found by PrefabGUID, else by PrefabName
-    (<library>.<prefab>), among prefabs and then in the library load_library(name) returns.
+    (<library>.<prefab>; KCD2's, a one-prefab file's path under Prefabs), among prefabs and then in the library load_library(name) returns.
     Copies' ids are prefixed with the reference's, so a prefab placed twice stays apart.
     Returns (prefabs, [names of references not found or looping back on themselves])."""
     by_id, by_name, loaded, missing = {}, {}, set(), []
@@ -188,7 +190,8 @@ def parse_prefabs_library(xml_path):
     library_name = root.attrib.get("Name", "Prefabs")
 
     prefabs = []
-    for prefab_elem in root.findall("Prefab"):
+    # KCD2 writes one prefab per file, the root itself, named after the file
+    for prefab_elem in [root] if root.tag == "Prefab" else root.findall("Prefab"):
         objects = []
         objs_elem = prefab_elem.find("Objects")
         if objs_elem is not None:
@@ -196,7 +199,7 @@ def parse_prefabs_library(xml_path):
                 objects.append(_parse_object(obj_elem))
         prefabs.append(ParsedPrefab(
             id=prefab_elem.attrib.get("Id", ""),
-            name=prefab_elem.attrib.get("Name", ""),
+            name=prefab_elem.attrib.get("Name") or os.path.splitext(os.path.basename(xml_path))[0],
             library=prefab_elem.attrib.get("Library", library_name),
             objects=objects,
         ))
@@ -361,21 +364,37 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
             obj.rotation_mode = 'QUATERNION'
             _place(obj, world, groups, group_objects)
 
-        if instances:
-            _, missing = instancing.place_instances(placements, prefab_coll, prototype_for)
-            report.add_imported(f"{prefab.name} ({len(placements) - len(missing)} instances)")
-        else:
-            placed, missing = instancing.place_objects(placements, prefab_coll, prototype_for)
-            for placement, obj in placed:
-                obj.rotation_mode = 'QUATERNION'
-                _place(obj, placement.matrix, placement.groups, group_objects)
-                report.add_imported(placement.name)
+        hidden = [p for p in placements if p.hidden]  # Editor helpers: kept, but excluded like levels'
+        missing = []
+        for collection, kind in ((prefab_coll, [p for p in placements if not p.hidden]),
+                                 (_hidden_collection(prefab.name) if hidden else None, hidden)):
+            if not kind:
+                continue
+            if instances:
+                _, lost = instancing.place_instances(kind, collection, prototype_for)
+                report.add_imported(f"{collection.name} ({len(kind) - len(lost)} instances)")
+            else:
+                placed, lost = instancing.place_objects(kind, collection, prototype_for)
+                for placement, obj in placed:
+                    obj.rotation_mode = 'QUATERNION'
+                    _place(obj, placement.matrix, placement.groups, group_objects)
+                    report.add_imported(placement.name)
+            missing += lost
         for placement in missing:
             usd_path = _resolve_usda_path(basedir, placement.mesh)
             reason = f"USD not found: {usd_path}" if not os.path.isfile(usd_path) else "USD import had no mesh"
             report.add_skipped(placement.name, reason)
 
     return library_name
+
+
+def _hidden_collection(prefab_name):
+    """The prefab's excluded '<prefab> Hidden In Game' collection, for editor helpers."""
+    collection = _ensure_collection(f"{prefab_name} Hidden In Game", prefab_name)
+    layer = collections._find_layer_collection(bpy.context.view_layer.layer_collection, collection.name)
+    if layer is not None:
+        layer.exclude = True
+    return collection
 
 
 def _load_library(basedir, name, report):

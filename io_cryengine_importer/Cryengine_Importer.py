@@ -31,7 +31,7 @@ import bpy.utils
 import mathutils
 
 from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
-from . import dataforge, material_sets, mwo_paints, sc_containers, sc_entities, sc_ship_import
+from . import dataforge, instancing, material_sets, mwo_paints, sc_containers, sc_entities, sc_ship_import
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -625,6 +625,10 @@ def import_asset_geometry(filepath):
     constants.basedir = get_base_dir(filepath)
     constants.texture_extension = ".dds"
     objects = import_geometry(filepath, constants.basedir) or []
+    for obj in objects:
+        if obj.type == 'MESH' and obj.name.lower().startswith(instancing.HELPER_PREFIXES):
+            obj.hide_set(True)  # Kept, as a single asset may be imported to edit, but never drawn
+            obj.hide_render = True
     if constants.basedir:
         _store_variants(objects, constants.basedir)
     return objects

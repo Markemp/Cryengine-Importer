@@ -29,6 +29,12 @@ PREFABS = """<PrefabsLibrary Name="yard">
    </Object>
    <Object Type="Brush" Name="crate_c" Id="{c}" Pos="0,0,7" Prefab="objects/crate.cgf"/>
    <Object Type="Brush" Name="ghost" Id="{x}" Pos="0,0,0" Prefab="objects/missing.cgf"/>
+   <Object Type="Entity" Name="woodpicker" Id="{w}" EntityClass="GhostDummy" Pos="0,0,0">
+    <Properties object_Model="objects/crate.cgf"/>
+   </Object>
+   <Object Type="Entity" Name="slot" Id="{s}" EntityClass="ItemSlot" HiddenInGame="1" Pos="0,0,0">
+    <Properties object_Model="objects/crate.cgf"/>
+   </Object>
   </Objects>
  </Prefab>
 </PrefabsLibrary>
@@ -80,8 +86,15 @@ class TestPrefabImport(BlenderTestCase):
         layer = bpy.context.view_layer.layer_collection.children["yard"].children[prototypes[0].name]
         self.assertTrue(layer.exclude)
 
+    def test_editor_helpers_go_to_an_excluded_collection(self):
+        for name in ("woodpicker", "slot"):
+            self.assertEqual(bpy.data.objects[name].users_collection[0].name, "crates Hidden In Game")
+        layer = bpy.context.view_layer.layer_collection.children["yard"].children["crates"]
+        self.assertTrue(layer.children["crates Hidden In Game"].exclude)
+
     def test_report(self):
-        self.assertEqual(sorted(self.report.imported), ["Light/lamp", "crate_a", "crate_b", "crate_c"])
+        self.assertEqual(sorted(self.report.imported), ["Light/lamp", "crate_a", "crate_b", "crate_c", "slot",
+                                                        "woodpicker"])
         self.assertEqual([name for name, _ in self.report.skipped], ["ghost"])
         self.assertIn("USD not found", self.report.skipped[0][1])
 

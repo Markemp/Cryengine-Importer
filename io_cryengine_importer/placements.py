@@ -61,6 +61,7 @@ class Placement:
 
 
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
+EDITOR_CLASSES = {"GhostDummy"}  # Entities only the editor draws (KCD2's NPC pose mannequins)
 
 
 def region_square(centre, radius, header):
@@ -149,15 +150,16 @@ def flatten(objects):
     placements, others = [], []
     for obj, enclosing, groups in entries:
         matrix = world(obj, enclosing)
+        hidden = obj.hidden_in_game or obj.entity_class in EDITOR_CLASSES
         if obj.geometry_path:
             placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
                                         kind="brush" if obj.type == "Brush" else "entity",
                                         name=obj.name, layer=obj.layer, material=obj.material, groups=groups,
-                                        hidden=obj.hidden_in_game))
+                                        hidden=hidden))
             if obj.destroyed_path:
                 placements.append(Placement(mesh=obj.destroyed_path, matrix=matrix, kind="destroyed",
                                             name=f"{obj.name} destroyed", layer=obj.layer, material=obj.material,
-                                            groups=groups, hidden=obj.hidden_in_game))
+                                            groups=groups, hidden=hidden))
         else:
             others.append((obj, matrix, groups))
     return placements, others

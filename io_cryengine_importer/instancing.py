@@ -12,7 +12,7 @@ import mathutils
 
 from . import constants, materials, utilities
 
-HELPER_PREFIXES = ("_occlusion",)  # Meshes the converter exports that the game never draws
+HELPER_PREFIXES = ("_occlusion", "shadowproxy")  # Meshes the converter exports that the game never draws
 PROTOTYPE_SUFFIX = " (prototype)"   # Keeps the plain names free for the placed objects
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")  # Blender's name-collision suffix
 

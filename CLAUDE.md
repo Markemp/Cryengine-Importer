@@ -205,6 +205,12 @@ What the importer relies on from the converter's USD output. Change both sides t
 - A `.cdf` may assign a placeholder material (KCD2's knight uses `preview.mtl`): that's what **Material Overrides** off is for.
 - The armature stores its `.chr` path in the `cryengine_chr` custom property; the animation operator finds the `.chrparams` beside it. `.chrparams` `$TracksDatabase` entries may be wildcards (`Animations\humans\male\*.dba`); KCD2's male lists 269 databases plus `facials.dba`.
 
+### KCD2 prefabs
+
+- KCD2's `Prefabs/**/*.xml` (1,560, 1,060 with brushes) hold one prefab each, `<Prefab Id>` the root (no `PrefabsLibrary`): `parse_prefabs_library` takes the root as the file's only prefab, named after the file. Nested prefabs (1,372) are `Type="Prefab"` with `PrefabTemplate` (the placed file's root `Id`) and `PrefabTemplateName` (its path under `Prefabs/`, no `.xml`), read as SC's `PrefabGUID`/`PrefabName`. Many prefabs are gameplay logic only (the shooting range: tag points, smart areas, ports; its targets are `exteriorDecoration/archery/*`).
+- KCD2 building models are a merged mesh (`WH_MergeNode*`) plus a `shadowproxy_*` the game draws only into shadow maps. Both came out 6–12× too large until converter PR #302 (VertsUVs vertices are in metres in KCD2, packed only in SC): reconvert older KCD2 output by hand, as the version stamp is unchanged. Shadow proxies are dropped like `_occlusion_` meshes (`instancing.HELPER_PREFIXES`); the Asset import keeps both kinds hidden.
+- `GhostDummy` entities (224 in 186 prefabs; `object_Model` under `objects/intermediates/poses/`) are pose mannequins marking where NPCs stand to work; only the editor draws them. `placements.EDITOR_CLASSES` makes them hidden placements, like `HiddenInGame` entities (now read from prefabs too): levels put them in *Hidden In Game*, prefabs in an excluded `<prefab> Hidden In Game` collection.
+
 ### Levels
 
 - `level.pak` paths are relative to the level folder. Brushes inside the pak (`%level%/Brush/N.cgf`) are extracted next to it and converted; the importer then looks for `Levels/<level>/brush/N.usda`.

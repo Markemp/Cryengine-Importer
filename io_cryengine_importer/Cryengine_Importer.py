@@ -929,9 +929,12 @@ def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
 
 def character_animation_databases(armature):
-    """The game-relative .dba files the .chrparams next to the armature's .chr lists."""
+    """The game-relative .dba files the .chrparams next to the armature's .chr lists, with how many clips
+    each holds (None if unknown): [(path, clips)]."""
     root, basedir = _chrparams(armature)
-    return characters.animation_databases(root, basedir) if root is not None else []
+    if root is None:
+        return []
+    return [(path, characters.dba_clips(os.path.join(basedir, path))) for path in characters.animation_databases(root, basedir)]
 
 
 def character_clip_folders(armature):

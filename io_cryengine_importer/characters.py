@@ -10,6 +10,7 @@ import glob
 import os
 import posixpath
 import re
+import struct
 
 MODEL_EXTENSIONS = (".skin", ".cgf", ".cga", ".chr")
 _GROUPS = {"CA_SKIN": "skin", "CA_VCLOTH": "skin", "CA_BONE": "bone",
@@ -140,6 +141,37 @@ def animation_databases(chrparams, basedir):
             if path.lower().endswith(".dba") and os.path.isfile(path):
                 found.add(os.path.relpath(path, basedir).replace(os.sep, "/"))
     return sorted(found)
+
+
+def dba_clips(path):
+    """How many clips the .dba at path holds, read from its header (the converter's readers name the fields):
+    KCD2's (CrCh 0x746) and MWO's (CryTek 0x745) Controller 905 chunk, after its key counts; Star Citizen's
+    (#ivo) DBA metadata chunk, first. None if it can't be read."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if head[:4] == b"CrCh":
+                version, chunks, table = struct.unpack_from("<III", head, 4)
+                f.seek(table)
+                entries = [struct.unpack("<HHIII", f.read(16)) for _ in range(chunks)]
+                where = [o + 12 for t, v, _, _, o in entries if (t, v, version) == (0x100D, 0x905, 0x746)]
+            elif head[:6] == b"CryTek":
+                version, table = struct.unpack_from("<II", head, 12)
+                f.seek(table)
+                entries = [struct.unpack("<IIIII", f.read(20)) for _ in range(struct.unpack("<I", f.read(4))[0])]
+                where = [o + 28 for t, v, o, _, _ in entries if (t & 0xFFFF, v, version) == (0x000D, 0x905, 0x745)]
+            elif head[:4] == b"#ivo":
+                chunks, table = struct.unpack_from("<II", head, 8)
+                f.seek(table)
+                where = [o for t, _, o in (struct.unpack("<IIQ", f.read(16)) for _ in range(chunks)) if t == 0xF7351608]
+            else:
+                return None
+            if not where:
+                return None
+            f.seek(where[0])
+            return struct.unpack("<I", f.read(4))[0]
+    except (OSError, struct.error):
+        return None
 
 
 def clip_folders(chrparams, basedir):

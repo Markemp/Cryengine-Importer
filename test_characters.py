@@ -1,4 +1,5 @@
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -23,7 +24,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
                                               pose_label, without_material_overrides, animation_databases,
-                                              facial_weights, clip_folders, loose_clips, keys_body)
+                                              facial_weights, clip_folders, loose_clips, keys_body, dba_clips)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -185,6 +186,47 @@ class TestAnimationDatabases(unittest.TestCase):
 
     def test_none_without_an_animation_list(self):
         self.assertEqual(animation_databases(ET.fromstring("<Params/>"), self.folder.name), [])
+
+
+class TestDatabaseClips(unittest.TestCase):
+    """How many clips a .dba holds, read from its header: KCD2's (CrCh 0x746), MWO's (CryTek 0x745) and
+    Star Citizen's (#ivo) layouts."""
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def dba(self, data):
+        path = os.path.join(self.folder.name, "clips.dba")
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_kcd2(self):
+        # Chunk table entries: type, version (16 bits each), id, size, offset; Controller 905 starts
+        # with its key position, rotation and time counts, then its clip count
+        data = (b"CrCh" + struct.pack("<III", 0x746, 1, 16) + struct.pack("<HHIII", 0x100D, 0x905, 1, 16, 32)
+                + struct.pack("<IIII", 23, 295, 250, 5))
+        self.assertEqual(dba_clips(self.dba(data)), 5)
+
+    def test_mwo(self):
+        # Entries: type, version, offset, id, size; each chunk repeats a 16-byte header
+        header = struct.pack("<IIII", 0xCCCC000D, 0x905, 44, 1)
+        data = (b"CryTek\0\0" + struct.pack("<III", 0xFFFF0000, 0x745, 20) + struct.pack("<I", 1)
+                + struct.pack("<IIIII", 0xCCCC000D, 0x905, 44, 1, 32) + header + struct.pack("<IIII", 916, 19189, 3036, 327))
+        self.assertEqual(dba_clips(self.dba(data)), 327)
+
+    def test_star_citizen(self):
+        # Entries: type, version, offset (64 bits); the metadata chunk starts with its clip count
+        data = (b"#ivo" + struct.pack("<III", 0x900, 2, 16) + struct.pack("<IIQ", 0x194FBC50, 0x900, 48)
+                + struct.pack("<IIQ", 0xF7351608, 0x902, 52) + b"#dba" + struct.pack("<II", 3, 0))
+        self.assertEqual(dba_clips(self.dba(data)), 3)
+
+    def test_none_for_what_it_cant_read(self):
+        self.assertIsNone(dba_clips(self.dba(b"not a database")))
+        self.assertIsNone(dba_clips(self.dba(b"CrCh" + struct.pack("<III", 0x746, 1, 16))))  # Cut short
+        self.assertIsNone(dba_clips(os.path.join(self.folder.name, "missing.dba")))
 
 
 class TestClipFolders(unittest.TestCase):

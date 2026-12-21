@@ -22,7 +22,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.sc_parts import GROUP_ORDER, Part, parts, place_name
+from io_cryengine_importer.sc_parts import GROUP_ORDER, Part, matches, parts, place_name
 
 AURORA = "rsi_aurora_gs"
 
@@ -36,6 +36,11 @@ class PartTests(unittest.TestCase):
         self.assertEqual([Part(AURORA, "Comp Left", "Compartments", f"{AURORA}_anim_{AURORA}_comp_left_open",
                                f"{AURORA}_anim_{AURORA}_comp_left_close")],
                          parts(AURORA, clips(AURORA, f"{AURORA}_comp_left_close", f"{AURORA}_comp_left_open")))
+
+    def test_a_search_matches_labels_holding_every_word_in_any_case(self):
+        self.assertEqual([True, True, False, True],
+                         [matches("Door Rn Bridge Top Cargo", "bridge top"), matches("Door Rn Bridge Top Cargo", "CARGO  door"),
+                          matches("Door Rn Bridge Top Cargo", "bridge bottom"), matches("Door Rn Bridge Top Cargo", "  ")])
 
     def test_parts_are_grouped_by_what_their_name_says(self):
         found = parts("AEGS_Gladius", clips("AEGS_Gladius", "canopy_open", "canopy_close", "cooler_left_open",

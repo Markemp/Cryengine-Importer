@@ -506,14 +506,22 @@ class TestLandingGearClips(GearClipsTestCase):
         self.assertAlmostEqual(90, self.angle(self.ship(), "gear_door"), places=2)
 
     def test_the_panel_lists_the_groups_and_an_expanded_groups_parts(self):
-        from unittest import mock
-        from io_cryengine_importer import SCShipPanel
         self.run_import()
         self.ship()[EXPANDED_PROPERTY] = ["Landing Gear"]
+        self.assertEqual(["Landing Gear", "Landingdoor", "Landing Gear Front", "Doors"], self.panel_labels(""))
+
+    def test_a_search_lists_the_matching_parts_of_every_group(self):
+        self.run_import()
+        self.assertEqual(["Landing Gear Front"], self.panel_labels("front GEAR"))
+        self.assertEqual(["Landingdoor", "Landing Gear Front"], self.panel_labels("landing"))
+
+    def panel_labels(self, search):
+        from io_cryengine_importer import SCShipPanel
         panel = mock.MagicMock()
-        SCShipPanel.draw(panel, mock.MagicMock(object=self.ship()))
-        labels = [c.kwargs["text"].strip() for c in panel.layout.mock_calls if c[0].endswith("label")]
-        self.assertEqual(["Landing Gear", "Landingdoor", "Landing Gear Front", "Doors"], labels)
+        context = mock.MagicMock(object=self.ship())
+        context.window_manager.cryengine_part_search = search
+        SCShipPanel.draw(panel, context)
+        return [c.kwargs["text"].strip() for c in panel.layout.mock_calls if c[0].endswith("label")]
 
     def test_overlapping_animations_go_on_their_own_tracks(self):
         self.run_import()

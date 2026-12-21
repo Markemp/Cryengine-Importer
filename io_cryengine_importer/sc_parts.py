@@ -54,6 +54,11 @@ def parts(owner, clip_names, leg=False, name=None):
             for (base, model), (opened, closed) in sorted(sides.items())]
 
 
+def matches(label, query):
+    """Whether the label holds every word of the search query, case ignored (an empty query matches all)."""
+    return all(word in label.lower() for word in query.lower().split())
+
+
 def place_name(port):
     """A port's or bone's name as a label: hardpoint_door_left is Door Left."""
     words = [w for w in port.split("_") if w]

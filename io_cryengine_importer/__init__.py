@@ -1038,7 +1038,18 @@ class SCShipPanel(bpy.types.Panel):
         found = sc_animations.find_parts(ship) if sc_animations.CLIPS_PROPERTY in ship else []  # Once: 18 ms on a Carrack
         for _, part in found:
             groups.setdefault(part.group, []).append(part)
-        for group in sorted(groups, key=lambda g: [*sc_parts.GROUP_ORDER, g].index(g)):
+        ordered = sorted(groups, key=lambda g: [*sc_parts.GROUP_ORDER, g].index(g))
+        search = context.window_manager.cryengine_part_search
+        if found:
+            self.layout.prop(context.window_manager, "cryengine_part_search", text="", icon='VIEWZOOM')
+        if search.strip():  # Only the matching parts, whatever their group; no group switches to hit by mistake
+            box = self.layout.column(align=True)
+            for group in ordered:
+                for part in groups[group]:
+                    if sc_parts.matches(part.label, search):
+                        _parts_row(box, ship, found, group, part.label)
+            ordered = []
+        for group in ordered:
             box = self.layout.column(align=True)
             _parts_row(box, ship, found, group, expandable=True)
             if group in ship.get(sc_animations.EXPANDED_PROPERTY, ()):
@@ -1600,6 +1611,9 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.cryengine_cutscene = PointerProperty(type=CastCutscene)
+    # A UI setting, not the ship's: the Star Citizen Ship panel's part search, filtering as you type
+    bpy.types.WindowManager.cryengine_part_search = StringProperty(
+        name="Search Parts", description="Show only the parts whose name holds every word typed", options={'TEXTEDIT_UPDATE'})
     # Kept on the ship by sc_lights, which sets every light's energy when it changes
     bpy.types.Object.cryengine_light_brightness = FloatProperty(
         name="Brightness", description="Every light of the ship, relative to its imported brightness",
@@ -1620,6 +1634,7 @@ def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_sc_ship_import)
     del bpy.types.Scene.cryengine_cutscene
     del bpy.types.Object.cryengine_light_brightness
+    del bpy.types.WindowManager.cryengine_part_search
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

@@ -506,14 +506,22 @@ class TestLandingGearClips(GearClipsTestCase):
         self.assertAlmostEqual(90, self.angle(self.ship(), "gear_door"), places=2)
 
     def test_the_panel_lists_the_groups_and_an_expanded_groups_parts(self):
-        from unittest import mock
-        from io_cryengine_importer import SCShipPanel
         self.run_import()
         self.ship()[EXPANDED_PROPERTY] = ["Landing Gear"]
+        self.assertEqual(["Landing Gear", "Landingdoor", "Landing Gear Front", "Doors"], self.panel_labels(""))
+
+    def test_a_search_lists_the_matching_parts_of_every_group(self):
+        self.run_import()
+        self.assertEqual(["Landing Gear Front"], self.panel_labels("front GEAR"))
+        self.assertEqual(["Landingdoor", "Landing Gear Front"], self.panel_labels("landing"))
+
+    def panel_labels(self, search):
+        from io_cryengine_importer import SCShipPanel
         panel = mock.MagicMock()
-        SCShipPanel.draw(panel, mock.MagicMock(object=self.ship()))
-        labels = [c.kwargs["text"].strip() for c in panel.layout.mock_calls if c[0].endswith("label")]
-        self.assertEqual(["Landing Gear", "Landingdoor", "Landing Gear Front", "Doors"], labels)
+        context = mock.MagicMock(object=self.ship())
+        context.window_manager.cryengine_part_search = search
+        SCShipPanel.draw(panel, context)
+        return [c.kwargs["text"].strip() for c in panel.layout.mock_calls if c[0].endswith("label")]
 
     def test_overlapping_animations_go_on_their_own_tracks(self):
         self.run_import()
@@ -1167,6 +1175,11 @@ class TestContainerDoors(ContainerDoorsTestCase):
         set_parts(root, False, "Doors")
         self.assertEqual([0, 0], [self.angle(a) for a in self.airlocks()])
 
+    def test_closing_a_part_whose_clips_match_plays_its_close_clip(self):
+        animate_parts(bpy.data.objects["hangar"], False, 1, "Doors", "Airlock A Door")
+        strip = self.airlocks()[0].animation_data.nla_tracks[0].strips[0]
+        self.assertEqual(("airlock_a_anim_airlock_a_door_close", False), (strip.action.name, strip.use_reverse))
+
     def test_a_rows_state_can_come_from_parts_found_once(self):
         # The panel finds the parts once per redraw: with ~160 rows, finding them per row took seconds
         root = bpy.data.objects["hangar"]
@@ -1182,6 +1195,30 @@ class TestContainerDoors(ContainerDoorsTestCase):
         self.assertEqual(self.airlocks(), [o for o in bpy.data.objects if o.type == 'ARMATURE'])
         self.assertTrue(any(o.type == 'MESH' and o.name.startswith("cabinet") and o.parent == bpy.data.objects["hangar"]
                             for o in bpy.data.objects))
+
+
+class TestCloseClipRunningTheWrongWay(ContainerDoorsTestCase):
+    """The Carrack's blast shield: its close clip runs from closed to open, like its open clip, so its
+    last frame is open. Closed is where the opening clip starts, and closing plays that clip backwards."""
+
+    def setUp(self):
+        super().setUp()
+        self.model_file(f"{AIRLOCK}_anim_airlock_a_door_close.usda", clip_usda(
+            "airlock_a", AIRLOCK_JOINTS, "airlock_a_door_close", "airlock/door_left", {0: GEAR_UP, 10: GEAR_DOWN}))
+        os.makedirs(os.path.join(self.game, "ObjectContainers", "PU"))
+        write_socpak(os.path.join(self.game, HANGAR), {"hangar.soc": soc_file(self.models, self.records)})
+        sc_containers.import_socpak(os.path.join(self.game, HANGAR), self.game, self.report, dcb=self.dcb)
+        self.root = bpy.data.objects["hangar"]
+
+    def test_closed_is_where_the_opening_clip_starts(self):
+        set_parts(self.root, True, "Doors")
+        set_parts(self.root, False, "Doors")
+        self.assertEqual([0, 0], [self.angle(a) for a in self.airlocks()])
+
+    def test_closing_plays_the_opening_clip_backwards(self):
+        animate_parts(self.root, False, 1, "Doors", "Airlock A Door")
+        strip = self.airlocks()[0].animation_data.nla_tracks[0].strips[0]
+        self.assertEqual(("airlock_a_anim_airlock_a_door_open", True), (strip.action.name, strip.use_reverse))
 
 
 class TestShipInteriorDoors(ContainerDoorsTestCase):

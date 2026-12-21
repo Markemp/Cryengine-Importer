@@ -20,6 +20,7 @@ from .sc_items import PORT_PROPERTY
 
 CLIPS_PROPERTY = "sc_clips"
 LANDING_GEAR_PROPERTY = "sc_landing_gear"  # On a gear leg's objects: the bone it hangs on
+MEET = 0.02  # Channel values (metres, quaternion parts) close enough for two clips' ends to meet
 PARTS_PROPERTY = "sc_parts"  # On a ship: JSON {"<armature>|<part>": open?} for the parts switched so far
 EXPANDED_PROPERTY = "sc_expanded"  # On a ship: the part groups its panel shows expanded
 
@@ -102,13 +103,15 @@ def _chosen(ship, group, label, found=None):
 
 
 def set_parts(ship, opened, group=None, label=None):
-    """Pose the ship's parts in group (all for None), or its part called label, open or closed: the
-    clip ending that way at its last frame, else the other clip at its first."""
+    """Pose the ship's parts in group (all for None), or its part called label, open or closed: open is
+    the open clip's last frame, closed its first (an opening starts closed; some close clips run the
+    wrong way: the Carrack's blast shield ends deployed). A part with one clip uses its ends."""
     state = _state(ship)
     for armature, part in _chosen(ship, group, label):
-        clip, last = (part.open, True) if opened else (part.close, True)
-        if clip is None:
-            clip, last = (part.close, False) if opened else (part.open, False)
+        if part.open is not None:
+            clip, last = part.open, opened
+        else:
+            clip, last = part.close, not opened
         action = _actions()[clip]
         pose_at(armature, action, action.frame_range[1] if last else action.frame_range[0])
         state[_key(part)] = opened
@@ -126,10 +129,12 @@ def group_state(ship, group, label=None, found=None):
 def animate_parts(ship, opened, frame, group=None, label=None):
     """Play the parts' opening (or closing) clips from frame: an NLA strip on each part's armature, on
     a new track where the armature's tracks are taken there. A part without that clip plays its other
-    one backwards (the Hornet's legs only have a deploy clip)."""
+    one backwards (the Hornet's legs only have a deploy clip), as does a part whose close clip doesn't
+    end where its open clip starts (the Carrack's blast shield: both run from stowed to deployed)."""
     for armature, part in _chosen(ship, group, label):
         clip = part.open if opened else part.close
-        reverse = clip is None
+        reverse = clip is None or (not opened and part.open is not None
+                                   and not _meet(_actions()[part.close], _actions()[part.open]))
         if reverse:
             clip = part.close if opened else part.open
         data = armature.animation_data or armature.animation_data_create()
@@ -141,6 +146,14 @@ def animate_parts(ship, opened, frame, group=None, label=None):
                 break
             except RuntimeError:  # Overlaps a strip already there
                 continue
+
+
+def _meet(close, open_):
+    """Whether the close clip ends as the open clip starts (each keyed channel within MEET)."""
+    starts = {(c.data_path, c.array_index): c.evaluate(open_.frame_range[0])
+              for bag in animations._channelbags(open_) for c in bag.fcurves}
+    return all(abs(c.evaluate(close.frame_range[1]) - starts.get((c.data_path, c.array_index), c.evaluate(close.frame_range[1]))) <= MEET
+               for bag in animations._channelbags(close) for c in bag.fcurves)
 
 
 def _key(part):

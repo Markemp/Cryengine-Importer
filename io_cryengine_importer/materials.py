@@ -606,12 +606,15 @@ def set_sc_palette(group, palette, wear=None):
 
 def sc_wear_group():
     """How much of the Wear layer shows: the wear mask, raised by Wear (0 clean, 1 worn through
-    wherever the mask is), with the layers' heights breaking up the edge. An approximation of the
-    engine's blend, kept in one group so it can be tuned in one place."""
+    wherever the mask is), with the layers' heights breaking up the edge; none at all on a clean
+    paint (the Carrack's masks are mostly 1, so its Wear 0 paints showed worn). An approximation of
+    the engine's blend, kept in one group so it can be tuned in one place."""
     def build(tree, given, result):
         raised = _math(tree, 'ADD', _math(tree, 'ADD', given["Mask"], given["Wear"]), -1.0)
         height = _math(tree, 'MULTIPLY', _math(tree, 'SUBTRACT', given["Wear Height"], given["Base Height"]), 0.5)
-        tree.links.new(_math(tree, 'MULTIPLY', _math(tree, 'ADD', raised, height), 8.0, clamp=True), result["Factor"])
+        edge = _math(tree, 'MULTIPLY', _math(tree, 'ADD', raised, height), 8.0, clamp=True)
+        worn = _math(tree, 'MULTIPLY', given["Wear"], 8.0, clamp=True)
+        tree.links.new(_math(tree, 'MULTIPLY', edge, worn), result["Factor"])
     return _group("SC Wear Blend", [("Mask", 'NodeSocketFloat'), ("Wear", 'NodeSocketFloat'),
                                     ("Base Height", 'NodeSocketFloat'), ("Wear Height", 'NodeSocketFloat')],
                   [("Factor", 'NodeSocketFloat')], build)

@@ -19,6 +19,7 @@ CURRENT = "cryengine_material_set"
 TITLE = "cryengine_material_sets_title"  # What the panel calls the host
 BASEDIR = "cryengine_basedir"  # The game folder, where a set's .mtl and textures are
 PAINT = "cryengine_paint_group"  # The paint group (materials.paint_group) its painted materials share
+DEFAULTS = "cryengine_default_materials"  # A mesh's own materials' names, by slot: what Default puts back
 PRESETS = "cryengine_paint_presets"  # [[name, sRGB]] of the colours the game offers
 DEFAULT = "Default"
 ZONES = ("Primary", "Secondary", "Tertiary")  # The paint group's colour nodes, by _rgb mask channel
@@ -42,6 +43,7 @@ def store(host, sets, basedir, title=None):
     host[CURRENT] = DEFAULT
     host[BASEDIR] = basedir
     for mesh in _meshes(host):
+        mesh[DEFAULTS] = [m.name if m else "" for m in mesh.data.materials]
         for material in mesh.data.materials:
             if material is not None:
                 material.use_fake_user = True
@@ -105,7 +107,9 @@ def current(host):
 
 
 def apply(host, name):
-    """Put host's set name (or Default) on every mesh under it."""
+    """Put host's set name (or Default) on every mesh under it. A slot the set doesn't swap gets
+    the mesh's own material back. A host with its own paint group (a mech: two Adders are painted
+    apart) gets its own copies of a set's materials, named after that group."""
     sets = json.loads(host[SETS])
     chosen = next((s for s in sets if s["name"] == name), {})
     touched = {_key(base) for s in sets for base in s["swaps"]}  # Slots no set swaps keep their material
@@ -119,8 +123,12 @@ def apply(host, name):
             if not mtl or _key(mtl) not in touched or i >= len(mesh.data.materials):
                 continue
             swapped = _key(mtl) in swaps
-            material = _material(swaps[_key(mtl)] if swapped else mtl, source, f"{materials.mech_name(mtl)} Paint",
-                                 loaded, palette if swapped else None)
+            own = mesh.get(DEFAULTS, ())
+            material = None if swapped or i >= len(own) else bpy.data.materials.get(own[i])
+            if material is None:
+                material = _material(swaps[_key(mtl)] if swapped else mtl, source,
+                                     host.get(PAINT) or f"{materials.mech_name(mtl)} Paint", loaded,
+                                     palette if swapped else None, host.get(PAINT) if swapped else None)
             if material is not None:
                 mesh.data.materials[i] = material
     host[CURRENT] = name
@@ -137,10 +145,11 @@ def _palette_group(palette, wear):
     return name
 
 
-def _material(mtl, source, paint_name, loaded, palette=None):
+def _material(mtl, source, paint_name, loaded, palette=None, own_paint=None):
     """The material for source's submaterial (its index, else its name) in mtl, built once and
     kept; None if mtl can't be read or has no such submaterial. With a palette (a Star Citizen
-    paint's) it's a copy of its own, named after the palette, using that palette."""
+    paint's) it's a copy of its own, named after the palette, using that palette; with own_paint
+    (a mech's paint group) a copy named after that group."""
     if mtl not in loaded:
         path = utilities.find_file(constants.basedir, mtl.replace("\\", "/"))
         loaded[mtl] = materials._read_mtl(path) if path else None
@@ -151,7 +160,7 @@ def _material(mtl, source, paint_name, loaded, palette=None):
     if submaterial is None:
         return None
     name = materials.blender_material_name(mtl, submaterial.get("Name") or "")
-    name = f"{name} ({palette})" if palette else name
+    name = f"{name} ({palette or own_paint})" if palette or own_paint else name
     material = bpy.data.materials.get(name)
     if material is None:
         material = bpy.data.materials.new(name)

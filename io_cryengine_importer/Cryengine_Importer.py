@@ -737,7 +737,8 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     animations.apply_usd_fps(bpy.context.scene, skeleton_file)
 
     # Create the materials.
-    constants.materials = materials.create_materials(matfile, constants.basedir, use_dds, use_tif)
+    constants.materials = materials.create_materials(matfile, constants.basedir, use_dds, use_tif,
+                                                     paint_name=f"{armature_obj.name} Paint")
     constants.cockpit_materials = materials.create_materials(cockpit_matfile, constants.basedir, use_dds, use_tif)
     # Import the geometry and assign materials.
     import_mech_geometry(cdf_file, constants.basedir, bodydir, mech, armature=armature_obj, report=report)
@@ -763,7 +764,7 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         sets = mwo_paints.camo_sets(constants.basedir, mech, body_mtl)
         material_sets.store(armature_obj, sets + material_sets.variants(armature_obj, constants.basedir),
                             constants.basedir, title=mech)
-        material_sets.store_paint(armature_obj, f"{mech} Paint", mwo_paints.colors(constants.basedir))
+        material_sets.store_paint(armature_obj, f"{armature_obj.name} Paint", mwo_paints.colors(constants.basedir))
 
     # Advanced Rigging stuff.  Make bone shapes, IKs, etc.
     if add_control_bones == True:

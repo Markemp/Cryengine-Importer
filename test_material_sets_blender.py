@@ -120,6 +120,52 @@ class TestMaterialSets(MaterialSetsTestCase):
         self.assertTrue(bpy.data.materials["atlas_body_mtl_atlas_body"].use_fake_user)
 
 
+class TestTwoMechsPaint(MaterialSetsTestCase):
+    """Two Atlases, as the Mech importer leaves them: each with its own paint group."""
+
+    def setUp(self):
+        super().setUp()
+        self.mechs = []
+        for name in ("Atlas", "Atlas.001"):
+            built = materials.create_materials(os.path.join(self.game, BODY), self.game, paint_name=f"{name} Paint")
+            host = bpy.data.objects.new(name, bpy.data.armatures.new(name))
+            part = bpy.data.objects.new(f"{name} torso", bpy.data.meshes.new(f"{name} torso"))
+            part.data.materials.append(built["atlas_body"])
+            part.parent = host
+            for obj in (host, part):
+                bpy.context.scene.collection.objects.link(obj)
+            material_sets.record_slots(part, BODY, built)
+            material_sets.store(host, [("Applejack", {BODY: CAMO})], self.game)
+            material_sets.store_paint(host, f"{name} Paint", [("Basic Free Red", (0x70 / 255, 0x37 / 255, 0x37 / 255))])
+            self.mechs.append((host, part))
+
+    def groups(self, material):
+        return {n.node_tree.name for n in material.node_tree.nodes if n.type == 'GROUP'}
+
+    def primary(self, host):
+        return tuple(dict(material_sets.paint_zones(host))["Primary"].default_value)
+
+    def test_each_mech_has_its_own_paint(self):
+        (first, first_part), (second, second_part) = self.mechs
+        material_sets.set_paint(second, "Primary", "Basic Free Red")
+        self.assertNotEqual(self.primary(first), self.primary(second))
+        self.assertEqual({"Atlas.001 Paint"}, self.groups(second_part.data.materials[0]))
+
+    def test_a_camo_on_one_mech_is_its_own(self):
+        (first, first_part), (second, second_part) = self.mechs
+        material_sets.apply(first, "Applejack")
+        material_sets.apply(second, "Applejack")
+        self.assertIsNot(first_part.data.materials[0], second_part.data.materials[0])
+        self.assertEqual({"Atlas.001 Paint"}, self.groups(second_part.data.materials[0]))
+
+    def test_default_brings_back_each_mechs_own_materials(self):
+        (first, first_part), (second, second_part) = self.mechs
+        own = second_part.data.materials[0]
+        material_sets.apply(second, "Applejack")
+        material_sets.apply(second, "Default")
+        self.assertIs(own, second_part.data.materials[0])
+
+
 class TestPaint(MaterialSetsTestCase):
     def setUp(self):
         super().setUp()

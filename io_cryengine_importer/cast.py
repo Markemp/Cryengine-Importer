@@ -3,7 +3,7 @@ JSON recipe (a text block in the .blend) the scene can be rebuilt from. Plain-ar
 used by the Cast panel and by scripts (the Blender MCP) alike.
 
 Recipe: {"version": 1, "characters": [{"name", "model" (game-relative), "game" (the game folder),
-"location" [x, y, z], "rotation" [x, y, z] in degrees, "outfit" {slot: item}, "soul" (a KCD2 NPC's)}],
+"location" [x, y, z], "rotation" [x, y, z] in degrees, "outfit" {slot: item}, "soul" (a KCD2 NPC's), "rig" (true: it has the IK rig)}],
 "cutscenes": [{"level" (its level.pak), "name", "actors" {actor: character}, "start" (frame)}]}.
 
 The Wardrobe dresses a character, one item per slot. An item is a KCD2 clothing name
@@ -27,7 +27,7 @@ import bpy
 from mathutils import Quaternion
 
 from . import (Cryengine_Importer, character_import, characters as cdfs, clothing_materials, constants, converter as
-               cry_converter, cutscenes, materials, npcs, wardrobe)
+               cry_converter, cutscenes, human_rig, materials, npcs, wardrobe)
 from .import_report import ImportReport
 
 ORIGIN = "Cast Origin"
@@ -167,6 +167,23 @@ def take_off(name, slot):
     _save(recipe)
 
 
+def add_rig(name, report=None):
+    """Add the IK rig (human_rig) to the character called name, recorded so rebuild adds it again.
+    False (with report failed) if its skeleton isn't a human's."""
+    report = report or ImportReport()
+    if not human_rig.add(_armature(name), report):
+        return False
+    recipe = _load()
+    _entry(recipe, name)["rig"] = True
+    _save(recipe)
+    return True
+
+
+def rigged(name):
+    armature = _armature(name)
+    return armature is not None and human_rig.has_rig(armature)
+
+
 def _wear(armature, entry, item, slot, converter, unsplitter, report):
     """Wear item; returns its slot, or None after a warning."""
     basedir = entry["game"]
@@ -262,6 +279,8 @@ def rebuild(converter=None, unsplitter=None, report=None):
         for slot, item in list(entry.get("outfit", {}).items()):
             path = os.path.join(entry["game"], item) if item.lower().endswith(SKIN_FILES) else item
             _wear(armature, entry, path, slot, converter, unsplitter, report)
+        if entry.get("rig"):
+            human_rig.add(armature, report)
         kept.append(entry)
     recipe["characters"] = kept
     _save(recipe)
@@ -468,6 +487,10 @@ def _delete(armature):
     if armature is None:
         return
     name = armature.name
+    for widget in {b.custom_shape for b in armature.pose.bones if b.custom_shape}:
+        bpy.data.objects.remove(widget)
+    for action in {c.action for b in armature.pose.bones for c in b.constraints if c.type == 'ACTION' and c.action}:
+        bpy.data.actions.remove(action)  # The rig's finger curls
     for collection in [c for c in armature.users_collection if isinstance(c, bpy.types.Collection)
                        and c is not bpy.context.scene.collection]:
         for obj in list(collection.all_objects):

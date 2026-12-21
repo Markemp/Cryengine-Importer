@@ -42,7 +42,7 @@ from . import animations
 from . import bones
 from . import sc_animations, sc_lights, sc_parts
 from . import material_sets
-from . import cast, cutscenes
+from . import cast, cutscenes, human_rig
 from . import unsplitter
 from .import_report import ImportReport
 
@@ -885,7 +885,7 @@ class BakePathSpeed(bpy.types.Operator):
         return {'FINISHED'}
 
 class MechRigPanel(bpy.types.Panel):
-    bl_label = "Mech Rig"
+    bl_label = "IK Rig"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Cryengine"
@@ -898,6 +898,16 @@ class MechRigPanel(bpy.types.Panel):
         armature = bones.find_mech_armature(context.object)
         self.layout.prop(armature, f'["{bones.IK_FK_PROP}"]', text="IK (1) / Animation (0)", slider=True)
         self.layout.operator(SnapIkToFk.bl_idname)
+        if human_rig.EYE_AIM in armature:
+            self.layout.prop(armature, f'["{human_rig.EYE_AIM}"]', text="Eyes on Target", slider=True)
+        curls = [k for k in armature.keys() if k.startswith("curl_")]
+        if curls:
+            self.layout.label(text="Finger Curl")
+            grid = self.layout.grid_flow(columns=2, even_columns=True, row_major=True)
+            for finger in human_rig.FINGER_NAMES:  # Left hand in the left column
+                for side in ("L", "R"):
+                    if f"curl_{finger}.{side}" in curls:
+                        grid.prop(armature, f'["curl_{finger}.{side}"]', text=f"{finger} {side}", slider=True)
         self.layout.operator(BakePathSpeed.bl_idname)
 
 class SCLightState(bpy.types.Operator):
@@ -1269,6 +1279,21 @@ class CastTakeOff(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class CastAddRig(bpy.types.Operator):
+    """Add an IK rig to this character: hand and foot controls, elbow and knee poles. Its clips keep playing until IK is switched on (IK Rig panel)"""
+    bl_idname = "object.cryengine_cast_add_rig"
+    bl_label = "Add IK Rig"
+    bl_options = {'UNDO'}
+    name: StringProperty()
+
+    def execute(self, context):
+        report = ImportReport()
+        if not cast.add_rig(self.name, report):
+            self.report({'ERROR'}, report.error)
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
 _cutscene_names = {}  # level.pak -> its cutscenes: reading them takes a second or two
 
 
@@ -1474,6 +1499,8 @@ class CRYENGINE_PT_cast(bpy.types.Panel):
         if cast.wearable(name):
             row.operator(CastWear.bl_idname, icon='MOD_CLOTH').name = name
         row.operator(CastWearFile.bl_idname, icon='FILE').name = name
+        if not cast.rigged(name):
+            box.operator(CastAddRig.bl_idname, icon='CON_KINEMATIC').name = name
 
 
 def menu_func_mech_import(self, context):
@@ -1527,6 +1554,7 @@ classes = (
      CastWear,
      CastWearFile,
      CastTakeOff,
+     CastAddRig,
      CastCutsceneActor,
      CastCutscene,
      CastAddNPC,

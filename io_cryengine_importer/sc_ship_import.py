@@ -67,7 +67,7 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
         sc_animations.import_clips(part, _clip_source(part, source, basedir), basedir, converter, report)
     sc_animations.set_parts(ship, True, sc_parts.LANDING_GEAR)
     if containers:
-        _place_containers(dcb, containers, ship, root, basedir, report)
+        _place_containers(dcb, containers, ship, root, basedir, report, converter)
     palette = sc_entities.tint_palette(dcb, model.tint_palette) if model.tint_palette else None
     if palette is not None:
         # The ship's materials share this group by the palette's name (their .mtl's DefaultPalette).
@@ -128,7 +128,7 @@ def _read_containers(dcb, name, basedir, report, lights=True):
     return result
 
 
-def _place_containers(dcb, containers, ship, root, basedir, report):
+def _place_containers(dcb, containers, ship, root, basedir, report, converter=None):
     """Each container in a "<ship> <container>" collection of its own, parented to the
     container's bone at the container's offset (in the ship's model space)."""
     prototypes = sc_containers.Prototypes(root, basedir, report)
@@ -149,7 +149,7 @@ def _place_containers(dcb, containers, ship, root, basedir, report):
                 obj.parent_type, obj.parent_bone = 'BONE', bone.name
 
         placed, lights = sc_containers.place_container(dcb, held, collection, where, parent, prototypes, basedir,
-                                                       report)
+                                                       report, converter=converter)
         if lights:
             ship[sc_lights.STATE_PROPERTY] = "default"
         report.add_imported(f"{stem} ({placed} objects, {lights} lights)")

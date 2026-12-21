@@ -1073,6 +1073,90 @@ HANGAR_XML = """<ObjectContainer name="hangar"><ChildObjectContainers>
 </ChildObjectContainers></ObjectContainer>"""
 
 
+AIRLOCK = "Objects/Doors/airlock_a"
+AIRLOCK_JOINTS = [("airlock", I), ("airlock/door_left", T((1, 0, 0)))]
+AIRLOCK_CHRPARAMS = """<Params><AnimationList>
+    <Animation name="#filepath" path="Animations/Objects/Doors"/>
+    <Animation name="door_open" path="airlock_a_door_open.caf"/>
+    <Animation name="door_close" path="airlock_a_door_close.caf"/>
+</AnimationList></Params>"""
+CABINET = "Objects/Props/cabinet_a"  # Joints, but no clips
+
+
+class ContainerDoorsTestCase(ShipTestCase):
+    """Containers' animated models (a .chrparams naming clips beside them: SC's doors, elevators,
+    kiosks) come in as objects with their own armature and clips, switchable as parts."""
+
+    def setUp(self):
+        super().setUp()
+        self.model(AIRLOCK, rig_usda("airlock_a", AIRLOCK_JOINTS))
+        self.model_file(AIRLOCK + ".chrparams", AIRLOCK_CHRPARAMS)
+        os.makedirs(os.path.join(self.game, "Animations/Objects/Doors"))
+        for clip, rotations in (("door_open", {0: GEAR_UP, 10: GEAR_DOWN}), ("door_close", {0: GEAR_DOWN, 10: GEAR_UP})):
+            self.model_file(f"Animations/Objects/Doors/airlock_a_{clip}.caf", "caf")
+            self.model_file(f"{AIRLOCK}_anim_airlock_a_{clip}.usda",
+                            clip_usda("airlock_a", AIRLOCK_JOINTS, f"airlock_a_{clip}", "airlock/door_left", rotations))
+        self.model(CABINET, rig_usda("cabinet_a", [("cabinet", I), ("cabinet/attach", T((0, 0, 1)))]))
+        self.models = [AIRLOCK.lower() + ".cga", CABINET.lower() + ".cga"]
+        self.records = [brush_record(0, IDENTITY), brush_record(0, (1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 0)),
+                        brush_record(1, IDENTITY)]
+
+    def airlocks(self):
+        return sorted((o for o in bpy.data.objects if o.type == 'ARMATURE' and o.name.startswith("airlock_a")),
+                      key=lambda o: o.name)
+
+    def angle(self, armature):
+        return round(math.degrees(armature.pose.bones["door_left"].rotation_quaternion.angle))
+
+
+class TestContainerDoors(ContainerDoorsTestCase):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.game, "ObjectContainers", "PU"))
+        write_socpak(os.path.join(self.game, HANGAR), {"hangar.soc": soc_file(self.models, self.records)})
+        sc_containers.import_socpak(os.path.join(self.game, HANGAR), self.game, self.report, dcb=self.dcb)
+
+    def test_each_copy_is_an_armature_of_its_own_sharing_the_clips(self):
+        first, second = self.airlocks()
+        self.assertEqual({"airlock_a_anim_airlock_a_door_open", "airlock_a_anim_airlock_a_door_close"},
+                         set(first[CLIPS_PROPERTY]))
+        self.assertEqual(set(first[CLIPS_PROPERTY]), set(second[CLIPS_PROPERTY]))
+        self.assertEqual(2, len(bpy.data.actions))
+        self.assertEqual([(0, 0, 0), (5, 0, 0)], [a.matrix_world.translation.to_tuple(4) for a in (first, second)])
+        self.assertTrue(all(a.parent == bpy.data.objects["hangar"] for a in (first, second)))
+
+    def test_the_container_switches_them_as_parts(self):
+        root = bpy.data.objects["hangar"]
+        self.assertEqual([("Door", "Doors")] * 2, [(p.label, p.group) for p in ship_parts(root)])
+        set_parts(root, True, "Doors")
+        self.assertEqual([90, 90], [self.angle(a) for a in self.airlocks()])
+        set_parts(root, False, "Doors")
+        self.assertEqual([0, 0], [self.angle(a) for a in self.airlocks()])
+
+    def test_a_model_with_joints_but_no_clips_leaves_no_armature(self):
+        self.assertEqual(self.airlocks(), [o for o in bpy.data.objects if o.type == 'ARMATURE'])
+        self.assertTrue(any(o.type == 'MESH' and o.name.startswith("cabinet") and o.parent == bpy.data.objects["hangar"]
+                            for o in bpy.data.objects))
+
+
+class TestShipInteriorDoors(ContainerDoorsTestCase):
+    containers = ((INTERIOR.lower(), (0, 0, 0), (0, 2, 0), "animated_interior"),)
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.game, os.path.dirname(INTERIOR)))
+        write_socpak(os.path.join(self.game, INTERIOR), {"interior.soc": soc_file(self.models, self.records)})
+        self.run_import()
+
+    def test_interior_doors_join_the_ships_parts(self):
+        ship = bpy.data.objects["AEGS_Gladius"]
+        doors = [p for p in ship_parts(ship) if p.owner.startswith("airlock_a")]
+        self.assertEqual(2, len(doors))
+        first = self.airlocks()[0]
+        self.assertEqual(("AEGS_Gladius", "animated_interior"), (first.parent.name, first.parent_bone))
+        self.assertEqual((0, 2, 0), first.matrix_world.translation.to_tuple(4))
+
+
 class TestSocpakImport(ShipTestCase):
     """A hangar .socpak on its own: two seats, a door (its class's model), a light group, and two
     child containers, an elevator 10 m along y turned 90 degrees about z, and one that isn't there."""

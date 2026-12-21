@@ -48,6 +48,11 @@ def import_clips(armature, source, basedir, converter, report):
     armature[CLIPS_PROPERTY] = names
 
 
+def animated(source, basedir):
+    """Whether the model at source has clips: a .chrparams beside it naming databases or loose clips on disk."""
+    return bool(_databases(source, basedir))
+
+
 def existing_clips(source):
     """The model's converted clips (<model>_anim_*.usda) if they're all from a converter that writes
     clips (2.2.0), else []."""
@@ -65,7 +70,7 @@ def _databases(source, basedir):
         root = CryXmlReader.CryXmlSerializer().read_file(chrparams)
     except (OSError, ET.ParseError, ValueError):
         return []
-    return characters.animation_databases(root, basedir)
+    return characters.clip_sources(root, basedir)
 
 
 def ship_parts(ship):

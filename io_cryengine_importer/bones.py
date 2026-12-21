@@ -26,11 +26,6 @@ def import_armature(rig, mech_name):
         if armature is None:
             return None
 
-        # Move non-armature new objects (triangle geometry, empties) to Mech collection
-        for obj in new_objects:
-            if obj.type == 'MESH':
-                collections.move_object_to_collection(obj, constants.MECH_COLLECTION)
-
         bpy.context.view_layer.objects.active = armature
         armature.show_in_front = True
         armature.data.show_axes = False
@@ -60,13 +55,6 @@ def import_armature(rig, mech_name):
             else:
                 eb.roll = 0
         bpy.ops.object.mode_set(mode='OBJECT')
-
-        # Move armature to Mech collection
-        for collection in armature.users_collection:
-            collection.objects.unlink(armature)
-        mech_collection = bpy.data.collections.get(constants.MECH_COLLECTION)
-        if mech_collection:
-            mech_collection.objects.link(armature)
     except Exception as e:
         print(f"Error importing armature: {e}")
         return None

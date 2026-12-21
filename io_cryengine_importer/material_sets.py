@@ -16,7 +16,7 @@ from .sc_entities import TintEntry, TintPalette
 
 SETS = "cryengine_material_sets"
 CURRENT = "cryengine_material_set"
-TITLE = "cryengine_material_sets_title"  # What the panel calls the host (a mech's armature is "Skeleton")
+TITLE = "cryengine_material_sets_title"  # What the panel calls the host
 BASEDIR = "cryengine_basedir"  # The game folder, where a set's .mtl and textures are
 PAINT = "cryengine_paint_group"  # The paint group (materials.paint_group) its painted materials share
 PRESETS = "cryengine_paint_presets"  # [[name, sRGB]] of the colours the game offers

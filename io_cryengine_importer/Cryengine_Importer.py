@@ -384,7 +384,7 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, armature, report=
                     child.matrix_world = root.matrix_world @ root_inv @ file_space[child]
 
             for obj in mesh_objects:
-                collections.move_object_to_collection(obj, constants.MECH_COLLECTION)
+                collections.move_object_to_collection(obj, collections.mech_root(armature))
                 armature.select_set(True)
                 bpy.context.view_layer.objects.active = armature
                 bpy.context.view_layer.objects.active = obj
@@ -487,40 +487,42 @@ def set_viewport_shading():
                     space.shading.type = 'MATERIAL'
 
 def add_objects_to_collections(armature, objects):
-    """Sort the mech's own objects (and only those: the scene may hold other models) into its collections."""
-
-    # Clear armature from any existing collections (in case it's already in any)
-    for collection in armature.users_collection:
-        collection.objects.unlink(armature)
-    
-    # Get the Mech collection and add armature as the first object
-    mech_collection = bpy.data.collections[constants.MECH_COLLECTION]
-    mech_collection.objects.link(armature)
-    
-    # Now handle the rest of the objects
+    """Sort the mech's own objects (and only those: the scene may hold other models) into its
+    collections (collections.set_up_collections). Names are read without the .NNN suffix a part
+    gets when another mech already has one of that name."""
+    root = collections.mech_root(armature)
+    tree = {root, *root.children_recursive}
+    for obj in objects:
+        if obj is not armature and not tree.intersection(obj.users_collection):
+            collections.move_object_to_collection(obj, root)
     empties = [obj for obj in objects
-               if obj.name.startswith('fire') 
-               or 'physics_proxy' in obj.name 
-               or obj.name.endswith('_fx') 
-               or obj.name.endswith('_case')
-               or obj.name.startswith('animation')
-               or obj.name.startswith('.animation')]
+               if _stem(obj).startswith('fire')
+               or 'physics_proxy' in _stem(obj)
+               or _stem(obj).endswith('_fx')
+               or _stem(obj).endswith('_case')
+               or _stem(obj).startswith('animation')
+               or _stem(obj).startswith('.animation')]
     for empty in empties:
-        collections.move_object_to_collection(empty, constants.EMPTIES_COLLECTION)
+        collections.move_object_to_collection(empty, collections.mech_part(armature, constants.EMPTIES_COLLECTION))
     # Set weapons and special geometry to Weapons Collection.  Per-object
     # eyeballs stay open; collection-level hides drive what's visible
     # (Weapons + Variants/<VARIANT> are hidden by default).
     for weapon in objects:
-        if weapon is not armature and any(x in weapon.name for x in constants.weapons):
-            collections.move_object_to_collection(weapon, constants.WEAPONS_COLLECTION)
-    move_damaged_parts_to_collection(objects)
+        if weapon is not armature and any(x in _stem(weapon) for x in constants.weapons):
+            collections.move_object_to_collection(weapon, collections.mech_part(armature, constants.WEAPONS_COLLECTION))
+    move_damaged_parts_to_collection(objects, armature)
 
-def apply_loadouts(mech_dir, basedir, report=None, objects=()):
+
+def _stem(obj):
+    """The object's name without a .NNN suffix."""
+    return re.sub(r"\.\d{3,}$", "", obj.name)
+
+def apply_loadouts(mech_dir, basedir, report=None, objects=(), armature=None):
     """For each <variant>.mdf in mech_dir, resolve the variant's stock loadout
     and link the matching weapon objects, among the mech's own objects, into its variant collection.
     A part named like an object already in the scene has a .NNN suffix; it still counts.
-    Variant collections are pre-created by collections.set_up_collections()
-    using uppercased filenames (e.g. ADR-A)."""
+    Variant collections are the armature's, made by collections.set_up_collections()
+    from uppercased filenames (e.g. ADR-A)."""
     by_name = {o.name: o for o in objects}
     by_stem = {re.sub(r"\.\d{3,}$", "", o.name): o for o in objects}
     for filename in os.listdir(mech_dir):
@@ -528,7 +530,8 @@ def apply_loadouts(mech_dir, basedir, report=None, objects=()):
             continue
         variant_name = os.path.splitext(filename)[0]
         variant_collection_name = variant_name.upper()
-        if variant_collection_name not in bpy.data.collections:
+        variant_collection = collections.mech_variant(armature, variant_collection_name)
+        if variant_collection is None:
             if report is not None:
                 report.add_warning(f"Variant collection missing: {variant_collection_name}")
             continue
@@ -557,7 +560,7 @@ def apply_loadouts(mech_dir, basedir, report=None, objects=()):
                 continue
             # Include child parts (barrels, mounts) so they show with the weapon.
             for part in get_all_child_objects(obj):
-                collections.link_object_to_collection(part, variant_collection_name)
+                collections.link_object_to_collection(part, variant_collection)
             linked += 1
 
         if report is not None:
@@ -569,10 +572,10 @@ def apply_loadouts(mech_dir, basedir, report=None, objects=()):
             report.add_imported(f"{variant_collection_name} loadout ({linked} weapons)")
 
 
-def move_damaged_parts_to_collection(objects):
+def move_damaged_parts_to_collection(objects, armature):
     for obj in objects:
-        if obj.name.endswith('_damaged') or obj.name.endswith('_damged'):
-            collections.move_object_to_collection(obj, constants.DAMAGED_PARTS_COLLECTION)
+        if _stem(obj).endswith('_damaged') or _stem(obj).endswith('_damged'):
+            collections.move_object_to_collection(obj, collections.mech_part(armature, constants.DAMAGED_PARTS_COLLECTION))
 
 def show_all_prefab_folders(prefab_xml):
     print("NOTE:  Asset importer needs to create .blend files for the following directories:")
@@ -722,7 +725,6 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         return report
     # Set material mode. # iterate through areas in current screen
     set_viewport_shading()
-    collections.set_up_collections(path)
     # The mech's steps touch only what this import makes: the scene may already hold other models.
     objects_before = set(bpy.data.objects)
     armature_obj = bones.import_armature(skeleton_file, mech)
@@ -730,6 +732,7 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         report.fail(f"No armature found in {skeleton_file}. Reconvert the mech's "
                     f".chr with Cryengine Converter 2.0+.")
         return report
+    collections.set_up_collections(path, armature_obj)
     # Match the game's frame rate (30 for MWO) so animation clips play at speed.
     animations.apply_usd_fps(bpy.context.scene, skeleton_file)
 
@@ -752,7 +755,7 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
 
     # Link variant-specific weapons into Variants/<VARIANT> collections.
     if import_loadouts:
-        apply_loadouts(mechdir, constants.basedir, report=report, objects=mech_objects)
+        apply_loadouts(mechdir, constants.basedir, report=report, objects=mech_objects, armature=armature_obj)
 
     # Its camos, to switch between in the Material Sets panel
     if armature_obj is not None:

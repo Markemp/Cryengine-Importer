@@ -858,6 +858,34 @@ class TestInteriorLights(TestInterior):
         sc_lights.set_state(ship, "default")
         self.assertAlmostEqual(0.5 * sc_lights.ENERGY_SCALE, spot.energy, places=4)
 
+    def test_a_ships_light_groups_are_its_containers_light_collections(self):
+        self.run_import()
+        ship = bpy.data.objects["AEGS_Gladius"]
+        self.assertEqual([("Interior", bpy.data.collections["AEGS_Gladius interior Lights"])], sc_lights.light_groups(ship))
+        hull = next(o for o in ship.children if o.type == 'MESH')
+        self.assertEqual([], sc_lights.light_groups(hull))
+
+    def test_a_light_group_switches_off_and_on_and_lights_that_are_off_stay_off(self):
+        self.run_import()
+        collection = bpy.data.collections["AEGS_Gladius interior Lights"]
+        sc_lights.set_group(collection, False)
+        self.assertEqual((True, True), (collection.hide_render, collection.hide_viewport))
+        self.assertFalse(sc_lights.group_on(collection))
+        sc_lights.set_group(collection, True)
+        self.assertEqual((False, False, True), (collection.hide_render, collection.hide_viewport,
+                                                self.lights()["Light-626"].hide_render))
+
+    def test_brightness_scales_every_light_in_either_state(self):
+        self.run_import()
+        ship = bpy.data.objects["AEGS_Gladius"]
+        spot, strip = (self.lights()[n].data for n in ("LightGroup_Bridge_1", "LightGroup_Bridge_3"))
+        self.assertEqual(1.0, sc_lights.brightness(ship))
+        sc_lights.set_brightness(ship, 2.0)
+        self.assertAlmostEqual(2 * 0.5 * sc_lights.ENERGY_SCALE, spot.energy, places=4)
+        sc_lights.set_state(ship, "emergency")
+        self.assertAlmostEqual(2 * 2.0 * sc_lights.ENERGY_SCALE, strip.energy, places=4)
+        self.assertEqual(2.0, sc_lights.brightness(ship))
+
     def test_lights_can_be_left_out(self):
         self.run_import(lights=False)
         self.assertEqual({}, self.lights())

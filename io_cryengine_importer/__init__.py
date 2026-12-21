@@ -933,6 +933,21 @@ class SCLightState(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SCLightGroup(bpy.types.Operator):
+    """Switch one of the active Star Citizen ship's light groups (a container's lights) on or off"""
+    bl_idname = "object.sc_light_group"
+    bl_label = "Light Group"
+    bl_options = {'REGISTER', 'UNDO'}
+    collection: StringProperty()
+
+    def execute(self, context):
+        collection = bpy.data.collections.get(self.collection)
+        if collection is None:
+            return {'CANCELLED'}
+        sc_lights.set_group(collection, not sc_lights.group_on(collection))
+        return {'FINISHED'}
+
+
 class SCShipParts(bpy.types.Operator):
     """Open or close a group of the active Star Citizen ship's parts (landing gear: lower or raise), or one part"""
     bl_idname = "object.sc_ship_parts"
@@ -1034,6 +1049,12 @@ class SCShipPanel(bpy.types.Panel):
             row.label(text="Lights")
             for state, text in (('DEFAULT', "Normal"), ('EMERGENCY', "Emergency")):
                 row.operator(SCLightState.bl_idname, text=text, depress=current == state.lower()).state = state
+            self.layout.prop(ship, "cryengine_light_brightness", slider=True)
+            column = self.layout.column(align=True)
+            for label, collection in sc_lights.light_groups(ship):
+                on = sc_lights.group_on(collection)
+                column.operator(SCLightGroup.bl_idname, text=label, depress=on,
+                                icon='LIGHT' if on else 'OUTLINER_DATA_LIGHT').collection = collection.name
 
 
 _set_items = []  # Blender needs the enum items kept alive while the menu is open
@@ -1546,6 +1567,7 @@ classes = (
      BakePathSpeed,
      MechRigPanel,
      SCLightState,
+     SCLightGroup,
      SCShipParts,
      SCAnimateParts,
      SCExpandParts,
@@ -1577,6 +1599,10 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.cryengine_cutscene = PointerProperty(type=CastCutscene)
+    # Kept on the ship by sc_lights, which sets every light's energy when it changes
+    bpy.types.Object.cryengine_light_brightness = FloatProperty(
+        name="Brightness", description="Every light of the ship, relative to its imported brightness",
+        min=0.0, soft_max=4.0, get=sc_lights.brightness, set=sc_lights.set_brightness)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_asset_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_mech_import)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_prefab_import)
@@ -1592,6 +1618,7 @@ def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_character_import)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_sc_ship_import)
     del bpy.types.Scene.cryengine_cutscene
+    del bpy.types.Object.cryengine_light_brightness
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

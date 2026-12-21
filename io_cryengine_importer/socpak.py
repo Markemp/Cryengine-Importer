@@ -7,6 +7,7 @@ import re
 import struct
 import zipfile
 import zlib
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -185,8 +186,11 @@ def _light(name, matrix, params):
     use_temperature = params.get("useTemperature") == "1"
 
     def state(tag):
+        # SC 5.0 writes a dark state bare (<emergencyState intensity="0"/>) and may leave one out
         s = params.find(tag)
+        s = s if s is not None else ET.Element(tag)
         color = s.find("color")
+        color = color if color is not None else ET.Element("color")
         return LightState(float(s.get("intensity", 0)), tuple(float(color.get(c, 1)) for c in "rgb"),
                           float(s.get("temperature", 6600)) if use_temperature else None)
 

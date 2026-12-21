@@ -219,6 +219,17 @@ class SocLightsTests(unittest.TestCase):
         self.assertEqual((1, 0, 0, 3, 0, 1, 0, 0, 0, 0, 1, 1), lone.matrix)
         self.assertEqual(LightState(0.01, (0.2, 0.2, 0.1), 2000.0), lone.default)
 
+    def test_a_state_without_a_colour_is_white_and_a_missing_state_is_dark(self):
+        # SC 5.0 writes a dark state as <emergencyState intensity="0"/>, and may leave one out
+        lit = LONE_LIGHT.replace('active="0"', 'active="1"')
+        bare = lit.replace('<emergencyState intensity="0.0" temperature="6600"><color r="1" g="1" b="1"/></emergencyState>',
+                           '<emergencyState intensity="0"/>')
+        gone = lit.replace('<emergencyState intensity="0.0" temperature="6600"><color r="1" g="1" b="1"/></emergencyState>', "")
+        self.assertNotEqual(lit, bare)
+        for xml in (bare, gone):
+            lone, = self.lights(xml, DOOR)
+            self.assertEqual(LightState(0.0, (1.0, 1.0, 1.0), 6600.0), lone.emergency)
+
     def test_a_soc_without_entities_has_no_lights(self):
         self.assertEqual([], soc_lights(soc_file(["a.cgf"], [brush_record(0, IDENTITY)])))
 

@@ -19,7 +19,7 @@ from typing import Optional
 
 import bpy
 
-from . import collections, constants, conversion, converter as cry_converter, instancing, sc_entities, utilities
+from . import collections, constants, conversion, converter as cry_converter, instancing, mission, sc_entities, utilities
 from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
@@ -49,8 +49,8 @@ def _parse_object(elem):
         props_elem = elem.find("Properties")
         if props_elem is not None:
             properties = _parse_properties(props_elem)
-        # Entity may carry a model in Properties (objModel / object_Model)
-        geometry = properties.get("objModel") or properties.get("object_Model")
+        # Entity may carry a model in Properties, as a mission entity does
+        geometry = next((properties[k] for k in mission.MODEL_PROPERTIES if properties.get(k)), None)
     elif obj_type == "EntityArchetype":  # Star Citizen: a DataForge entity (see resolve_archetypes)
         properties = {"Prototype": elem.attrib.get("Prototype", ""), "PrototypeName": elem.attrib.get("PrototypeName", "")}
     elif obj_type == "Prefab":  # A prefab placing another (see expand_references); KCD2 names it a template

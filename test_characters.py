@@ -25,7 +25,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 from io_cryengine_importer.characters import (Attachment, Character, load_character, parse_cdf, parse_poses,
                                               pose_label, without_material_overrides, animation_databases,
                                               facial_weights, clip_folders, loose_clips, keys_body, dba_clips,
-                                              clip_sources)
+                                              clip_sources, read_chrparams)
 
 HEAD = """<CharacterDefinition>
  <Model File="objects/characters/head/head.chr" Material="objects/characters/head/skeleton_nodraw.mtl"/>
@@ -318,6 +318,48 @@ def Xform "male"
     }}
 }}
 """
+
+
+class TestReadChrparams(unittest.TestCase):
+    """Crysis 3's .chrparams list their clips in another file, pulled in by $Include."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.files = {
+            "Animations/human/male/male_a.dba": "",
+            "Animations/human/male/idle/idle_01.caf": "",
+            "Animations/human/male/player.chrparams": r"""<Params><AnimationList>
+                <Animation name="$TracksDatabase" path="animations\human\male\*.dba"/>
+                <Animation name="#filepath" path="animations\human\male"/>
+                <Animation name="*" path="*\*.caf"/></AnimationList></Params>""",
+            "Objects/human/skeleton.chrparams": r"""<Params><IK_Definition/><AnimationList>
+                <Animation name="$Include" path="animations\human\male\player.chrparams"/>
+                <Animation name="$Include" path="animations\human\gone.chrparams"/>
+                </AnimationList></Params>""",
+            "Objects/human/loop.chrparams": r"""<Params><AnimationList>
+                <Animation name="$Include" path="Objects\human\loop.chrparams"/></AnimationList></Params>""",
+        }
+        for name, text in self.files.items():
+            path = os.path.join(self.folder.name, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def read(self, name):
+        return read_chrparams(os.path.join(self.folder.name, *name.split("/")), self.folder.name)
+
+    def test_an_included_files_databases_and_clips_are_found(self):
+        root = self.read("Objects/human/skeleton.chrparams")
+        lower = lambda paths: [p.lower() for p in paths]  # Spelt as the .chrparams spells them, on Windows
+        self.assertEqual(["animations/human/male/male_a.dba"], lower(animation_databases(root, self.folder.name)))
+        clips = loose_clips(root, self.folder.name)
+        self.assertEqual((["idle_01"], ["animations/human/male/idle/idle_01.caf"]), (list(clips), lower(clips.values())))
+
+    def test_an_include_loop_ends(self):
+        self.assertEqual([], animation_databases(self.read("Objects/human/loop.chrparams"), self.folder.name))
 
 
 class TestFacialWeights(unittest.TestCase):

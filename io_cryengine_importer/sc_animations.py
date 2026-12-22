@@ -10,12 +10,10 @@ so the pose holds whatever the scene's frame; or play from a frame as NLA strips
 import glob
 import json
 import os
-import xml.etree.ElementTree as ET
 
 import bpy
 
 from . import animations, characters, converter as cry_converter, sc_parts
-from .CryXmlB import CryXmlReader
 from .sc_items import PORT_PROPERTY
 
 CLIPS_PROPERTY = "sc_clips"
@@ -67,11 +65,8 @@ def _databases(source, basedir):
     chrparams = os.path.splitext(source)[0] + ".chrparams"
     if not os.path.isfile(chrparams):
         return []
-    try:
-        root = CryXmlReader.CryXmlSerializer().read_file(chrparams)
-    except (OSError, ET.ParseError, ValueError):
-        return []
-    return characters.clip_sources(root, basedir)
+    root = characters.read_chrparams(chrparams, basedir)
+    return characters.clip_sources(root, basedir) if root is not None else []
 
 
 def ship_parts(ship):

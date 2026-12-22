@@ -24,7 +24,7 @@
 
 ## Assets
 
-- Animated `.cga` models (Crysis 3 doors and machines, MWO weapons) converted with `-anim` come in as an armature with their `.anm` clips as actions, named after the clip (`opening`, `rotation`). The armature takes the model's name.
+- Animated `.cga` models (Crysis 3 doors and machines, MWO weapons) converted with `-anim` come in as an armature with their `.anm` clips as actions, named after the clip (`opening`, `rotation`). The armature is named `<model> Armature`, and each Asset import gets its own collection.
 
 ## Materials
 

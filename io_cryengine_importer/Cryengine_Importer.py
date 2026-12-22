@@ -651,9 +651,8 @@ def import_asset_geometry(filepath):
         for obj in objects:
             collections.move_object_to_collection(obj, collection)
     for obj in objects:
-        if obj.type == 'ARMATURE':  # Not the converter's "Skeleton"; a .cga's root mesh may hold the name
-            name = asset_name(filepath)
-            obj.name = name if name not in bpy.data.objects else f"{name} Armature"
+        if obj.type == 'ARMATURE':  # Not the converter's "Skeleton"; the same every time (a .cga's root mesh has the bare name)
+            obj.name = f"{asset_name(filepath)} Armature"
     for obj in objects:
         if obj.type == 'MESH' and obj.name.lower().startswith(instancing.HELPER_PREFIXES):
             obj.hide_set(True)  # Kept, as a single asset may be imported to edit, but never drawn

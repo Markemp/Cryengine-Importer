@@ -10,7 +10,7 @@ Importers (File → Import):
 
 | Operator | Input | Notes |
 |---|---|---|
-| `import_scene.cryassets` (Asset) | one `.usda` | optional clip import from `<model>_anim_*.usda`; each import in its own top-level collection named after the model (Geoff 2026-12-22) |
+| `import_scene.cryassets` (Asset) | one `.usda` | optional clip import from `<model>_anim_*.usda`; each import in its own top-level collection named after the model, its armature `<model> Armature` (Geoff 2026-12-22) |
 | `import_scene.prefab` (Prefab) | `Prefabs/*.xml`, SC `.socpak` | editable real objects (instances past `INSTANCES_THRESHOLD`); used for building custom maps. Converts its models. A `.socpak` comes in with its child containers; SC libraries pull in the prefabs and DataForge entities they reference |
 | `import_scene.mech` (Mech, MWO) | `<mech>.cdf` | rig, IK controls, loadouts, clips, root motion, MWO paint |
 | `import_scene.cryengine_level` (Level) | `level.pak` | Geometry Nodes instancing, terrain.dat, mission entities, region |

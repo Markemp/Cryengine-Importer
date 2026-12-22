@@ -16,6 +16,8 @@ def leaf_heights(leaf):
     until 4095 steps cover the sector's range (fitted from neighbouring sectors' shared
     edges across three levels)."""
     raw = np.frombuffer(leaf.samples, "<u2").reshape(leaf.size, leaf.size)
+    if not leaf.packed:  # Crysis 3: whole heights (neighbouring sectors' edges meet within 2 cm), holes unknown
+        return (leaf.offset + raw.astype(np.float64) * leaf.range).astype(np.float32), np.zeros(raw.shape, bool)
     step = BASE_STEP
     while 4095 * step < leaf.range * 65535 - 1e-3:
         step *= 2

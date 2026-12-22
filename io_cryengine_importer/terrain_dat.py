@@ -30,12 +30,13 @@ class _Layout:
     sizes: dict            # Fixed record sizes by type
     counted: dict          # Types holding a count, 24 bytes, then that many items: item size by type
     water: tuple           # Head size and the offsets of its two vertex counts (12 bytes each)
+    packed: bool = True    # Height samples are height << 4 | surface index; else whole 16-bit heights
 
 
 _LAYOUTS = {
     24: _Layout(336, 7, 4, 44, {BRUSH: 104, VEGETATION: 64, DECAL: 120, CLOUD: 72}, {ROAD: 12}, (124, 108, 120)),
     25: _Layout(352, 6, 5, 40, {BRUSH: 100, VEGETATION: 60, VOXEL: 32, DECAL: 116, LIGHT_SHAPE: 92},
-                {ROAD: 12, MERGED_MESH: 8}, (144, 124, 136)),
+                {ROAD: 12, MERGED_MESH: 8}, (144, 124, 136), packed=False),
 }
 BODY_VERSIONS = tuple(_LAYOUTS)  # Versions whose tables and trees are verified
 
@@ -107,6 +108,7 @@ class TerrainLeaf:
     size: int             # Samples per side (2, 3, 5, 9, 17 or 33)
     samples: bytes        # size * size little-endian uint16, [x][y] (x slow): height << 4 | surface index
     surface_types: tuple  # Surface type ids the samples' low 4 bits index; 15 = hole
+    packed: bool = True   # False (Crysis 3, v25): samples are whole heights, offset + sample * range, no holes
 
 
 def skip_terrain(data, offset, header):
@@ -125,7 +127,8 @@ def _walk_terrain(data, offset, header, leaves):
     """Walk the quadtree from offset; append its leaves to leaves (unless None) and
     return the offset after it. The tree is stored pre-order with every node present,
     so its node count is fixed by its depth and it can be walked as a flat run."""
-    node_version = _layout(header.version, "quadtrees").terrain_node
+    layout = _layout(header.version, "quadtrees")
+    node_version = layout.terrain_node
     depth = int(math.log2(header.sectors_per_side))
     node_count = (4 ** (depth + 1) - 1) // 3
     lod_errors = int(math.log2(header.sector_size / header.unit_size))
@@ -140,7 +143,7 @@ def _walk_terrain(data, offset, header, leaves):
                 raise ValueError(f"terrain.dat quadtree node at {offset} runs past the end of the data")
             leaves.append(TerrainLeaf(tuple(bounds), height_offset, height_range, size,
                                       bytes(data[samples:samples + size * size * 2]),
-                                      tuple(data[surfaces:surfaces + surface_types])))
+                                      tuple(data[surfaces:surfaces + surface_types]), layout.packed))
         offset = surfaces + _pad4(surface_types)
     if offset > len(data):
         raise ValueError(f"terrain.dat quadtree runs to {offset}, past the end of the data ({len(data)})")

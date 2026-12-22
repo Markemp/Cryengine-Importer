@@ -135,6 +135,14 @@ class TestReadLeaves(unittest.TestCase):
                                            surface_types=(4, 7)))
         self.assertAlmostEqual(leaf.range, 0.01, places=6)
 
+    def test_version_25_samples_are_whole_heights(self):
+        # Crysis 3: neighbouring sectors' edges meet only read as 16-bit heights (no surface bits)
+        node = node_bytes(size=2, version=6, samples=[0, 1, 2, 3])
+        header = dataclasses.replace(quadtree_header(1), version=25)
+        [leaf] = read_leaves(node, 0, header)
+        self.assertFalse(leaf.packed)
+        self.assertTrue(read_leaves(node_bytes(size=2), 0, quadtree_header(1))[0].packed)
+
     def test_only_nodes_with_samples_in_pre_order(self):
         nodes = [node_bytes(), node_bytes(2, b"\x00", offset=1.0), node_bytes(), node_bytes(5, offset=3.0),
                  node_bytes(9, b"\x03", offset=4.0)]

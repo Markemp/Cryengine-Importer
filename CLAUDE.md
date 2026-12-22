@@ -224,6 +224,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 - `level.pak` paths are relative to the level folder. Brushes inside the pak (`%level%/Brush/N.cgf`) are extracted next to it and converted; the importer then looks for `Levels/<level>/brush/N.usda`.
 - `_occlusion_*` and `_physics_proxy_*` meshes are real geometry the game never draws: filtered by name. Collision proxies, HiddenInGame and editor/nodraw entities go to excluded *Hidden In Game*; destroyed models to excluded *Destroyed*; ambient lights are skipped.
 - KCD2's `terrain.dat` (v29) body isn't decoded yet.
+- Crysis 3's `terrain.dat` is version 25 (all 11 levels; 2026-12-22): laid out as MWO's 24 but with 352-byte vegetation entries, quadtree nodes version 6, octree nodes version 5, and records' own fields at +40, not +44 (`terrain_dat._LAYOUTS`). Record types are CryEngine's `EERType`; 25 adds light shapes (22), voxel objects (5) and merged meshes (23: a count, a box, that many int pairs), all skipped. Merged meshes are probably the levels' grass and foliage (Canyon has 37 vegetation types but its vegetation records use few of them); where their instances live isn't known, so that vegetation is missing.
 - Known converter crash: `rivercity_blocks_plateauzone_03_lot_b.cgf` fails with a UTF-8 "output char buffer is too small" error.
 
 ### Binary XML

@@ -38,6 +38,9 @@ MISSION = b"""<Mission>
             Material="Objects/editor/nodraw">
       <Properties object_Model="objects/default/primitive_cube.cgf"/>
     </Entity>
+    <Entity Name="laptop" EntityClass="InteractiveEntity" EntityId="19" EntityGuid="{H}" Layer="main" Pos="0,0,0">
+      <Properties fileModel="objects/props/laptop.cgf" fileModelDestroyed="objects/props/laptop.cgf"/>
+    </Entity>
     <Entity Name="lamp" EntityClass="Light" EntityId="16" EntityGuid="{E}" Layer="main" Pos="0,1,5" ParentId="12">
       <Properties Radius="8"><Color clrDiffuse="1,0.5,0"/><Options bAmbientLight="1"/></Properties>
     </Entity>
@@ -56,7 +59,7 @@ class TestParseMission(unittest.TestCase):
 
     def test_only_entities_are_parsed(self):
         # Mission Groups are empty shells (their members are in terrain.dat); decals come later
-        self.assertEqual(sorted(self.entities), ["crate_1", "lamp", "marker", "spawn", "tower", "tree_7", "wall"])
+        self.assertEqual(sorted(self.entities), ["crate_1", "lamp", "laptop", "marker", "spawn", "tower", "tree_7", "wall"])
 
     def test_geom_entity(self):
         self.assertEqual(self.entities["crate_1"], ParsedObject(
@@ -68,6 +71,7 @@ class TestParseMission(unittest.TestCase):
         self.assertEqual(self.entities["tree_7"].geometry_path, "objects/tree_brk.cgf")
         self.assertEqual(self.entities["tree_7"].layer, "incursion")
         self.assertEqual(self.entities["wall"].geometry_path, "objects/default/primitive_cube.cgf")
+        self.assertEqual(self.entities["laptop"].geometry_path, "objects/props/laptop.cgf")  # Crysis 3's InteractiveEntity
 
     def test_destroyed_model(self):
         tower = self.entities["tower"]

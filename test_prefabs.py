@@ -139,6 +139,19 @@ class TestKCD2Prefabs(unittest.TestCase):
         self.assertEqual([("d4e8a865", "shootingRange")], [(p.id, p.name) for p in prefabs])
         self.assertEqual(["Brush", "Prefab"], [o.type for o in prefabs[0].objects])
 
+    def test_an_entity_model_in_any_of_the_model_properties(self):
+        # objModel (MWO), object_Model (Crysis 3's BasicEntity), fileModel (its InteractiveEntity)
+        text = '<Prefab Id="p"><Objects>' + "".join(
+            f'<Object Type="Entity" Name="{k}" Id="{k}" EntityClass="X"><Properties {k}="objects/{k}.cgf"/></Object>'
+            for k in ("objModel", "object_Model", "fileModel")) + "</Objects></Prefab>"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "props.xml")
+            with open(path, "w") as f:
+                f.write(text)
+            _, prefabs = parse_prefabs_library(path)
+        self.assertEqual(["objects/objModel.cgf", "objects/object_Model.cgf", "objects/fileModel.cgf"],
+                         [o.geometry_path for o in prefabs[0].objects])
+
     def test_a_template_reference_loads_the_file_it_names(self):
         shooting_range = prefab("Prefabs", "shootingRange", "d4e8a865",
                                 *[ET.tostring(o, encoding="unicode") for o in ET.fromstring(self.RANGE).find("Objects")])

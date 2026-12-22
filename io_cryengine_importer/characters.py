@@ -11,6 +11,7 @@ import os
 import posixpath
 import re
 import struct
+import xml.etree.ElementTree as ET
 
 MODEL_EXTENSIONS = (".skin", ".cgf", ".cga", ".chr")
 _GROUPS = {"CA_SKIN": "skin", "CA_VCLOTH": "skin", "CA_BONE": "bone",
@@ -126,6 +127,35 @@ def without_material_overrides(character):
     return replace(character, attachments=tuple(
         replace(a, material=None, child=a.child and without_material_overrides(a.child))
         for a in character.attachments))
+
+
+INCLUDE_DEPTH = 5  # $Include nesting followed, which also ends a file including itself
+
+
+def read_chrparams(path, basedir, depth=0):
+    """The .chrparams at path as an element, each $Include entry replaced by the included file's
+    animation list (its path game-relative: Crysis 3's characters name every clip there), or None if
+    it can't be read. An include that's missing or nested too deep is left out."""
+    from .CryXmlB.CryXmlReader import CryXmlSerializer
+    try:
+        tree = CryXmlSerializer().read_file(path)
+    except (OSError, ValueError, ET.ParseError):
+        return None
+    root = tree.getroot() if hasattr(tree, "getroot") else tree
+    animation_list = root.find("AnimationList") if root is not None else None
+    if animation_list is None:
+        return root
+    for index, entry in reversed(list(enumerate(animation_list))):
+        if entry.get("name") != "$Include":
+            continue
+        animation_list.remove(entry)
+        included = None
+        if depth < INCLUDE_DEPTH:
+            included = read_chrparams(os.path.join(basedir, *entry.get("path", "").replace("\\", "/").split("/")),
+                                      basedir, depth + 1)
+        for offset, child in enumerate(included.findall("AnimationList/*") if included is not None else []):
+            animation_list.insert(index + offset, child)
+    return root
 
 
 def animation_databases(chrparams, basedir):

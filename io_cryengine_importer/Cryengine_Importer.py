@@ -989,8 +989,8 @@ def _chrparams(armature):
     basedir = get_base_dir(chr_path)
     if basedir is None or not os.path.isfile(chrparams):
         return None, None
-    tree = CryXmlSerializer().read_file(chrparams)
-    return (tree.getroot() if hasattr(tree, "getroot") else tree), basedir
+    root = characters.read_chrparams(chrparams, basedir)  # Its $Include files in place (Crysis 3)
+    return (root, basedir) if root is not None else (None, None)
 
 
 def import_character_animations(context, armature, databases, in_place=False):

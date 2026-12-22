@@ -1179,6 +1179,9 @@ class VehiclePanel(bpy.types.Panel):
             on = vehicle_import.group_on(root, group)
             column.operator(VehicleLights.bl_idname, text=group, depress=on,
                             icon='LIGHT' if on else 'OUTLINER_DATA_LIGHT').group = group
+        for key, text in (("steer", "Steer"), ("distance", "Distance")):
+            if key in root:
+                self.layout.prop(root, f'["{key}"]', text=text, slider=key == "steer")
         for label, yaw, pitch in vehicle_import.turrets(root):
             box = self.layout.column(align=True)
             box.label(text=label)

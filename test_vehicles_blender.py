@@ -29,7 +29,7 @@ SCRIPT = """<Vehicle name="Buggy">
    <Parts>
     <Part name="monitor" class="AnimatedJoint" isHidden="1" />
     <Part name="pods" class="AnimatedJoint"><AnimatedJoint filename="objects/pods.cgf" id="idPods" /></Part>
-    <Part name="wheel1" class="SubPartWheel"><SubPart filename="objects/tire.cga" geometryname="wheel" /></Part>
+    <Part name="wheel1" class="SubPartWheel"><SubPartWheel axle="0" rimRadius="0.5"/><SubPart filename="objects/tire.cga" geometryname="wheel" /></Part>
     <Part name="gone" class="AnimatedJoint"><AnimatedJoint filename="objects/missing.cgf" /></Part>
     <Part name="headLight" class="Light" helper="headLight"><Light type="Headlight" /></Part>
     <Part name="brakeLight" class="Light" helper="brakeLight"><Light type="Brake" /></Part>
@@ -37,6 +37,7 @@ SCRIPT = """<Vehicle name="Buggy">
    <Animated filename="objects/buggy.cga" />
   </Part>
  </Parts>
+ <MovementParams><ArcadeWheeled v0SteerMax="45"/></MovementParams>
  <Modifications>
   <Modification name="unarmed"><Elems><Elem idRef="idPods" name="filename" value="" /></Elems></Modification>
  </Modifications>
@@ -324,6 +325,31 @@ class TestVehicleRig(BlenderTestCase):
         aim = self.objects["gun"].matrix_world.to_quaternion() @ Vector((0, 1, 0))
         self.assertEqual((-0.707, 0, 0.707), aim.to_tuple(3))  # Pitched up half way
         self.assertEqual((0, 0, 0), self.objects["body"].matrix_world.translation.to_tuple(3))  # On no bone
+
+
+
+class TestWheels(BlenderTestCase):
+    """Wheels roll with the distance slider and the front axle turns with the steer slider."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = import_vehicle(write_vehicle(self.folder.name), "Buggy", self.collection, self.folder.name, ImportReport())
+        self.wheel = next(o for o in self.root.children if o.name.startswith("wheel"))
+
+    def corner(self):
+        self.root.update_tag()  # Setting a slider from Python doesn't tag it, as the panel does
+        bpy.context.view_layer.update()
+        return (self.wheel.matrix_world @ Vector((0, 1, 0))).to_tuple(3)  # Its triangle's corner, 1 m ahead at rest
+
+    def test_the_wheel_rolls_by_the_distance_over_its_radius(self):
+        self.assertEqual((1, 3, 0), self.corner())
+        self.root["distance"] = math.pi * 0.5  # Half a turn of a 0.5 m wheel (its flat mesh has no height: rimRadius)
+        self.assertEqual((1, 1, 0), self.corner())
+
+    def test_the_front_axle_steers_within_the_games_limit(self):
+        self.assertEqual(45, self.root.id_properties_ui("steer").as_dict()["max"])
+        self.root["steer"] = 30.0
+        self.assertEqual((0.5, 2.866, 0), self.corner())  # Positive turns left (about +z)
 
 
 if __name__ == "__main__":

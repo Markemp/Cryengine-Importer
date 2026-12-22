@@ -1,6 +1,6 @@
 """Crysis 3 vehicles in Blender: the body model with each part on the body node named
 after it (vehicles.py reads the script), on an armature with a bone per moving part, at rest;
-turrets turned by sliders on it (their limits the game's); their lights,
+turrets turned, wheels rolled and the front axle steered by sliders on it (limits the game's); their lights,
 off, switched by group (Headlights, Brake, Reverse, Warning); their paints as material sets."""
 
 import collections
@@ -22,6 +22,7 @@ ENERGY_SCALE = 10.0  # Blender watts per unit of a light's strength × its reach
 SPOT_REACH = 1.0  # Lights reaching less (lens glows, tail lights) are points, cone or not
 TURRETS_PROPERTY = "cryengine_turrets"  # On the root: [[label, yaw slider or None, pitch slider or None]]
 BONE_LENGTH = 0.25
+WHEEL_RADIUS = 0.5  # Metres, for a wheel with no mesh height and no rimRadius
 
 
 def catalogue(basedir):
@@ -130,6 +131,7 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
                 obj.parent_type, obj.parent_bone = 'BONE', owners[obj]
             obj.matrix_world = world
     _add_turrets(root, vehicle.turrets, bones)
+    _add_wheels(root, vehicle, bones, owners)
     for light in vehicle.lights:
         _make_light(light, name, root, collection)
     mtls = collections.Counter(slot.get("mtl") for o in own if o.type == 'MESH'
@@ -197,15 +199,48 @@ def _add_turrets(root, turrets, bones):
             root.id_properties_ui(key).update(min=low, max=high, soft_min=low, soft_max=high, step=100)
             bone = root.pose.bones[bones[part]]
             bone.rotation_mode = 'XYZ'
-            driver = bone.driver_add("rotation_euler", index).driver
-            variable = driver.variables.new()
-            variable.targets[0].id, variable.targets[0].data_path = root, f'["{key}"]'
-            driver.expression = f"{variable.name} * {math.pi / 180}"
+            _drive(bone, index, root, key, f"{math.pi / 180}")
             keys.append(key)
         if any(keys):
             listed.append([turret.yaw or turret.pitch, *keys])
     if listed:
         root[TURRETS_PROPERTY] = json.dumps(listed)
+
+
+def _add_wheels(root, vehicle, bones, owners):
+    """Distance (metres travelled) and steer (degrees, within the game's v0SteerMax) sliders on
+    root: every wheel rolls by distance over its radius about its x, the lowest axle's turn about
+    their z (which wheels steer isn't in the scripts). A wheel's radius is its meshes' half height,
+    else its rimRadius (the rim's, smaller than the tyre), else WHEEL_RADIUS."""
+    wheels = [w for w in vehicle.wheels if w.name in bones]
+    if not wheels:
+        return
+    root["distance"] = 0.0
+    root.id_properties_ui("distance").update(subtype='DISTANCE', step=10)
+    root["steer"] = 0.0
+    root.id_properties_ui("steer").update(min=-vehicle.steer_max, max=vehicle.steer_max, step=100)
+    front = min(w.axle for w in wheels)
+    for wheel in wheels:
+        bone = bones[wheel.name]
+        heights = [(o.matrix_world @ mathutils.Vector(c)).z for o, b in owners.items()
+                   if b == bone and o.type == 'MESH' for c in o.bound_box]
+        radius = (max(heights) - min(heights)) / 2 if heights and max(heights) - min(heights) > 0.02 else None
+        radius = radius or wheel.rim_radius or WHEEL_RADIUS
+        axes = root.data.bones[bone].matrix_local
+        roll = -1 if axes.col[0].x >= 0 else 1  # Forward (+y) turns a wheel's top towards +y: back about +x
+        pose = root.pose.bones[bone]
+        pose.rotation_mode = 'XYZ'
+        _drive(pose, 0, root, "distance", f"{roll / radius}")
+        if wheel.axle == front:
+            _drive(pose, 2, root, "steer", f"{(1 if axes.col[2].z >= 0 else -1) * math.pi / 180}")
+
+
+def _drive(pose_bone, index, root, key, factor):
+    """Drive pose_bone's Euler rotation index by root's slider key times factor."""
+    driver = pose_bone.driver_add("rotation_euler", index).driver
+    variable = driver.variables.new()
+    variable.targets[0].id, variable.targets[0].data_path = root, f'["{key}"]'
+    driver.expression = f"{variable.name} * {factor}"
 
 
 def turrets(root):

@@ -22,6 +22,7 @@ LIGHT_DEFAULTS = ("Scripts", "Entities", "Vehicles", "Lights", "DefaultVehicleLi
 GROUPS = {"toggle": "Headlights", "brake": "Brake", "reverse": "Reverse"}
 TYPE_GROUPS = {"Brake": "Brake", "Reverse": "Reverse", "WarningLight": "Warning"}
 JOINTS = ("AnimatedJoint", "SubPartWheel", "SuspensionPart")  # Part classes that move: the rig's bones
+STEER_MAX = 30.0  # Degrees, for a vehicle whose movement gives no v0SteerMax
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,16 @@ class Vehicle:
     lights: list = field(default_factory=list)  # [VehicleLight]
     joints: dict = field(default_factory=dict)  # Moving part -> its parent moving part (None: the body)
     turrets: list = field(default_factory=list)  # [Turret]
+    wheels: list = field(default_factory=list)  # [Wheel]
+    steer_max: float = STEER_MAX  # How far its steering wheels turn standing still (v0SteerMax), degrees
+
+
+@dataclass(frozen=True)
+class Wheel:
+    name: str
+    axle: int
+    rim_radius: Optional[float]  # The rim's, not the tyre's; often unset
+    suspension: float            # How far it travels (suspLength), metres
 
 
 @dataclass(frozen=True)
@@ -139,8 +150,21 @@ def read_vehicle(path, modification=None, defaults=None):
             elif element.tag in ("AnimatedJoint", "SubPart") and model:
                 parts.append(VehiclePart(name, model, element.get("geometryname") or None))
     paints = {p.get("name"): p.get("material") for p in root.iter("Paint") if p.get("name") and p.get("material")}
+    movement = next((m for m in root.iter() if m.get("v0SteerMax")), None)
     return Vehicle(root.get("name", ""), body, parts, hidden, paints, _lights(root, defaults or {}),
-                   _joints(root), _turrets(root))
+                   _joints(root), _turrets(root), _wheels(root),
+                   float(movement.get("v0SteerMax")) if movement is not None else STEER_MAX)
+
+
+def _wheels(root):
+    wheels = []
+    for part in root.iter("Part"):
+        wheel = part.find("SubPartWheel")
+        if part.get("class") == "SubPartWheel" and wheel is not None:
+            rim = wheel.get("rimRadius")
+            wheels.append(Wheel(part.get("name", ""), int(wheel.get("axle", 0)), float(rim) if rim else None,
+                                float(wheel.get("suspLength", 0))))
+    return wheels
 
 
 def _joints(root):

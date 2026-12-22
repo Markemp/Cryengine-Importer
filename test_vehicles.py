@@ -20,7 +20,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.vehicles import (Turret, VehicleLight, VehiclePart, archetype_properties,  # noqa: E402
+from io_cryengine_importer.vehicles import (Turret, VehicleLight, Wheel, VehiclePart, archetype_properties,  # noqa: E402
                                             light_defaults, read_vehicle, vehicle_options, vehicle_scripts)
 
 # Crysis 3's AssaultBuggy.xml, cut down
@@ -215,6 +215,19 @@ class TestJointsAndTurrets(unittest.TestCase):
     def test_joints_nest_as_their_parts(self):
         # The parts that move, by their parent joint (None: the body); lights and the body aren't joints
         self.assertEqual({"mounted_turret01": None, "mounted_gun01": "mounted_turret01", "wing": None}, self.vehicle.joints)
+
+    def test_wheels_and_how_far_they_steer(self):
+        path = os.path.join(self.folder.name, "car.xml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("""<Vehicle name="Car"><Parts><Part name="body" class="Animated"><Parts>
+             <Part name="wheel1" class="SubPartWheel"><SubPartWheel axle="0" rimRadius="0.25" suspLength="0.1"/></Part>
+             <Part name="wheel3" class="SubPartWheel"><SubPartWheel axle="1" suspLength="0.2"/></Part>
+            </Parts></Part></Parts>
+            <MovementParams><ArcadeWheeled v0SteerMax="40"/></MovementParams></Vehicle>""")
+        car = read_vehicle(path)
+        self.assertEqual([Wheel("wheel1", 0, 0.25, 0.1), Wheel("wheel3", 1, None, 0.2)], car.wheels)
+        self.assertEqual(40.0, car.steer_max)
+        self.assertEqual(30.0, self.vehicle.steer_max)  # None given
 
     def test_a_turret_yaws_one_part_and_pitches_another_within_limits(self):
         # A yaw with no limits turns all the way round

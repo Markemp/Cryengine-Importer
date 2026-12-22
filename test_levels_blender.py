@@ -385,7 +385,8 @@ for line in open(listfile, encoding="utf-8"):
         continue
     stem = os.path.splitext(os.path.basename(source))[0]
     stem = "_" + stem if stem[0].isdigit() else stem  # USD prim names can't start with a digit
-    with open(os.path.splitext(source)[0] + ".usda", "w", encoding="utf-8") as out:
+    keep = source.lower().endswith((".chr", ".skin"))  # -keepext, as the importer always passes
+    with open((source if keep else os.path.splitext(source)[0]) + ".usda", "w", encoding="utf-8") as out:
         out.write(TEMPLATE.replace("STEM", stem))
     print("Converted: " + source, flush=True)
 """
@@ -401,7 +402,9 @@ class TestConvertModels(LevelTestCase):
         self.write("objects/old.cgf", "source")
         self.write("objects/old.usda", usda(("old", (0, 0, 0))))  # Unstamped: an older converter
         self.write("objects/broken.cgf", "source")
-        brushes = ["objects/rock.cgf", "objects/fresh.cgf", "%level%/Brush/3.cgf", "objects/old.cgf", "objects/broken.cgf"]
+        self.write("objects/door.chr", "source")  # Written as door.chr.usda
+        brushes = ["objects/rock.cgf", "objects/fresh.cgf", "%level%/Brush/3.cgf", "objects/old.cgf", "objects/broken.cgf",
+                   "objects/door.chr"]
         terrain = terrain_dat_bytes(brushes=brushes, records=[brush_bytes(i, layer=1) for i in range(len(brushes))])
         self.level_pak(terrain, extra={"brush/3.cgf": b"level brush"})
         template = stamped(usda(("STEM", (0, 0, 0))))
@@ -413,7 +416,7 @@ class TestConvertModels(LevelTestCase):
 
     def test_missing_pak_only_and_outdated_models_are_converted(self):
         self.run_import(mode='OBJECTS', converter=self.converter, entities=False, terrain_spacing=None)
-        self.assertEqual(self.brushes(), ["3", "fresh", "old", "rock"])
+        self.assertEqual(self.brushes(), ["3", "door", "fresh", "old", "rock"])
         self.assertTrue(os.path.isfile(os.path.join(self.level_dir, "Brush", "3.cgf")))  # Unpacked next to the pak
         with open(os.path.join(self.game, "objects", "old.usda"), encoding="utf-8") as f:
             self.assertIn(STAMP, f.read())
@@ -431,11 +434,19 @@ class TestConvertModels(LevelTestCase):
         self.run_import(mode='OBJECTS', converter=self.converter, entities=False, terrain_spacing=None)
         self.assertEqual(os.path.getmtime(rock), 2000)
 
+    def test_a_current_skinned_model_is_not_reconverted(self):
+        door = self.write("objects/door.chr.usda", stamped(usda(("door", (0, 0, 0)))))
+        os.utime(os.path.join(self.game, "objects", "door.chr"), (1000, 1000))
+        os.utime(door, (2000, 2000))
+        self.run_import(mode='OBJECTS', converter=self.converter, entities=False, terrain_spacing=None)
+        self.assertEqual(os.path.getmtime(door), 2000)
+        self.assertIn("door", self.brushes())
+
     def test_without_a_converter_says_what_is_missing(self):
         self.run_import(mode='OBJECTS', converter=None, entities=False, terrain_spacing=None)
         self.assertEqual(self.brushes(), ["old", "rock"])  # old.usda is outdated but still imports
         [warning] = [w for w in self.report.warnings if "converter" in w.lower()]
-        self.assertIn("4 models", warning)
+        self.assertIn("5 models", warning)
 
 
 class TestLevelOperator(LevelTestCase):
@@ -487,7 +498,7 @@ class TestLevelOperatorConverts(TestConvertModels):
 
     def test_converts_by_default(self):
         self.import_with()
-        self.assertEqual(self.brushes(), ["3", "fresh", "old", "rock"])
+        self.assertEqual(self.brushes(), ["3", "door", "fresh", "old", "rock"])
 
     def test_option_off_leaves_the_converter_alone(self):
         lookup = self.import_with(convert_models=False)

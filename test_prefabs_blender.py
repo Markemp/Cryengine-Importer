@@ -179,6 +179,19 @@ class TestNestedPrefabImport(BlenderTestCase):
         self.assertEqual('NODES', points[0].modifiers[0].type)
         self.assertEqual((1, 10, 0), tuple(round(v, 4) for v in points[0].data.vertices[0].co))
 
+    def test_a_skinned_model_is_read_from_its_keepext_usda(self):
+        # The converter writes a .chr's model as door.chr.usda (-keepext)
+        os.replace(os.path.join(self.folder.name, "objects", "crate.usda"),
+                   os.path.join(self.folder.name, "objects", "crate.chr.usda"))
+        for name in ("pads.xml",):
+            path = os.path.join(self.folder.name, "Prefabs", name)
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text.replace("objects/crate.cgf", "objects/crate.chr"))
+        self.run_import()
+        self.assertIn("pad_crate", bpy.data.objects)
+
     def test_its_models_are_converted_first(self):
         os.replace(os.path.join(self.folder.name, "objects", "crate.usda"),
                    os.path.join(self.folder.name, "objects", "crate.fixture"))

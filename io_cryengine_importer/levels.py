@@ -84,7 +84,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         return os.path.normpath(os.path.join(basedir, mesh))
 
     def usd_path(placement):
-        return os.path.splitext(model_path(placement))[0] + ".usda"
+        return cry_converter.existing_usda(model_path(placement))
 
     _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report)
 
@@ -148,7 +148,7 @@ def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, 
                       if mesh.lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path)]
         level_pak.extract_entries(level_pak_path, level_only, level_dir)
     def needs_converting(path):
-        usda = os.path.splitext(path)[0] + ".usda"
+        usda = cry_converter.usda_path(path)
         if sources[path].lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path):
             return not os.path.isfile(usda)  # Still in the pak (only unpacked with a converter)
         return cry_converter.conversion_reason(path, usda) is not None

@@ -93,6 +93,22 @@ class TestEditCast(CastTestCase):
         cast.rebuild(report=self.report)
         self.assertEqual(1, len([o for o in bpy.data.objects if o.type == 'ARMATURE']))
 
+    def test_taking_off_the_characters_own_piece_lasts_through_a_rebuild(self):
+        name = self.add()
+        cast.take_off(name, "body")  # The NPC's own shirt, under a new outfit
+        meshes = lambda: sorted(o.name for o in bpy.data.objects if o.type == 'MESH')
+        self.assertEqual(["head"], meshes())
+        self.assertEqual(["body"], self.recipe()["characters"][0]["taken_off"])
+        cast.rebuild(report=self.report)
+        self.assertEqual(["head"], meshes())
+
+    def test_wearing_in_a_taken_off_slot_puts_it_back_in_the_outfit_only(self):
+        name = self.add()
+        cast.take_off(name, "body")
+        cast.wear(name, os.path.join(self.game, "objects/man/body.skin"), slot="body", report=self.report)
+        entry = self.recipe()["characters"][0]
+        self.assertEqual(([], {"body": "objects/man/body.skin"}), (entry.get("taken_off", []), entry["outfit"]))
+
 
 class TestCastOperators(CastTestCase):
     @classmethod
@@ -607,8 +623,8 @@ class TestCutscenes(CastTestCase):
         def converted(converter, chr_path, clips, basedir):
             return [self.write(f"objects/man/man.chr_anim_{os.path.basename(c)[:-4]}.usda", "#usda 1.0\n") for c in clips]
 
-        def action(clip, armature, in_place):
-            made = bpy.data.actions.new(os.path.basename(clip)[:-5])
+        def action(clip, armature, in_place, name):
+            made = bpy.data.actions.new(name)
             made.use_frame_range, made.frame_start, made.frame_end = True, 0, 120
             return made
         with mock.patch("io_cryengine_importer.converter.convert_animations", side_effect=converted) as self.convert, \

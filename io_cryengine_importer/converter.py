@@ -124,6 +124,16 @@ def existing_usda(source):
 MODEL_EXTENSIONS = (".cgf", ".cga", ".chr", ".skin")
 
 
+def model_file(path):
+    """The model at path, or its .cga/.cgf namesake when only that exists (Crysis 3's prefabs name
+    door_a_metal.cgf, shipped as a .cga)."""
+    stem, ext = os.path.splitext(path)
+    other = {".cgf": ".cga", ".cga": ".cgf"}.get(ext.lower())
+    if other and not os.path.isfile(path) and os.path.isfile(stem + other):
+        return stem + other
+    return path
+
+
 def models_to_convert(folders, minimum=MINIMUM_VERSION):
     """The models directly in folders (missing folders skipped) whose .usda is missing or outdated, sorted."""
     todo = []

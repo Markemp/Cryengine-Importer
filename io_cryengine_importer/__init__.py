@@ -1182,6 +1182,12 @@ class VehiclePanel(bpy.types.Panel):
         for key, text in (("steer", "Steer"), ("distance", "Distance")):
             if key in root:
                 self.layout.prop(root, f'["{key}"]', text=text, slider=key == "steer")
+        travel = sorted(k for k in root.keys() if k.startswith("suspension:"))
+        if travel:
+            box = self.layout.column(align=True)
+            box.label(text="Suspension")
+            for key in travel:
+                box.prop(root, f'["{key}"]', text=key.split(":", 1)[1], slider=True)
         for label, yaw, pitch in vehicle_import.turrets(root):
             box = self.layout.column(align=True)
             box.label(text=label)

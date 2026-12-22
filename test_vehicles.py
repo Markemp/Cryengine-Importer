@@ -20,7 +20,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.vehicles import (Turret, VehicleLight, Wheel, VehiclePart, archetype_properties,  # noqa: E402
+from io_cryengine_importer.vehicles import (Suspension, Turret, VehicleLight, Wheel, VehiclePart, archetype_properties,  # noqa: E402
                                             light_defaults, read_vehicle, vehicle_options, vehicle_scripts)
 
 # Crysis 3's AssaultBuggy.xml, cut down
@@ -232,6 +232,31 @@ class TestJointsAndTurrets(unittest.TestCase):
     def test_a_turret_yaws_one_part_and_pitches_another_within_limits(self):
         # A yaw with no limits turns all the way round
         self.assertEqual([Turret("mounted_turret01", (-180.0, 180.0), "mounted_gun01", (-75.0, 30.0))], self.vehicle.turrets)
+
+
+
+SUSPENSION_SCRIPT = """<Vehicle name="Buggy">
+ <Helpers>
+  <Helper name="wheel1_ik" position="0,0,0" part="wheel1"/>
+  <Helper name="arm_term" position="0,0,0" part="arm"/>
+ </Helpers>
+ <Parts><Part name="body" class="Animated"><Parts>
+  <Part name="wheel1" class="SubPartWheel"><SubPartWheel axle="0" rimRadius="0.5" suspLength="0.2"/></Part>
+  <Part name="arm" class="SuspensionPart"><IK target="wheel1" targetHelper="wheel1_ik" mode="rotate" ignoreTargetRotation="1"/></Part>
+  <Part name="damper" class="SuspensionPart"><IK target="arm" targetHelper="arm_term" mode="stretch" ignoreTargetRotation="0"/></Part>
+ </Parts><Animated filename="objects/buggy.cga"/></Part></Parts>
+</Vehicle>"""
+
+
+class TestSuspension(unittest.TestCase):
+    def test_suspension_parts_aim_at_or_stretch_to_their_helpers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "buggy.xml")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(SUSPENSION_SCRIPT)
+            buggy = read_vehicle(path)
+        self.assertEqual([Suspension("arm", "wheel1", "wheel1_ik", "rotate", True),
+                          Suspension("damper", "arm", "arm_term", "stretch", False)], buggy.suspension)
 
 
 if __name__ == "__main__":

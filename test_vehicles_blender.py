@@ -352,6 +352,57 @@ class TestWheels(BlenderTestCase):
         self.assertEqual((0.5, 2.866, 0), self.corner())  # Positive turns left (about +z)
 
 
+
+SUSPENSION_SCRIPT = """<Vehicle name="Buggy">
+ <Helpers>
+  <Helper name="wheel1_ik" position="0,0,0" part="wheel1"/>
+  <Helper name="arm_term" position="0,0,0" part="arm"/>
+ </Helpers>
+ <Parts><Part name="body" class="Animated"><Parts>
+  <Part name="wheel1" class="SubPartWheel"><SubPartWheel axle="0" rimRadius="0.5" suspLength="0.2"/></Part>
+  <Part name="arm" class="SuspensionPart"><IK target="wheel1" targetHelper="wheel1_ik" mode="rotate" ignoreTargetRotation="1"/></Part>
+  <Part name="damper" class="SuspensionPart"><IK target="arm" targetHelper="arm_term" mode="stretch" ignoreTargetRotation="0"/></Part>
+ </Parts><Animated filename="objects/buggy.cga"/></Part></Parts>
+</Vehicle>"""
+
+
+class TestSuspension(BlenderTestCase):
+    """Wheels travel with their suspension sliders; wishbones aim at them and dampers stretch."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        body = ('#usda 1.0\n(\n    defaultPrim = "root"\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n\ndef Xform "root"\n{'
+                + node("body", (0, 0, 0)) + node("wheel1", (1, 0, 0)) + node("wheel1_ik", (1, 0, 0))
+                + node("arm", (0.2, 0, 0)) + node("arm_term", (0.6, 0, 0)) + node("damper", (0.4, 0, 0.5)) + "\n}\n")
+        self.write("objects/buggy.usda", body)
+        script = self.write("Buggy.xml", SUSPENSION_SCRIPT)
+        self.root = import_vehicle(script, "Buggy", self.collection, self.folder.name, ImportReport())
+
+    def pose(self, **sliders):
+        for key, value in sliders.items():
+            self.root[key.replace("__", ":")] = value
+        self.root.update_tag()
+        bpy.context.view_layer.update()
+        return self.root.pose.bones
+
+    def test_the_wheel_travels_and_the_arm_follows(self):
+        self.assertEqual((-0.2, 0.2), (self.root.id_properties_ui("suspension:wheel1").as_dict()["min"],
+                                       self.root.id_properties_ui("suspension:wheel1").as_dict()["max"]))
+        bones = self.pose(suspension__wheel1=0.2)
+        self.assertEqual((1, 0, 0.2), bones["wheel1"].head.to_tuple(3))
+        arm = bones["arm"]
+        self.assertEqual(Vector((0.8, 0, 0.2)).normalized().to_tuple(3), (arm.tail - arm.head).normalized().to_tuple(3))
+
+    def test_the_damper_stretches_to_the_arm(self):
+        bones = self.pose(suspension__wheel1=0.2)
+        self.assertEqual(bones["arm_term"].head.to_tuple(3), bones["damper"].tail.to_tuple(3))
+
+    def test_steering_leaves_the_arm_alone(self):
+        bones = self.pose(steer=30.0)
+        self.assertEqual((1, 0, 0), (bones["arm"].tail - bones["arm"].head).normalized().to_tuple(3))
+
+
 if __name__ == "__main__":
     result = unittest.main(argv=[sys.argv[0]], exit=False).result
     sys.exit(0 if result.wasSuccessful() else 1)

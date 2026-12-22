@@ -1,6 +1,7 @@
 """Crysis 3 vehicles in Blender: the body model with each part on the body node named
 after it (vehicles.py reads the script), on an armature with a bone per moving part, at rest;
-turrets turned, wheels rolled and the front axle steered by sliders on it (limits the game's); their lights,
+turrets turned, wheels rolled, travelling and the front axle steered by sliders on it (limits the game's),
+wishbones aiming at their wheels and dampers stretching; their lights,
 off, switched by group (Headlights, Brake, Reverse, Warning); their paints as material sets."""
 
 import collections
@@ -95,7 +96,9 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     root = bpy.data.objects.new(name, bpy.data.armatures.new(name))
     root[VEHICLE_PROPERTY] = os.path.relpath(script, basedir).replace("\\", "/")
     collection.objects.link(root)
-    bones = _add_bones(root, vehicle.joints, nodes)
+    suspension = [s for s in vehicle.suspension if s.part in nodes and s.helper in nodes and s.target in vehicle.joints]
+    helpers = {s.helper: _moving_parent(s.target, vehicle.joints) if s.ignore_rotation else s.target for s in suspension}
+    bones = _add_bones(root, vehicle.joints, nodes, {s.part: s.helper for s in suspension}, helpers)
     objects = [o for o in body if _base(o.name) not in vehicle.hidden]
     own = list(objects)
     owners = {o: _owner(o.name, parents, bones) for o in objects}
@@ -132,6 +135,7 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
             obj.matrix_world = world
     _add_turrets(root, vehicle.turrets, bones)
     _add_wheels(root, vehicle, bones, owners)
+    _add_suspension(root, suspension, bones)
     for light in vehicle.lights:
         _make_light(light, name, root, collection)
     mtls = collections.Counter(slot.get("mtl") for o in own if o.type == 'MESH'
@@ -146,10 +150,18 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     return root
 
 
-def _add_bones(root, joints, nodes):
+def _moving_parent(part, joints):
+    """The part's parent moving part, None for the body."""
+    return joints.get(part)
+
+
+def _add_bones(root, joints, nodes, aims=None, helpers=None):
     """A bone for each moving part that has a body node, its rest the node's, under its nearest
-    moving ancestor's: {part: bone name}. Edit mode needs the armature in the view layer, which an
-    excluded level layer isn't, so it's linked to the scene meanwhile."""
+    moving ancestor's: {part: bone name}. A part in aims rests pointing at that helper node (a
+    wishbone at its wheel, so tracking it starts from rest); helpers ({node: part it rides, or None})
+    get bones too. Edit mode needs the armature in the view layer, which an excluded level layer
+    isn't, so it's linked to the scene meanwhile."""
+    aims, helpers = aims or {}, helpers or {}
     placed = [part for part in joints if part in nodes]
     if not placed:
         return {}
@@ -167,7 +179,22 @@ def _add_bones(root, joints, nodes):
         while parent is not None and parent not in edit_bones:
             parent = joints.get(parent)
         bone.parent = edit_bones[parent] if parent else None
+        target = nodes[aims[part]].translation if part in aims else None
+        if target is not None and (target - bone.head).length > 1e-4:
+            up = nodes[part].to_3x3().normalized().col[2]
+            bone.tail = target
+            bone.align_roll(up)
+    for helper, part in helpers.items():
+        if helper in edit_bones:
+            continue
+        bone = edit_bones.new(helper)
+        bone.head, bone.tail = (0, 0, 0), (0, BONE_LENGTH / 2, 0)
+        bone.matrix = nodes[helper].normalized()
+        while part is not None and part not in edit_bones:
+            part = joints.get(part)
+        bone.parent = edit_bones[part] if part else None
     bones = {part: edit_bones[part].name for part in placed}
+    bones.update((helper, edit_bones[helper].name) for helper in helpers)
     bpy.ops.object.mode_set(mode='OBJECT')
     bpy.context.view_layer.objects.active = previous
     scene.objects.unlink(root)
@@ -233,11 +260,40 @@ def _add_wheels(root, vehicle, bones, owners):
         _drive(pose, 0, root, "distance", f"{roll / radius}")
         if wheel.axle == front:
             _drive(pose, 2, root, "steer", f"{(1 if axes.col[2].z >= 0 else -1) * math.pi / 180}")
+        if wheel.suspension > 0:
+            key = f"suspension:{wheel.name}"
+            root[key] = 0.0
+            root.id_properties_ui(key).update(min=-wheel.suspension, max=wheel.suspension, subtype='DISTANCE', step=1)
+            _travel(root, bone, key)
 
 
-def _drive(pose_bone, index, root, key, factor):
-    """Drive pose_bone's Euler rotation index by root's slider key times factor."""
-    driver = pose_bone.driver_add("rotation_euler", index).driver
+def _travel(root, bone, key):
+    """Move bone up (+z in the vehicle) by root's slider key."""
+    _drive(root.pose.bones[bone], 2, root, key, "1" if root.data.bones[bone].matrix_local.col[2].z >= 0 else "-1",
+           "location")
+
+
+def _add_suspension(root, suspension, bones):
+    """Wishbones (rotate) track their helper, dampers (stretch) stretch to it. A helper that
+    ignores its target's rotation rides the target's parent and travels with the target's
+    suspension slider: steering and rolling don't swing the arms."""
+    for item in suspension:
+        if item.ignore_rotation and f"suspension:{item.target}" in root:
+            _travel(root, bones[item.helper], f"suspension:{item.target}")
+        pose = root.pose.bones[bones[item.part]]
+        if item.mode == "stretch":
+            constraint = pose.constraints.new('STRETCH_TO')
+            constraint.volume = 'NO_VOLUME'
+            constraint.rest_length = root.data.bones[bones[item.part]].length
+        else:
+            constraint = pose.constraints.new('DAMPED_TRACK')
+            constraint.track_axis = 'TRACK_Y'
+        constraint.target, constraint.subtarget = root, bones[item.helper]
+
+
+def _drive(pose_bone, index, root, key, factor, path="rotation_euler"):
+    """Drive pose_bone's path (Euler rotation) index by root's slider key times factor."""
+    driver = pose_bone.driver_add(path, index).driver
     variable = driver.variables.new()
     variable.targets[0].id, variable.targets[0].data_path = root, f'["{key}"]'
     driver.expression = f"{variable.name} * {factor}"

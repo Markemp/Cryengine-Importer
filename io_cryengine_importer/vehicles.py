@@ -44,6 +44,16 @@ class Vehicle:
     turrets: list = field(default_factory=list)  # [Turret]
     wheels: list = field(default_factory=list)  # [Wheel]
     steer_max: float = STEER_MAX  # How far its steering wheels turn standing still (v0SteerMax), degrees
+    suspension: list = field(default_factory=list)  # [Suspension]
+
+
+@dataclass(frozen=True)
+class Suspension:
+    part: str              # A SuspensionPart (wishbone, damper)
+    target: str            # The part it follows
+    helper: str            # The body node it aims at or stretches to, riding the target
+    mode: str              # rotate (aims) or stretch
+    ignore_rotation: bool  # The helper follows the target's travel, not its turning (a steered, rolling wheel)
 
 
 @dataclass(frozen=True)
@@ -153,7 +163,17 @@ def read_vehicle(path, modification=None, defaults=None):
     movement = next((m for m in root.iter() if m.get("v0SteerMax")), None)
     return Vehicle(root.get("name", ""), body, parts, hidden, paints, _lights(root, defaults or {}),
                    _joints(root), _turrets(root), _wheels(root),
-                   float(movement.get("v0SteerMax")) if movement is not None else STEER_MAX)
+                   float(movement.get("v0SteerMax")) if movement is not None else STEER_MAX, _suspension(root))
+
+
+def _suspension(root):
+    found = []
+    for part in root.iter("Part"):
+        ik = part.find("IK")
+        if part.get("class") == "SuspensionPart" and ik is not None and ik.get("target") and ik.get("targetHelper"):
+            found.append(Suspension(part.get("name", ""), ik.get("target"), ik.get("targetHelper"),
+                                    ik.get("mode", "rotate"), ik.get("ignoreTargetRotation") == "1"))
+    return found
 
 
 def _wheels(root):

@@ -1,0 +1,80 @@
+"""CryEngine vehicles (Crysis 3) from their scripts, Scripts/Entities/Vehicles/Implementations/Xml/<class>.xml (no bpy).
+
+A script's Animated (or Static) element names the body model. A part whose AnimatedJoint
+names a filename puts that model on the body's node named after the part (the VTOL's
+wings, the buggy's rocket pods); a part's SubPart puts its model's geometryname node, or
+the whole model when it names none, there too (wheels, wishbones, dampers). A
+Modification sets attributes on the elements its Elems' idRef name, after its parent
+modification's; a Paint names a material. Lights, seats, physics and destroyed models
+are left out; parts are at rest (no wheel turning, suspension IK or turret aiming)."""
+
+from dataclasses import dataclass, field
+import glob
+import os
+from typing import Optional
+import xml.etree.ElementTree as ET
+
+SCRIPTS = ("Scripts", "Entities", "Vehicles", "Implementations", "Xml")
+
+
+@dataclass(frozen=True)
+class VehiclePart:
+    name: str                # The part, and the body node it sits on
+    model: str               # Game-relative model path
+    geometry: Optional[str]  # The node of the model to take; None for the whole model
+
+
+@dataclass(frozen=True)
+class Vehicle:
+    name: str
+    body: Optional[str]                         # Game-relative body model
+    parts: list = field(default_factory=list)   # [VehiclePart]
+    hidden: set = field(default_factory=set)    # Body nodes the game hides (isHidden)
+    paints: dict = field(default_factory=dict)  # Paint name -> material path
+
+
+def vehicle_scripts(basedir):
+    """{vehicle class (lower case): script path} for the game's vehicle scripts. An
+    entity's class is its script's root name."""
+    scripts = {}
+    for path in sorted(glob.glob(os.path.join(basedir, *SCRIPTS, "*.xml"))):
+        try:
+            name = ET.parse(path).getroot().get("name")
+        except (OSError, ET.ParseError):
+            continue
+        if name:
+            scripts[name.lower()] = path
+    return scripts
+
+
+def read_vehicle(path, modification=None):
+    """The vehicle a script describes, with the named modification (any case) applied."""
+    root = ET.parse(path).getroot()
+    _modify(root, modification)
+    body, parts, hidden = None, [], set()
+    for part in root.iter("Part"):
+        name = part.get("name", "")
+        if part.get("isHidden") == "1":
+            hidden.add(name)
+        for element in part:
+            model = element.get("filename")
+            if element.tag in ("Animated", "Static") and body is None:
+                body = model or None
+            elif element.tag in ("AnimatedJoint", "SubPart") and model:
+                parts.append(VehiclePart(name, model, element.get("geometryname") or None))
+    paints = {p.get("name"): p.get("material") for p in root.iter("Paint") if p.get("name") and p.get("material")}
+    return Vehicle(root.get("name", ""), body, parts, hidden, paints)
+
+
+def _modify(root, name, depth=0):
+    if not name or depth > 8:
+        return
+    modification = next((m for m in root.iter("Modification") if (m.get("name") or "").lower() == name.lower()), None)
+    if modification is None:
+        return
+    _modify(root, modification.get("parent"), depth + 1)
+    by_id = {e.get("id"): e for e in root.iter() if e.get("id")}
+    for elem in modification.iter("Elem"):
+        target = by_id.get(elem.get("idRef"))
+        if target is not None and elem.get("name"):
+            target.set(elem.get("name"), elem.get("value", ""))

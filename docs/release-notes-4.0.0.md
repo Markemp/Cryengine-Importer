@@ -18,8 +18,13 @@
 
 - Several mechs in one scene, two of a kind included, each in its own collection with its own paint.
 - Clips import as actions, with root motion kept on the action and an **In Place** option; additive clips (hit reactions, the King Crab's claws) play on a *Combine* strip.
+- **Weapon recoil**: each weapon's fire clip comes in as an action of the mech (`<part>_fire`, e.g. `osr_left_arm_upperarm_ac10_bh1_fire`), its moving barrels on hidden bones of the mech's own skeleton, so walking and firing share one NLA. Needs the mech's `body` folder converted with `-anim`; parts converted without it are listed in the import report.
 - IK controls with an IK / Animation switch, **Snap IK to Animation** and **Bake Path Speed** for walking along a curve.
 - Fixes: arm parts out of place (#33), weapons left on the ground (#43), the Crusader's window material (#37), shading on the Battlemaster's arms (#27), the Annihilator's neck and weapons (#35).
+
+## Assets
+
+- Animated `.cga` models (Crysis 3 doors and machines, MWO weapons) converted with `-anim` come in as an armature with their `.anm` clips as actions, named after the clip (`opening`, `rotation`). The armature takes the model's name.
 
 ## Materials
 

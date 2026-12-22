@@ -64,7 +64,7 @@ def is_additive_clip(name):
     return "additive" in name.lower()
 
 
-_WALK_FWD = re.compile(r'_anim_walk_fwd(\.\d+)?$', re.IGNORECASE)
+_WALK_FWD = re.compile(r'(^|_anim_)walk_fwd(\.\d+)?$', re.IGNORECASE)
 
 
 def orient_travels(travels):
@@ -402,9 +402,20 @@ def discover_animation_files(directory, skeleton_name):
     return keepext or sorted(glob.glob(os.path.join(directory, f"{skeleton_name}_anim_*.usda")))
 
 
-def import_animation(anim_file, main_armature, in_place=False):
+def clip_name(anim_file, model):
+    """A clip file's clip: <model>_anim_<clip>.usda (or <model>.chr_anim_) without the model;
+    another skeleton's file keeps its whole name."""
+    stem = os.path.splitext(os.path.basename(anim_file))[0]
+    for prefix in (f"{model}.chr_anim_", f"{model}_anim_"):
+        if stem.lower().startswith(prefix.lower()):
+            return stem[len(prefix):]
+    return stem
+
+
+def import_animation(anim_file, main_armature, in_place=False, name=None):
     """Import a single animation USDA, extract the Action, assign it to the
-    main armature, and clean up the imported skeleton.
+    main armature, and clean up the imported skeleton. The Action is named `name`,
+    else after the file (other steps find clips by file name).
     Returns the Action, or None on failure.
     """
     print(f"Importing animation: {anim_file}")
@@ -440,8 +451,7 @@ def import_animation(anim_file, main_armature, in_place=False):
                           get_usd_start_rotation(anim_file), clip_is_additive(anim_file))
 
     # Rename action from USD prim name to filename-derived name
-    action_name = os.path.splitext(os.path.basename(anim_file))[0]
-    action.name = action_name
+    action.name = name or os.path.splitext(os.path.basename(anim_file))[0]
     action.use_fake_user = True
     # Give the action its own range so the Action Editor and NLA strips know
     # the clip's length independently of the scene range.
@@ -615,9 +625,9 @@ def orient_root_travel(actions, anim_files):
         by_name[name]["root_travel"] = travel
 
 
-def import_all_animations_from_files(anim_files, main_armature, in_place=False):
-    """Import a list of animation USDA files.
-    Returns a list of imported Actions.
+def import_all_animations_from_files(anim_files, main_armature, in_place=False, model=None):
+    """Import a list of animation USDA files; with `model`, each Action is named after its clip
+    (clip_name). Returns a list of imported Actions.
     """
     if not anim_files:
         print("No animation files to import")
@@ -626,7 +636,8 @@ def import_all_animations_from_files(anim_files, main_armature, in_place=False):
     print(f"Importing {len(anim_files)} animation files")
     actions = []
     for anim_file in anim_files:
-        action = import_animation(anim_file, main_armature, in_place)
+        action = import_animation(anim_file, main_armature, in_place,
+                                  clip_name(anim_file, model) if model else None)
         if action:
             actions.append(action)
     orient_root_travel(actions, anim_files)

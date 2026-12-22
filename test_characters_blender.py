@@ -583,6 +583,18 @@ def Xform "male"
 """
 
 
+class TestAssetImport(CharacterTestCase):
+    def test_the_armature_and_its_clips_take_the_models_names(self):
+        """An animated .cga's armature (the converter's "Skeleton") and its <model>_anim_<clip>.usda clips."""
+        path = self.write("objects/drill/drill.usda", skeleton_usda("drill", BODY_JOINTS, weighted="Root/Hips"))
+        self.write("objects/drill/drill_anim_walk.usda", body_clip_usda())
+
+        Cryengine_Importer.import_asset(path)
+
+        self.assertEqual([a.name for a in self.armatures()], ["drill Armature"])  # The mesh is "drill"
+        self.assertIn("walk", bpy.data.actions)
+
+
 class AnimationTestCase(CharacterTestCase):
     def setUp(self):
         super().setUp()

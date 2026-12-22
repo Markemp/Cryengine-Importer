@@ -399,6 +399,20 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
         self.assertEqual([os.path.normpath(f) for f in anim_files], [os.path.normpath(opening), os.path.normpath(rotation)])
 
 
+class TestClipName(unittest.TestCase):
+    def test_is_the_file_name_without_the_model(self):
+        from io_cryengine_importer.animations import clip_name
+        self.assertEqual(clip_name(os.path.join("x", "drill_anim_opening.usda"), "drill"), "opening")
+        self.assertEqual(clip_name("kingcrab.chr_anim_walk_fwd.usda", "kingcrab"), "walk_fwd")
+        self.assertEqual(clip_name("skeleton_anim_idle.usda", "man"), "skeleton_anim_idle")  # another skeleton's
+
+    def test_asset_name_is_the_model_without_its_extensions(self):
+        from io_cryengine_importer.Cryengine_Importer import asset_name
+        self.assertEqual(asset_name(os.path.join("x", "drill.usda")), "drill")
+        self.assertEqual(asset_name("kingcrab.chr.usda"), "kingcrab")
+        self.assertEqual(asset_name("body.skin.usda"), "body")
+
+
 class TestRetargetKeys(unittest.TestCase):
     """Animation keys are relative to the animation skeleton's rest pose; the
     mech skeleton has the same joint positions but re-aimed/un-rolled bones.
@@ -648,6 +662,7 @@ class TestOrientTravels(unittest.TestCase):
 
     def test_reimported_walk_fwd_still_counts(self):
         from io_cryengine_importer.animations import orient_travels
+        self.assertVec(orient_travels({"walk_fwd": (-8, 0, 0)})["walk_fwd"], (0, 8, 0))  # Asset import's names
         out = orient_travels({"raven_anim_walk_fwd.001": (-8, 0, 0)})
         self.assertVec(out["raven_anim_walk_fwd.001"], (0, 8, 0))
 

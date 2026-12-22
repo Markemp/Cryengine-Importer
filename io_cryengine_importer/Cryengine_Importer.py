@@ -621,6 +621,13 @@ def import_light(object):
     obj.matrix_world = matrix
     return obj
 
+def asset_name(filepath):
+    """The model a converted file is of: drill.usda, kingcrab.chr.usda → drill, kingcrab."""
+    name = os.path.splitext(os.path.basename(filepath))[0]
+    return name[:-4] if name.lower().endswith((".chr", ".cga", ".cgf")) else \
+        name[:-5] if name.lower().endswith(".skin") else name
+
+
 def import_asset_geometry(filepath):
     """Import geometry only (no animations)."""
     print("Import Asset.  File: " + filepath)
@@ -628,6 +635,10 @@ def import_asset_geometry(filepath):
     constants.basedir = get_base_dir(filepath)
     constants.texture_extension = ".dds"
     objects = import_geometry(filepath, constants.basedir) or []
+    for obj in objects:
+        if obj.type == 'ARMATURE':  # Not the converter's "Skeleton"; a .cga's root mesh may hold the name
+            name = asset_name(filepath)
+            obj.name = name if name not in bpy.data.objects else f"{name} Armature"
     for obj in objects:
         if obj.type == 'MESH' and obj.name.lower().startswith(instancing.HELPER_PREFIXES):
             obj.hide_set(True)  # Kept, as a single asset may be imported to edit, but never drawn
@@ -691,7 +702,7 @@ def import_asset(filepath, import_animations=True):
     if import_animations:
         anim_files, armature = discover_asset_animations(filepath, objects)
         if anim_files:
-            animations.import_all_animations_from_files(anim_files, armature)
+            animations.import_all_animations_from_files(anim_files, armature, model=asset_name(filepath))
 
     return {'FINISHED'}
 

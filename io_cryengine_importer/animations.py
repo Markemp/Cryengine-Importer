@@ -471,6 +471,12 @@ SAME_REST = 1e-9  # |w| this close to 1: the rest orientations match and the key
 _BONE_PATH = re.compile(r'^pose\.bones\["(.+)"\]\.(location|rotation_quaternion)$')
 
 
+def action_fcurves(action):
+    """Every F-curve of a (layered, Blender 5) action."""
+    return [fc for layer in action.layers for strip in layer.strips
+            for bag in strip.channelbags for fc in bag.fcurves]
+
+
 def _bone_curves(action):
     """{(bone, 'location' | 'rotation_quaternion'): {array_index: fcurve}}"""
     curves = {}

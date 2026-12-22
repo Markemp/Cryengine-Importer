@@ -31,7 +31,7 @@ import bpy.utils
 import mathutils
 
 from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
-from . import dataforge, instancing, material_sets, mwo_paints, sc_containers, sc_entities, sc_ship_import
+from . import dataforge, instancing, material_sets, mwo_paints, part_clips, sc_containers, sc_entities, sc_ship_import
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -310,6 +310,7 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, armature, report=
     cry_xml = CryXmlSerializer()
     geometry = cry_xml.read_file(cdf_file)
     body_mtl = os.path.relpath(os.path.join(bodydir, mechname + "_body.mtl"), basedir).replace("\\", "/")
+    parts_with_clips = []
     for geo in geometry.iter("Attachment"):
         if not geo.attrib["AName"] == "cockpit":
             print("Importing " + geo.attrib["AName"])
@@ -358,15 +359,21 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, armature, report=
                 continue
             if report is not None:
                 report.add_imported(aname)
-            # Delete component's imported skeleton (redundant — we use the main armature)
-            component_armatures = [obj for obj in obj_objects if obj.type == 'ARMATURE']
-            for obj in component_armatures:
-                bpy.data.objects.remove(obj, do_unlink=True)
-
             # Root mesh = the attachment's own geometry; it goes on the bone.
             binding_stem = os.path.splitext(os.path.basename(binding))[0]
             root = mesh_objects[utilities.select_root_mesh(
                 [(o.name, d) for o, d in zip(mesh_objects, depths)], [aname, binding_stem])]
+
+            # A part converted with -anim comes with its own armature and clips (weapon recoil): keep
+            # what its clips need, then delete it (redundant: the parts go on the main armature).
+            component_armatures = [obj for obj in obj_objects if obj.type == 'ARMATURE']
+            if component_armatures:
+                parts_with_clips.append(part_clips.record(component_armatures[0], mesh_objects, root,
+                                                          file_space[root], bonename, binding))
+            elif report is not None and cry_converter.anm_clips(os.path.splitext(binding)[0] + ".cga"):
+                report.add_warning(f"{aname}: its .anm clips need converting with -anim (converter 2.2)")
+            for obj in component_armatures:
+                bpy.data.objects.remove(obj, do_unlink=True)
             root.matrix_world = mathutils.Matrix.Identity(4)  # Clear residual USD transform
             root.rotation_mode = 'QUATERNION'
             root.parent = armature
@@ -400,6 +407,9 @@ def import_mech_geometry(cdf_file, basedir, bodydir, mechname, armature, report=
                 utilities.assign_submaterials(obj, constants.materials, constants.materials.get(materialname))
                 material_sets.record_slots(obj, body_mtl, constants.materials)
                 obj.select_set(False)
+    # Weapon recoil: the parts' keyed nodes as bones of the mech, their clips as its actions
+    for action in part_clips.add(armature, parts_with_clips):
+        print(f"Part clip: {action.name}")
 
 def process_bonename(geo, aname):
     if aname in constants.bad_bonename_map:

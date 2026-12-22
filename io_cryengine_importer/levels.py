@@ -60,7 +60,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         data = files.terrain
         header = terrain_dat.read_header(data)
         tables = terrain_dat.read_tables(data)
-        records = terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header))
+        records = terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header), header.version)
         placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
         square = region_square(region_centre, region_radius, header)
         grids = _terrain_grids(data, tables, header, terrain_spacing, square) if terrain_spacing else None

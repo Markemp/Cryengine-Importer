@@ -57,6 +57,15 @@ class TestLeafHeights(unittest.TestCase):
         self.assertEqual(holes.tolist(), [[False, False], [True, False]])
 
 
+    def test_whole_samples_are_offset_plus_sample_times_range(self):
+        samples = struct.pack("<4H", 0, 65535, 15, 32768)  # 15: no longer a hole
+        plain = TerrainLeaf(bounds=(0, 0, 0, 64, 64, 100), offset=12.5, range=300 / 65535, size=2,
+                            samples=samples, surface_types=(0,), packed=False)
+        heights, holes = leaf_heights(plain)
+        np.testing.assert_allclose(heights, [[12.5, 312.5], [12.5 + 15 * 300 / 65535, 12.5 + 32768 * 300 / 65535]], atol=1e-3)
+        self.assertFalse(holes.any())
+
+
 class TestHeightGrid(unittest.TestCase):
     def test_one_sector_resampled_bilinearly(self):
         # 3 x 3 samples over 64 m: 32 m apart. A 16 m grid puts points halfway between.

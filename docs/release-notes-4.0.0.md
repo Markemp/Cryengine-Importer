@@ -9,7 +9,7 @@
 
 ## New importers
 
-- **Cryengine Level** (`level.pak`): brushes, vegetation, mission entities, lights and terrain, read straight from the pak. Big levels use Geometry Nodes instances, and a region radius brings in only part of a map.
+- **Cryengine Level** (`level.pak`): brushes, vegetation, mission entities, lights and terrain, read straight from the pak. Big levels use Geometry Nodes instances, and a region radius brings in only part of a map. Crysis 3 levels work too.
 - **Cryengine Character** (`.cdf`, `.skin`, `.chr`): one armature with its skins and nested characters, KCD2 facial poses as shape keys.
 - **Cryengine Character Animations**: pick a character's animation databases and folders of loose clips; the add-on converts and imports them as actions, facial clips on the head's shape keys.
 - **Star Citizen Ship** (`Game2.dcb`): any of the 859 ships and ground vehicles, with its default loadout, paints, landing gear, interiors and lights.
@@ -53,7 +53,7 @@
 ## Known limits
 
 - Mech and Asset imports need the models converted beforehand.
-- Level terrain has no materials yet; decals, roads and water volumes aren't imported.
+- Level terrain has no materials yet; decals, roads and water volumes aren't imported. Crysis 3 levels miss their merged-mesh vegetation (probably grass and foliage).
 - Star Citizen planets aren't imported; layer-blended materials show their first layer only.
 - MWO materials can look too shiny (the game's older specular model).
 - Converting runs on Windows only.

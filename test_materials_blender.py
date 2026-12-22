@@ -29,6 +29,32 @@ def wall(shader="Illum", flags="%BLENDLAYER%BLENDLAYER_BLENDALONGZ"):
  </Textures><PublicParams BlendFactor="8" BlendFalloff="32" BlendLayer2Tiling="2"/></Material>""")
 
 
+class TestMonitor(unittest.TestCase):
+    """Monitor (Crysis 3 screens, MWO neon signs): the diffuse image as is, lit from within."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        path = os.path.join(self.folder.name, "objects/props/chair_display.dds")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_the_screen_shows_its_image_with_emission_strength_one(self):
+        xml = ET.fromstring("""<Material Name="display" Shader="Monitor" Diffuse="0.46,0.46,0.46" GlowAmount="2">
+ <Textures><Texture Map="Diffuse" File="objects/props/chair_display.tif"/></Textures></Material>""")
+        material = bpy.data.materials.new("display")
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/props/chair.mtl", ".dds"))
+        bsdf = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        image = bsdf.inputs['Emission Color'].links[0].from_node
+        self.assertEqual("chair_display.dds", os.path.basename(image.image.filepath))
+        self.assertEqual(image, bsdf.inputs['Base Color'].links[0].from_node)
+        self.assertEqual(1.0, bsdf.inputs['Emission Strength'].default_value)
+
+
 class TestBlendLayer(unittest.TestCase):
     def setUp(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)

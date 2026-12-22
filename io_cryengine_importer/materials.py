@@ -305,7 +305,7 @@ def create_nodraw_shader_material(material_xml, material, file_extension):
                 
     return shaderPrincipledBSDF  # Return the shader node for consistency
 
-PBR_SHADERS = {"mech", "mechcockpit", "illum"}
+PBR_SHADERS = {"mech", "mechcockpit", "illum", "monitor"}
 DETAIL_SCALE = 1 / 0.012  # The base diffuse sits near 0.012 linear; this brings it to about 1 so the paint keeps its color
 
 
@@ -421,7 +421,8 @@ def _multiply(tree, color_socket, color, location):
 def build_material(material, info, file_extension, paint=None):
     """A Principled material from the .mtl: Metallic 0 (MWO is spec/gloss),
     the spec map as IOR and tint, gloss in spec alpha as roughness, rebuilt
-    normals, ALPHAGLOW emission and, for painted materials, the mech's paint."""
+    normals, ALPHAGLOW emission and, for painted materials, the mech's paint. Screens (UI images,
+    and Monitor materials: Crysis 3 screens, MWO neon signs) show their image as is, lit from within."""
     tree = material.node_tree
     tree.nodes.clear()
     bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {'Metallic': 0.0, 'Roughness': 0.5}, location=(300, 300))
@@ -433,8 +434,8 @@ def build_material(material, info, file_extension, paint=None):
             diffuse = _screen_image(tree, textures["Diffuse"], file_extension)
         else:
             diffuse = _image(tree, textures["Diffuse"], file_extension, 'sRGB', (-900, 600))
-        if utilities.ui_element_name(textures["Diffuse"]):
-            # A cockpit screen: it shows its UI image as is, lit from within.
+        if utilities.ui_element_name(textures["Diffuse"]) or info.shader == "monitor":
+            # Monitor's grain, interlacing and wobble are runtime effects, and GlowAmount feeds bloom: left out
             base = diffuse.outputs['Color']
             tree.links.new(base, bsdf.inputs['Emission Color'])
             bsdf.inputs['Emission Strength'].default_value = 1.0

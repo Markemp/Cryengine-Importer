@@ -46,16 +46,33 @@ def model(*nodes):
     return f'#usda 1.0\n(\n    defaultPrim = "root"\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n\ndef Xform "root"\n{{{body}\n}}\n'
 
 
+ARCHETYPES = """<EntityPrototypeLibrary Name="c3_vehicles">
+ <EntityPrototype Name="Land.Buggy_unarmed" Id="{b}" Library="c3_vehicles" Class="Buggy">
+  <Properties Modification="unarmed" Paint=""/>
+ </EntityPrototype>
+</EntityPrototypeLibrary>"""
+
+
+def write_vehicle(game):
+    """A Buggy vehicle script, its models and an unarmed archetype under the game folder; the script's path."""
+    def write(name, text):
+        path = os.path.join(game, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+    write("objects/buggy.usda", model(("body", (0, 0, 0), True), ("monitor", (0, 1, 1), True),
+                                      ("wheel1", (1, 2, 0), False), ("pods", (0, 0, 1), False), ("gone", (0, 0, 2), False)))
+    write("objects/tire.usda", model(("wheel", (5, 5, 5), True), ("damper", (0, 0, 0), True)))
+    write("objects/pods.usda", model(("pod", (0.5, 0, 0), True)))
+    write("Libs/EntityArchetypes/c3_vehicles.xml", ARCHETYPES)
+    return write("Scripts/Entities/Vehicles/Implementations/Xml/Buggy.xml", SCRIPT)
+
+
 class TestImportVehicle(BlenderTestCase):
     def setUp(self):
         super().setUp()
-        os.makedirs(os.path.join(self.folder.name, "objects"))
-        self.script = self.write("Buggy.xml", SCRIPT)
-        self.write("objects/buggy.usda", model(("body", (0, 0, 0), True), ("monitor", (0, 1, 1), True),
-                                               ("wheel1", (1, 2, 0), False), ("pods", (0, 0, 1), False),
-                                               ("gone", (0, 0, 2), False)))
-        self.write("objects/tire.usda", model(("wheel", (5, 5, 5), True), ("damper", (0, 0, 0), True)))
-        self.write("objects/pods.usda", model(("pod", (0.5, 0, 0), True)))
+        self.script = write_vehicle(self.folder.name)
         self.report = ImportReport()
 
     def build(self, **options):
@@ -91,6 +108,21 @@ class TestImportVehicle(BlenderTestCase):
         self.assertEqual(sorted(os.path.normpath(os.path.join(self.folder.name, "objects", f))
                                 for f in ("buggy.cga", "pods.cgf", "tire.cga", "missing.cgf")),
                          sorted(vehicle_sources(self.script, self.folder.name)))
+
+
+
+class TestImportVehicleScript(BlenderTestCase):
+    """The Prefab importer takes a vehicle script, to import that vehicle alone."""
+
+    def test_the_vehicle_in_a_collection_of_its_name(self):
+        import io_cryengine_importer as addon
+        addon.register()
+        self.addCleanup(addon.unregister)
+        script = write_vehicle(self.folder.name)
+        result = bpy.ops.import_scene.prefab(filepath=script, convert_models=False, auto_save_file=False)
+        self.assertEqual({'FINISHED'}, result)
+        root = bpy.data.collections["Buggy"].objects["Buggy"]
+        self.assertIn("pod", {o.name.split(".")[0] for o in root.children_recursive})  # No modification
 
 
 if __name__ == "__main__":

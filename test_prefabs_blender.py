@@ -209,6 +209,16 @@ class TestNestedPrefabImport(BlenderTestCase):
             self.assertEqual('ARMATURE', guard.type)
             self.assertEqual((2, 10, 0), guard.matrix_world.translation.to_tuple(4))  # Under the reference at (0, 10, 0)
 
+    def test_a_vehicle_entity_is_built_from_its_script(self):
+        from test_vehicles_blender import write_vehicle
+        write_vehicle(self.folder.name)
+        self.write("Prefabs/pads.xml", PADS_LIBRARY.replace(
+            "</Objects>", '<Object Type="Entity" Name="turret" Id="{v}" EntityClass="Buggy" Pos="2,0,0"/></Objects>'))
+        self.run_import()
+        turret = bpy.data.objects["turret"]
+        self.assertEqual((2, 10, 0), turret.matrix_world.translation.to_tuple(4))  # Under the reference at (0, 10, 0)
+        self.assertIn("pod", {o.name.split(".")[0] for o in turret.children_recursive})
+
     def test_its_models_are_converted_first(self):
         os.replace(os.path.join(self.folder.name, "objects", "crate.usda"),
                    os.path.join(self.folder.name, "objects", "crate.fixture"))

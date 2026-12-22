@@ -19,7 +19,8 @@ from typing import Optional
 
 import bpy
 
-from . import collections, constants, conversion, converter as cry_converter, instancing, mission, sc_entities, utilities
+from . import (collections, constants, conversion, converter as cry_converter, instancing, mission, sc_entities, utilities,
+               vehicle_import)
 from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
@@ -78,6 +79,7 @@ def _parse_object(elem):
         scale=_parse_vec(elem.attrib.get("Scale")),
         properties=properties,
         children=children,
+        archetype=elem.attrib.get("Archetype"),
     )
 
 
@@ -316,6 +318,9 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
     sources = sorted({s for _, placements, _ in flattened for p in placements for s in (
         instancing.character_sources(p.mesh.replace("\\", "/"), basedir) if instancing.is_character(p)
         else [_model_path(basedir, p.mesh)])})
+    scripts, archetypes = vehicle_import.catalogue(basedir)
+    sources += vehicle_import.entity_sources([parsed for _, _, others in flattened for parsed, _, _ in others
+                                              if vehicle_import.is_vehicle(parsed, scripts)], scripts, archetypes, basedir)
     conversion.convert_models([s for s in sources if cry_converter.conversion_reason(
         s, cry_converter.usda_path(s), minimum)], basedir, converter, report, minimum)
     instances = use_instances('AUTO', sum(len(placements) for _, placements, _ in flattened))
@@ -355,6 +360,11 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
                 group_objects[parsed.id] = (obj, world)
             elif parsed.type == "Entity" and parsed.entity_class in _LIGHT_ENTITY_CLASSES:
                 obj = _make_light(parsed, lights_coll, report)
+            elif vehicle_import.is_vehicle(parsed, scripts):
+                obj = vehicle_import.place_vehicle(parsed, world, scripts, archetypes, prefab_coll, basedir, report)
+                if obj is None:
+                    continue
+                report.add_imported(parsed.name)
             elif parsed.type == "Entity":
                 report.add_skipped(parsed.name, f"Entity class not supported: {parsed.entity_class}")
                 continue

@@ -32,6 +32,7 @@ import mathutils
 
 from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
 from . import conversion, dataforge, instancing, material_sets, mwo_paints, part_clips, sc_containers, sc_entities, sc_ship_import
+from . import vehicle_import, vehicles
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -48,11 +49,11 @@ def strip_slash(line_split):
     return False
 
 def get_base_dir(filepath):
-    """The game root: the parent of the nearest 'Objects', 'Prefabs' or 'ObjectContainers'
-    (Star Citizen) directory above filepath, or None if there isn't one."""
+    """The game root: the parent of the nearest 'Objects', 'Prefabs', 'ObjectContainers'
+    (Star Citizen) or 'Scripts' (vehicle scripts) directory above filepath, or None if there isn't one."""
     dirpath = os.path.abspath(os.path.dirname(filepath) if os.path.isfile(filepath) else filepath)
     while True:
-        if os.path.basename(dirpath).lower() in ('objects', 'prefabs', 'objectcontainers'):
+        if os.path.basename(dirpath).lower() in ('objects', 'prefabs', 'objectcontainers', 'scripts'):
             return os.path.dirname(dirpath)
         parent = os.path.dirname(dirpath)
         if parent == dirpath:  # reached the drive root
@@ -1038,6 +1039,11 @@ def import_prefab(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     minimum = (cry_converter.SC_MINIMUM_VERSION if os.path.isfile(os.path.join(basedir, "Game2.dcb"))
                else cry_converter.MINIMUM_VERSION)
     converter = converter_command(context, report, minimum=minimum) if convert_models else None
+    if vehicles.is_vehicle_script(path):  # Crysis 3: Scripts/Entities/Vehicles/Implementations/Xml/<class>.xml
+        name = vehicle_import.import_vehicle_script(path, basedir, report, converter=converter, minimum=minimum)
+        if auto_save_file and name is not None:
+            save_file(path)
+        return report
     dcb_path = os.path.join(basedir, "Game2.dcb")
     dcb = dataforge.open_dataforge(dcb_path) if os.path.isfile(dcb_path) else None
     try:

@@ -25,7 +25,8 @@ import os
 import bpy
 import numpy as np
 
-from . import conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat
+from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat,
+               vehicle_import)
 from .collections import _find_layer_collection
 from .placements import Placement, flatten, in_region, placements_from_terrain, region_square, use_instances
 from .prefabs import _make_light, override_mtl_path
@@ -88,7 +89,11 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     def usd_path(placement):
         return cry_converter.existing_usda(model_path(placement))
 
-    _convert_models(placements + [p for p, _ in cover], model_path, level_pak_path, level_dir, basedir, converter, report)
+    scripts, archetypes = vehicle_import.catalogue(basedir) if others else ({}, {})
+    vehicles = [other for other in others if vehicle_import.is_vehicle(other[0], scripts)]
+    others = [other for other in others if not vehicle_import.is_vehicle(other[0], scripts)]
+    _convert_models(placements + [p for p, _ in cover], model_path, level_pak_path, level_dir, basedir, converter, report,
+                    extra=vehicle_import.entity_sources([v[0] for v in vehicles], scripts, archetypes, basedir))
 
     root = _new_collection(level, bpy.context.scene.collection)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
@@ -126,6 +131,12 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     if others:
         _add_lights_and_report_others(others, target, report)
 
+    # Vehicles and characters first: each is a USD import, which slows with every object already in the scene
+    for parsed, matrix, _ in vehicles:
+        root_object = vehicle_import.place_vehicle(parsed, matrix, scripts, archetypes,
+                                                   _layer_collection(target, parsed.layer)[0], basedir, report)
+        if root_object is not None:
+            report.add_imported(parsed.name)
     missing = []
     # Characters first: each is a USD import, which slows with every object already in the scene (6 s vs 0.2 s)
     for collection, kind_placements in targets.values():
@@ -168,7 +179,7 @@ def _ground_cover(level_pak_path, tables, square):
     return cover
 
 
-def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report):
+def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report, extra=()):
     """Convert the placed models whose .usda is missing or outdated, in one converter
     run, first unpacking the level's own models from the pak (see
     conversion.convert_models). Failures import with their old .usda, or as boxes."""
@@ -179,6 +190,8 @@ def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, 
                 sources.setdefault(path, os.path.relpath(path, basedir).replace("\\", "/"))
         else:
             sources.setdefault(model_path(placement), placement.mesh.replace("\\", "/"))
+    for path in extra:
+        sources.setdefault(path, os.path.relpath(path, basedir).replace("\\", "/"))
     if converter:
         level_only = [os.path.relpath(path, level_dir) for path, mesh in sources.items()
                       if mesh.lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path)]

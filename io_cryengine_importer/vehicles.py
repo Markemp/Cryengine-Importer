@@ -47,6 +47,41 @@ def vehicle_scripts(basedir):
     return scripts
 
 
+def is_vehicle_script(path):
+    """Whether the file is a vehicle script (its root is <Vehicle>)."""
+    try:
+        for _, element in ET.iterparse(path, events=("start",)):
+            return element.tag == "Vehicle"
+    except (OSError, ET.ParseError):
+        return False
+    return False
+
+
+def archetype_properties(folder):
+    """{<library>.<prototype> (lower case): its Properties attributes} from the entity archetype
+    libraries in folder (Libs/EntityArchetypes), or {} if there is no such folder."""
+    found = {}
+    for path in sorted(glob.glob(os.path.join(folder, "*.xml"))):
+        try:
+            root = ET.parse(path).getroot()
+        except (OSError, ET.ParseError):  # Binary (CryXmlB) libraries hold no vehicles
+            continue
+        for prototype in root.iter("EntityPrototype"):
+            properties = prototype.find("Properties")
+            key = f"{root.get('Name', '')}.{prototype.get('Name', '')}".lower()
+            found[key] = dict(properties.attrib) if properties is not None else {}
+    return found
+
+
+def vehicle_options(properties, archetype, archetypes):
+    """(modification, paint) of a vehicle entity, None for either it doesn't set: its
+    archetype's when it has one (Crysis 3's vehicle entities carry no properties of their
+    own), else its own properties'."""
+    if archetype:
+        properties = archetypes.get(archetype.lower(), {})
+    return properties.get("Modification") or None, properties.get("Paint") or None
+
+
 def read_vehicle(path, modification=None):
     """The vehicle a script describes, with the named modification (any case) applied."""
     root = ET.parse(path).getroot()

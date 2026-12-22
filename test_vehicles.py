@@ -20,7 +20,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.vehicles import VehiclePart, read_vehicle, vehicle_scripts  # noqa: E402
+from io_cryengine_importer.vehicles import (VehiclePart, archetype_properties, read_vehicle, vehicle_options,  # noqa: E402
+                                            vehicle_scripts)
 
 # Crysis 3's AssaultBuggy.xml, cut down
 BUGGY = """<Vehicle name="AssaultBuggy" actionMap="">
@@ -93,6 +94,36 @@ class TestVehicleScripts(VehicleTestCase):
 
     def test_no_scripts(self):
         self.assertEqual({}, vehicle_scripts(os.path.join(self.folder.name, "nowhere")))
+
+
+
+class TestVehicleOptions(unittest.TestCase):
+    ARCHETYPES = """<EntityPrototypeLibrary Name="c3_vehicles">
+ <EntityPrototype Name="Land_Vehicles.Assault_Buggy_unarmed" Id="{543FD797}" Library="c3_vehicles" Class="AssaultBuggy">
+  <Properties Modification="unarmed" Paint="" material=""><Physics/></Properties>
+ </EntityPrototype>
+</EntityPrototypeLibrary>"""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        with open(os.path.join(self.folder.name, "c3_vehicles.xml"), "w", encoding="utf-8") as f:
+            f.write(self.ARCHETYPES)
+        self.archetypes = archetype_properties(self.folder.name)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_an_archetype_gives_the_modification_and_paint(self):
+        self.assertEqual(("unarmed", None),
+                         vehicle_options({}, "c3_vehicles.Land_Vehicles.Assault_Buggy_unarmed", self.archetypes))
+
+    def test_without_an_archetype_the_entity_gives_them(self):
+        self.assertEqual(("civcar_b", "civcar_b_red"), vehicle_options({"Modification": "civcar_b", "Paint": "civcar_b_red"},
+                                                                       None, self.archetypes))
+
+    def test_an_unknown_archetype_gives_none(self):
+        self.assertEqual((None, None), vehicle_options({}, "c3_vehicles.gone", self.archetypes))
+        self.assertEqual({}, archetype_properties(os.path.join(self.folder.name, "nowhere")))
 
 
 if __name__ == "__main__":

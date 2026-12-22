@@ -6,9 +6,57 @@ import re
 
 import bpy
 
-from . import converter as cry_converter, utilities, vehicles
+from . import conversion, converter as cry_converter, instancing, utilities, vehicles
 
 _SUFFIX = re.compile(r"\.\d{3}$")
+
+
+def catalogue(basedir):
+    """(vehicle scripts by class, entity archetype properties) of the game, for placing vehicle entities."""
+    scripts = vehicles.vehicle_scripts(basedir)
+    archetypes = vehicles.archetype_properties(os.path.join(basedir, "Libs", "EntityArchetypes")) if scripts else {}
+    return scripts, archetypes
+
+
+def is_vehicle(parsed, scripts):
+    """Whether a parsed entity is a vehicle: its class has a script."""
+    return parsed.type == "Entity" and (parsed.entity_class or "").lower() in scripts
+
+
+def entity_sources(entities, scripts, archetypes, basedir):
+    """The source paths of the models the vehicle entities are built from."""
+    sources = set()
+    for parsed in entities:
+        modification, _ = vehicles.vehicle_options(parsed.properties, parsed.archetype, archetypes)
+        sources.update(s for s in vehicle_sources(scripts[parsed.entity_class.lower()], basedir, modification)
+                       if os.path.isfile(s))  # The RHIB names a broken motor the game doesn't ship
+    return sorted(sources)
+
+
+def place_vehicle(parsed, matrix, scripts, archetypes, collection, basedir, report):
+    """The vehicle entity built from its class's script with its modification, at matrix
+    (world, row-major 3x4) in collection: its root empty, or None after reporting why."""
+    modification, _ = vehicles.vehicle_options(parsed.properties, parsed.archetype, archetypes)
+    root = import_vehicle(scripts[parsed.entity_class.lower()], parsed.name, collection, basedir, report, modification)
+    if root is not None:
+        root.matrix_world = instancing.to_matrix(matrix)
+    return root
+
+
+def import_vehicle_script(path, basedir, report, converter=None, minimum=cry_converter.MINIMUM_VERSION):
+    """The Prefab importer's way in for a vehicle script: its vehicle alone, unmodified, in a
+    collection named after it. Returns the vehicle's name, or None if it can't be built."""
+    sources = vehicle_sources(path, basedir)
+    conversion.convert_models([s for s in sources if os.path.isfile(s) and cry_converter.conversion_reason(
+        s, cry_converter.usda_path(s), minimum)], basedir, converter, report, minimum)
+    name = vehicles.read_vehicle(path).name or os.path.splitext(os.path.basename(path))[0]
+    collection = bpy.data.collections.new(name)
+    bpy.context.scene.collection.children.link(collection)
+    root = import_vehicle(path, name, collection, basedir, report)
+    if root is None:
+        return None
+    report.add_imported(name)
+    return name
 
 
 def vehicle_sources(script, basedir, modification=None):

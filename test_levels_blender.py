@@ -15,6 +15,7 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
+from test_vehicles_blender import write_vehicle
 from terrain_fixtures import (brush_bytes, header_bytes, merged_sector_block as block, node_bytes, terrain_dat_bytes,
                               vegetation_bytes)
 from unittest import mock
@@ -356,6 +357,30 @@ class TestGroundCover(LevelTestCase):
         self.run_import(mode='OBJECTS', terrain_spacing=32, region_centre=(100, 100), region_radius=10)
         [points] = bpy.data.collections["Ground Cover"].objects
         self.assertEqual([(96.0, 96.0, 0.0)], [tuple(v.co) for v in points.data.vertices])
+
+
+VEHICLE_MISSION = """<Mission><Objects>
+ <Entity Name="buggy_7" Archetype="c3_vehicles.Land.Buggy_unarmed" EntityClass="Buggy" EntityId="7" Layer="AB2_Vehicles"
+         Pos="10,20,30" Rotate="0.7071068,0,0,0.7071068"/>
+</Objects></Mission>"""
+
+
+class TestVehicles(LevelTestCase):
+    """Crysis 3's vehicles: entities of a class with a vehicle script, built from it."""
+
+    def test_a_vehicle_entity_is_built_in_its_layer(self):
+        write_vehicle(self.game)
+        self.level_pak(self.terrain, mission=VEHICLE_MISSION)
+        self.run_import(mode='OBJECTS')
+        root = bpy.data.objects["buggy_7"]
+        self.assertEqual("AB2_Vehicles", root.users_collection[0].name)
+        self.assertEqual((10, 20, 30), root.matrix_world.translation.to_tuple(4))
+        parts = {o.name.split(".")[0]: o for o in root.children_recursive}
+        self.assertNotIn("pod", parts)  # Its archetype's unarmed modification
+        # The body node, turned with it (from the parent: the layer is excluded, so world matrices aren't updated)
+        wheel = parts["wheel"]
+        self.assertEqual((8, 21, 30), (root.matrix_world @ wheel.matrix_parent_inverse @ wheel.matrix_basis).translation.to_tuple(4))
+        self.assertIn("buggy_7", self.report.imported)
 
 
 class TestImportRegion(LevelTestCase):

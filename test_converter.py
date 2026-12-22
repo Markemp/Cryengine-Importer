@@ -79,6 +79,20 @@ class TempDirTestCase(unittest.TestCase):
         return path
 
 
+class TestAnmClips(TempDirTestCase):
+    def test_a_cgas_clips_are_its_name_then_the_clip_not_a_longer_parts(self):
+        from io_cryengine_importer.converter import anm_clips
+        cga = self.write("osr_right_torso.cga")
+        own = self.write("osr_right_torso_fire.anm")
+        lone = self.write("osr_right_torso.anm")
+        self.write("osr_right_torso_ac10_bh1.cga")
+        self.write("osr_right_torso_ac10_bh1_fire.anm")   # The longer-named part's, as the converter has it
+        self.write("osr_right_torso_ac10_bh1_damaged.cga")
+
+        self.assertEqual(sorted(anm_clips(cga)), sorted([own, lone]))
+        self.assertEqual(anm_clips(self.write("osr_head.cga")), [])
+
+
 class TestParseVersion(unittest.TestCase):
     def test_version_output(self):
         self.assertEqual(parse_version("CryEngine Converter v2.1.1+80a18b4883c8e98a\n"), (2, 1, 1))

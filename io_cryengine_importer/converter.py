@@ -221,3 +221,23 @@ def install_latest_converter(urlopen=urllib.request.urlopen, verify=signed_by_si
     if code != 0:
         raise RuntimeError(f"The Cryengine Converter installer failed (exit code {code})")
     return version
+
+
+def anm_clips(cga):
+    """The .anm clips a .cga has, as the converter (2.2, -anim) finds them: <cga>_<clip>.anm and <cga>.anm
+    beside it, but not those of a longer-named .cga (osr_right_torso_ac10_bh1_fire.anm isn't
+    osr_right_torso's)."""
+    folder, stem = os.path.dirname(cga), os.path.splitext(os.path.basename(cga))[0].lower()
+    try:
+        names = os.listdir(folder or ".")
+    except OSError:
+        return []
+    longer = [os.path.splitext(n)[0].lower() for n in names
+              if n.lower().endswith(".cga") and n.lower().startswith(stem + "_")]
+    clips = []
+    for n in names:
+        base, ext = os.path.splitext(n.lower())
+        if ext == ".anm" and (base == stem or (base.startswith(stem + "_")
+                                               and not any(base.startswith(o + "_") for o in longer))):
+            clips.append(os.path.join(folder, n))
+    return clips

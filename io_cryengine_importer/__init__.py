@@ -53,6 +53,7 @@ _anim_import_state = {
     "asset_name": "",
     "save_path": None,  # auto-save target once all clips are in
     "in_place": False,  # take each clip's ground travel out of the root bone
+    "model": None,  # name actions after their clip, without this model's name (Asset import)
 }
 
 def _selected_file_ok(op):
@@ -125,6 +126,7 @@ class AssetImporter(bpy.types.Operator, ImportHelper):
                     _anim_import_state["asset_name"] = os.path.basename(filepath)
                     _anim_import_state["save_path"] = None
                     _anim_import_state["in_place"] = False
+                    _anim_import_state["model"] = Cryengine_Importer.asset_name(filepath)
                     bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
 
         return {'FINISHED'}
@@ -234,6 +236,7 @@ class MechImporter(bpy.types.Operator, ImportHelper):
             _anim_import_state["asset_name"] = os.path.basename(fdir)
             _anim_import_state["save_path"] = save_path
             _anim_import_state["in_place"] = self.in_place_animations
+            _anim_import_state["model"] = None  # Mech clips keep their file names
             bpy.ops.import_scene.cryassets_anims('INVOKE_DEFAULT')
         elif save_path:
             Cryengine_Importer.save_file(save_path)
@@ -772,6 +775,7 @@ class AnimationImportModal(bpy.types.Operator):
         self._asset_name = _anim_import_state["asset_name"]
         self._save_path = _anim_import_state["save_path"]
         self._in_place = _anim_import_state["in_place"]
+        self._model = _anim_import_state.get("model")
         self._actions = []
         self._total = len(self._anim_files)
         self._index = 0
@@ -815,7 +819,9 @@ class AnimationImportModal(bpy.types.Operator):
                     f"{self._asset_name} — Importing animation "
                     f"{self._index + 1}/{self._total}: {anim_name}")
 
-            action = animations.import_animation(anim_file, self._armature, self._in_place)
+            action = animations.import_animation(
+                anim_file, self._armature, self._in_place,
+                animations.clip_name(anim_file, self._model) if self._model else None)
             if action:
                 self._imported += 1
                 self._actions.append(action)

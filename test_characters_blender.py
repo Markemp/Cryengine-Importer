@@ -583,6 +583,32 @@ def Xform "male"
 """
 
 
+class TestAssetImport(CharacterTestCase):
+    def test_the_armature_and_its_clips_take_the_models_names(self):
+        """An animated .cga's armature (the converter's "Skeleton") and its <model>_anim_<clip>.usda clips."""
+        path = self.write("objects/drill/drill.usda", skeleton_usda("drill", BODY_JOINTS, weighted="Root/Hips"))
+        self.write("objects/drill/drill_anim_walk.usda", body_clip_usda())
+
+        Cryengine_Importer.import_asset(path)
+
+        self.assertEqual([a.name for a in self.armatures()], ["drill Armature"])  # The mesh is "drill"
+        self.assertIn("walk", bpy.data.actions)
+
+    def test_each_import_gets_its_own_top_level_collection(self):
+        # Its mesh isn't named after the model: the armature is "<model> Armature" anyway
+        path = self.write("objects/drill/drill.usda", skeleton_usda("body", BODY_JOINTS, weighted="Root/Hips"))
+
+        first = Cryengine_Importer.import_asset_geometry(path)
+        second = Cryengine_Importer.import_asset_geometry(path)
+
+        top = bpy.context.scene.collection.children
+        self.assertEqual([c.name for c in top if c.name.startswith("drill")], ["drill", "drill.001"])
+        for objects, collection in ((first, top["drill"]), (second, top["drill.001"])):
+            self.assertEqual(set(collection.objects), set(objects))
+            self.assertTrue(all(list(o.users_collection) == [collection] for o in objects))
+        self.assertEqual(sorted(a.name for a in self.armatures()), ["drill Armature", "drill Armature.001"])
+
+
 class AnimationTestCase(CharacterTestCase):
     def setUp(self):
         super().setUp()

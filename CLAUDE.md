@@ -10,7 +10,7 @@ Importers (File → Import):
 
 | Operator | Input | Notes |
 |---|---|---|
-| `import_scene.cryassets` (Asset) | one `.usda` | optional clip import from `<model>_anim_*.usda` |
+| `import_scene.cryassets` (Asset) | one `.usda` | optional clip import from `<model>_anim_*.usda`; each import in its own top-level collection named after the model, its armature `<model> Armature` (Geoff 2026-12-22) |
 | `import_scene.prefab` (Prefab) | `Prefabs/*.xml`, SC `.socpak` | editable real objects (instances past `INSTANCES_THRESHOLD`); used for building custom maps. Converts its models. A `.socpak` comes in with its child containers; SC libraries pull in the prefabs and DataForge entities they reference |
 | `import_scene.mech` (Mech, MWO) | `<mech>.cdf` | rig, IK controls, loadouts, clips, root motion, MWO paint |
 | `import_scene.cryengine_level` (Level) | `level.pak` | Geometry Nodes instancing, terrain.dat, mission entities, region |
@@ -113,7 +113,7 @@ python test_characters.py      # also: test_materials, test_prefabs, test_mech_g
 "/c/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python-exit-code 1 --python test_characters_blender.py
                                # also: test_levels_blender, test_instancing_blender, test_prefabs_blender, test_sc_ships_blender,
                                # test_sc_materials_blender, test_material_sets_blender, test_materials_blender, test_cast_blender,
-                               # test_mech_import_blender, test_human_rig_blender
+                               # test_mech_import_blender, test_human_rig_blender, test_part_clips_blender
 ```
 
 Run every suite before committing. `validate_mech_import.py`, `validate_loadouts.py` and `validate_prefabs.py` check imports against the real data in `D:\depot\MWO` (inside Blender); they're slow sanity checks, not unit tests.
@@ -131,6 +131,7 @@ Modules marked *no bpy* are pure Python and unit-tested without Blender; keep lo
 | `materials.py` | `.mtl` reading (text or CryXmlB) and node trees: Illum, Mech paint, Glass, Nodraw, UI flipbooks, SC HardSurface/GlassPBR/MeshDecal and the shared "SC Palette" group; rebuilds USD materials from `cryengine:mtl` |
 | `sc_materials.py` | *no bpy.* SC HardSurface materials: their layers (from layer `.mtl`s), flags and palette |
 | `animations.py` | clip import, retargeting, root motion, NLA path speed |
+| `part_clips.py` | a part's clips on the armature it hangs on: its keyed nodes as bones (hidden *Weapon Parts* collection), the meshes they move bone-parented to them, its clips as that armature's actions (MWO weapon recoil) |
 | `bones.py`, `widgets.py` | mech armature (re-aimed tails, IK controls, bone collections, widgets) |
 | `collections.py`, `constants.py` | mech collection tree and names |
 | `loadouts.py`, `cockpit.py` | MWO variant weapons; cockpit screens |
@@ -172,6 +173,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 - **Invocation:** `cgf-converter <file> -usd -gamedir <game dir> -keepext [-ut]`; many files at once through `@listfile`. Character animations add `-animdb <db>` per chosen database or folder of loose clips (`<folder>/*.caf`; repeatable, wildcards allowed, implies `-anim`).
 - **Output names:** `<name>.usda`, except that with `-keepext` (converter 2.2.0) a `.chr`/`.skin` writes `<name>.chr.usda`/`<name>.skin.usda` and its clips `<name>.chr_anim_<clip>.usda`: 351 SC models share a name between a `.chr`/`.skin` and a `.cgf`/`.cga` (`food_grub_1_a`, prop helmets), and one `.usda` overwrote the other. The importer always passes it; `converter.usda_path` is the name it writes, `converter.existing_usda` the one to read (falling back to an old-style `<name>.usda` only when no `.cgf`/`.cga` of that name could have written it, so hand-converted characters still load).
 - **Materials:** meshes carry `cryengine:mtl` (game-relative `.mtl` path), `cryengine:submaterialIndex` and `cryengine:submaterialName`. Blender materials are named `<mtl stem>_mtl_<submaterial>` and keep a `cryengine_mtl` property.
+- **`.cga` clips:** with `-anim`, an older `.cga` whose `.anm` clips load gets a skeleton of its nodes (meshes bound rigidly), only in USD output.
 - **Animations:** a model with several clips gets one `<stem>_anim_<clip>.usda` per clip beside it (or in `-outputdir`); a model's own single clip stays inside the model's file, but clips chosen with `-animdb` always get their own file (converter 2.2.0: converting one cutscene clip used to rewrite the character's `.usda`). `converter.convert_animations` returns the clip files whose modification time the run changed. Clip files carry `cryengine:additive` and the motion metadata `cryengine:startRotation`, `moveSpeed`, `distance`, etc. Text `.usda` is about 27× its `.dba`; a binary `.usdc` writer was considered and judged not worth it yet.
 
 ## Things we've learnt (troubleshooting)
@@ -196,6 +198,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 - MWO walk clips hold Bip01 at −90° about Z and the pelvis at +90°: never reset the root to rest. Mechs face +Y in model space.
 - Root-motion direction: on some mechs the root keys are sideways, on others the converter's metadata is. `animations.pick_travel` picks whichever candidate matches the planted feet. Don't treat either source as authoritative.
 - Additive clips are deltas in Bip01's frame; on the bind pose hit reactions roll instead of pitching. Geoff treats that as authored.
+- Weapon recoil (2026-12-21; Geoff's choice: bones in the mech's own skeleton, clips from the converter's `-anim` output): 3,755 of MWO's 3,760 mech `.anm` clips are `<part>_fire` (the rest the Catapult's arm door). A part converted with `-anim` comes with its own armature and clip (inside its `.usda`: one each); `import_mech_geometry` records it (`part_clips.record`) before deleting that armature, and `part_clips.add` makes each keyed node a bone under the part's mech bone (`<AName>:<node>`, or the AName for the part's own node; names as Blender gives them, 63 characters at most), bone-parents the meshes they move, and copies each clip as an action of the mech, `<part>_<clip>` (the game's file name). The `.anm`s also key nodes that never move (`mount`, physics proxies): the Osiris gets 487 hidden bones for 78 clips. UAC/RAC recoil spins the barrel (120°/180°) rather than sliding it. A part with `.anm` clips but no armature (converted without `-anim`) is reported. Converter 2.2 finds a `.cga`'s clips only since `ab8e597` when given absolute paths (the importer's way).
 - The Mech importer's real clip path is the modal `AnimationImportModal` in `__init__.py`, not `import_all_animations_from_files`: change and test both.
 
 ### Importing into a busy scene
@@ -243,7 +246,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 - Extracted to `D:\depot\crysis3` (patches applied; each level's `level.pak` and `terraintexture.pak` kept packed). Its paks spell paths with backslashes in their local headers, like SC's `.socpak`. Split textures have no bare `.dds` (the header is in `.dds.0`), so they resolve to `.dds.1`: converter 2.2 (#306) names the combined `.dds` in the USD with `-ut`; older output names `.dds.1`, which Blender can't read.
 - `Monitor` (82 Crysis 3 materials: screens; MWO's 120 are particle signs) is drawn as a screen: its diffuse image as is, emission strength 1 (Geoff's choice: `GlowAmount` feeds bloom; grain, interlacing and wobble are runtime effects).
 - Vehicles are a frame `.cga` plus parts a script adds (`Scripts/Entities/Vehicles/Implementations/Xml/<vehicle>.xml`: body panels, pods, wheels and suspension from `<vehicle>_tire.cga`). When we read those scripts, it goes under the Prefab importer (Geoff, 2026-12-21).
-- `.cga` parts are nested in the USD but come in at the top level: fine until `.anm` animations are read.
+- `.cga` parts are nested in the USD but come in at the top level. A `.cga` with `.anm` clips (Crysis 3 80, MWO 3,794: weapon recoil, pod doors; Crysis, KCD2 a few; SC none), converted with `-anim`, comes in as an armature instead: one bone per node, each part bound wholly to its own (converter 2.2, `feature/anm-clips`). Its clips are `<cga>_<clip>.anm` beside it (a lone `<cga>.anm` is `default`), written as `<stem>_anim_<clip>.usda` or, when there's one, inside the model's file; the Asset import finds them when no `.cdf`/`.chrparams` names any. `.anm` rotation keys are axis-angle, each relative to the one before, turning the other way from the node matrices (the converter conjugates them); the Timing range picks the clip out of a timeline the model's clips share (the drill machine: `opening` 0–80, `rotation` 80–300). Keys play linearly (the files' TCB/Bézier tangents are ignored).
 
 ### Legacy specular (backlog, 2026-12-19)
 

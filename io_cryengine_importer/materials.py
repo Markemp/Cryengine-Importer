@@ -239,7 +239,7 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False, paint_name=N
                         texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
                         print("Texturefile: " + str(texturefile))
                         if os.path.isfile(texturefile):
-                            matDiffuse = bpy.data.images.load(filepath=texturefile, check_existing=True)
+                            matDiffuse = load_texture(texturefile)
                             shaderDiffImg = tree_nodes.nodes.new('ShaderNodeTexImage')
                             shaderDiffImg.image=matDiffuse
                             shaderDiffImg.location = 0,600
@@ -247,7 +247,7 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False, paint_name=N
                     if texture.attrib["Map"] == "Specular":
                         texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
                         if os.path.isfile(texturefile):
-                            matSpec=bpy.data.images.load(filepath=texturefile, check_existing=True)
+                            matSpec = load_texture(texturefile)
                             matSpec.colorspace_settings.name = 'Non-Color'
                             shaderSpecImg=tree_nodes.nodes.new('ShaderNodeTexImage')
                             #shaderSpecImg.colorspace_settings.name = 'Non-Color'
@@ -257,7 +257,7 @@ def create_materials(matfile, basedir, use_dds=True, use_tif=False, paint_name=N
                     if texture.attrib["Map"] == "Bumpmap":
                         if os.path.isfile(texturefile):
                             texturefile = utilities.get_filename(texture.attrib["File"], file_extension)
-                            matNormal=bpy.data.images.load(filepath=texturefile, check_existing=True)
+                            matNormal = load_texture(texturefile)
                             matNormal.colorspace_settings.name = 'Non-Color'
                             shaderNormalImg=tree_nodes.nodes.new('ShaderNodeTexImage')
                             #shaderNormalImg.colorspace_settings.name = 'Non-Color'
@@ -1155,9 +1155,17 @@ def _screen_image(tree, texture, file_extension):
     return node
 
 
+def load_texture(path):
+    """A texture image. Its alpha is data (gloss, glow, a cut-out), so it's channel packed: Blender's
+    default premultiplies it into the colour, and a diffuse whose alpha is 0 (the old Marauder's) went black."""
+    image = bpy.data.images.load(path, check_existing=True)
+    image.alpha_mode = 'CHANNEL_PACKED'
+    return image
+
+
 def create_image_texture_node(tree_nodes, file, file_extension):
     texturefile = utilities.get_filename(file, file_extension)
-    texture_image = bpy.data.images.load(texturefile, check_existing=True) if os.path.isfile(texturefile) else bpy.data.images.load(default_texture_file)
+    texture_image = load_texture(texturefile if os.path.isfile(texturefile) else default_texture_file)
     texture_node = tree_nodes.nodes.new('ShaderNodeTexImage')
     texture_node.image = texture_image
     return texture_node

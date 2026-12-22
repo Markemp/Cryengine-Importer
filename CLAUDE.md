@@ -180,6 +180,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 
 ### USD import in Blender 5
 
+- Textures load through `materials.load_texture`, channel packed: Cryengine's alpha is data (gloss, glow, cut-out masks), and Blender's default premultiplies it into the colour. The depot's 2017 Marauder diffuse has alpha 0 everywhere and rendered black, its paint and camos with it (2026-12-22); mechs whose alpha is partial (the Osiris, ~0.36) came out darker than they should.
 - Always import through `utilities.import_usd`; Blender's operator resets the scene frame range otherwise. `cleanup_usd_import` removes the empties USD leaves behind (root, `_materials`, SkelRoot) and per-part skeletons.
 - Blender drops USD joints that aren't in the skeleton. KCD2 facial clips animate `FA_POSE_*` and `blend_control_*` joints that aren't bones, so `characters.facial_weights` reads the weights from the `.usda` text instead (weight = translation.x, 0–1).
 - Blender 5 actions are layered: curves live in `action.layers[0].strips[0].channelbags[…].fcurves`. `action.fcurve_ensure_for_datablock(id, path)` raises unless the action is assigned to that datablock first: assign, build the curves, restore the previous action.

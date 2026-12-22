@@ -55,6 +55,26 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(1.0, bsdf.inputs['Emission Strength'].default_value)
 
 
+class TestTextureAlpha(unittest.TestCase):
+    """Cryengine textures' alpha is data (gloss, glow, a cut-out), never colour coverage: Blender's default
+    premultiplies it, and the old Marauder's diffuse (alpha 0 everywhere) rendered black, paint and camos too."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        with open(os.path.join(self.folder.name, "objects", "body_dif.dds"), "w") as f:
+            f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_textures_are_channel_packed(self):
+        tree = bpy.data.materials.new("body").node_tree
+        node = materials.create_image_texture_node(tree, os.path.join(self.folder.name, "objects", "body_dif.tif"), ".dds")
+        self.assertEqual("CHANNEL_PACKED", node.image.alpha_mode)
+
+
 class TestBlendLayer(unittest.TestCase):
     def setUp(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)

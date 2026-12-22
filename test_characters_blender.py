@@ -218,6 +218,26 @@ def bone_cdf(*attachments, skins=("body",)):
             f'<AttachmentList>{skin_xml}{"".join(attachments)}</AttachmentList></CharacterDefinition>')
 
 
+class TestWear(CharacterTestCase):
+    def wear_head(self, armature):
+        return character_import.wear(armature, (("objects/man/head.skin", None),), "head", "worn", self.game, None, self.report)
+
+    def test_the_characters_own_skins_are_worn_in_slots_named_after_them(self):
+        armature = bpy.data.objects[self.run_import()]
+        self.assertEqual({m.name: m.get(character_import.SLOT_PROPERTY) for m in self.meshes()}, {"body": "body", "head": "head"})
+        character_import.take_off(armature, "body")  # An NPC's own shirt, taken off for an outfit
+        self.assertEqual([m.name for m in self.meshes()], ["head"])
+
+    def test_bones_a_worn_item_brings_sit_on_a_placed_character(self):
+        armature = bpy.data.objects[self.run_import(cdf(skins=("body",)))]
+        armature.location = (20, 30, -50)
+        armature.rotation_euler = (0, 0, 2.5)
+        self.wear_head(armature)
+        jaw = armature.data.bones["jaw"]  # Brought by the head: in character space, wherever the character stands
+        self.assertAlmostEqual((jaw.head_local - Vector((0, 0.12, 1.6))).length, 0, places=4)
+        self.assertEqual(jaw.parent.name, "FacialRoot")
+
+
 class TestAttachments(CharacterTestCase):
     def setUp(self):
         super().setUp()
@@ -643,12 +663,21 @@ class TestCharacterAnimations(AnimationTestCase):
         clips = [self.write(f"objects/man/man_anim_{c}.usda", "#usda 1.0\n") for c in ("in", "loop")]
         with mock.patch("io_cryengine_importer.converter.convert_animations", return_value=clips) as convert, \
                 mock.patch("io_cryengine_importer.animations.import_animation",
-                           side_effect=lambda clip, arm, in_place: bpy.data.actions.new(os.path.basename(clip))) as add:
+                           side_effect=lambda clip, arm, in_place, name: bpy.data.actions.new(name)) as add:
             import_animations(armature, ["Animations/man/man_baker.dba"], self.game, ["conv"], self.report, in_place=True)
         self.assertEqual(convert.call_args.args, (["conv"], armature["cryengine_chr"], ["Animations/man/man_baker.dba"], self.game))
         self.assertEqual([c.args for c in add.call_args_list], [(clip, armature) for clip in clips])
         self.assertTrue(all(c.kwargs["in_place"] for c in add.call_args_list))
         self.assertEqual(self.report.imported, ["man_anim_in.usda", "man_anim_loop.usda"])
+
+    def test_a_clip_is_named_after_itself_and_remembers_its_file(self):
+        armature = self.armature()
+        clip = self.write("objects/man/man.chr_anim_idle_01.usda", body_clip_usda())  # Converter 2.2 with -keepext
+        with mock.patch("io_cryengine_importer.converter.convert_animations", return_value=[clip]):
+            import_animations(armature, ["Animations/man/man_baker.dba"], self.game, ["conv"], self.report)
+        action = bpy.data.actions["idle_01"]
+        self.assertEqual("man.chr_anim_idle_01", action[character_import.CLIP_FILE_PROPERTY])
+        self.assertIs(action, character_import.clip_action("man.chr_anim_idle_01"))
 
     def test_bones_with_the_same_rest_pose_keep_their_keys_untouched(self):
         from io_cryengine_importer import animations
@@ -688,7 +717,8 @@ class TestCharacterAnimations(AnimationTestCase):
         head.shape_key_add(name="C_jawDrop").value = 0.0
         bones = self.import_clip(armature, self.facial_clip())
         bones.assert_not_called()  # Its tracks are pose weights, not bones
-        action = bpy.data.actions["man_anim_cheer"]
+        action = bpy.data.actions["cheer"]
+        self.assertIs(action, character_import.clip_action("man_anim_cheer"))
         [curve] = [c for bag in action.layers[0].strips[0].channelbags for c in bag.fcurves]
         self.assertEqual(curve.data_path, 'key_blocks["C_jawDrop"].value')
         self.assertEqual([tuple(k.co) for k in curve.keyframe_points], [(0, 0), (1, 0.5)])
@@ -704,8 +734,8 @@ class TestCharacterAnimations(AnimationTestCase):
         clip = self.facial_clip()
         with mock.patch("io_cryengine_importer.characters.keys_body", return_value=True):
             bones = self.import_clip(armature, clip)
-        bones.assert_called_once_with(clip, armature, in_place=False)
-        self.assertIn("man_anim_cheer_face", bpy.data.actions)
+        bones.assert_called_once_with(clip, armature, in_place=False, name="cheer")
+        self.assertIs(bpy.data.actions["cheer_face"], character_import.clip_action("man_anim_cheer_face"))
 
     def test_a_facial_clip_without_facial_poses_is_skipped(self):
         bones = self.import_clip(self.armature(), self.facial_clip())

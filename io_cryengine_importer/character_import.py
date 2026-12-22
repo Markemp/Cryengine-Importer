@@ -84,6 +84,13 @@ def import_cdf(game_path, name, collection, basedir, report):
 
 
 FACE_SUFFIX = "_face"  # A clip keying face and body: its face action's name is the body action's plus this
+CLIP_FILE_PROPERTY = "cryengine_clip_file"  # On a clip's action: its file's stem, how other steps (cutscenes) find it
+
+
+def clip_action(file_stem):
+    """The action of the clip file called file_stem (<model>.chr_anim_<clip>, + FACE_SUFFIX for its face), or None;
+    actions imported before clips were named after themselves are named after their file."""
+    return next((a for a in bpy.data.actions if a.get(CLIP_FILE_PROPERTY) == file_stem), None) or bpy.data.actions.get(file_stem)
 
 
 def import_animations(armature, databases, basedir, converter, report, in_place=False):
@@ -97,21 +104,27 @@ def import_animations(armature, databases, basedir, converter, report, in_place=
     if not clips:
         report.add_warning(f"The converter wrote no clips for {', '.join(databases)}")
         return
+    model = os.path.splitext(os.path.basename(armature[CHR_PROPERTY]))[0]
     for clip in clips:
         name = os.path.basename(clip)
+        stem, clip_name = os.path.splitext(name)[0], animations.clip_name(clip, model)
         with open(clip, encoding="utf-8") as f:
             text = f.read()
         weights = characters.facial_weights(text)
         body = not weights or characters.keys_body(text)
         if body:
-            if animations.import_animation(clip, armature, in_place=in_place):
+            action = animations.import_animation(clip, armature, in_place=in_place, name=clip_name)
+            if action:
+                action[CLIP_FILE_PROPERTY] = stem
                 report.add_imported(name)
             else:
                 report.add_skipped(name, "no animation in the converted file")
         if weights:
             # A cutscene clip keys face and body: its face is a separate action
-            face = os.path.splitext(name)[0] + (FACE_SUFFIX if body else "")
-            if _facial_action(face, armature, weights):
+            suffix = FACE_SUFFIX if body else ""
+            face = _facial_action(clip_name + suffix, armature, weights)
+            if face:
+                face[CLIP_FILE_PROPERTY] = stem + suffix
                 if not body:
                     report.add_imported(name)
             elif not body:
@@ -209,7 +222,8 @@ def _build(character, name, root, basedir, report, facial_poses=True):
 
     for attachment in character.attachments:
         if attachment.group == "skin":
-            _add_skin(attachment, armature, root, basedir, report)
+            for mesh in _add_skin(attachment, armature, root, basedir, report):
+                mesh[SLOT_PROPERTY] = attachment.name  # So it can be taken off (an NPC's own shirt, for an outfit)
         elif attachment.group == "bone":
             _add_bone_attachment(attachment, armature, root, root, basedir, report, facial_poses)
         elif attachment.group == "physics":
@@ -408,7 +422,7 @@ def _merge_bones(armature, skeleton):
     missing = [b for b in skeleton.data.bones if b.name not in armature.data.bones]
     if not missing:
         return
-    to_armature = armature.matrix_world.inverted() @ skeleton.matrix_world
+    to_armature = skeleton.matrix_world  # Skins are in character space, wherever the armature stands
     bpy.context.view_layer.objects.active = armature
     bpy.ops.object.mode_set(mode='EDIT')
     edit_bones = armature.data.edit_bones

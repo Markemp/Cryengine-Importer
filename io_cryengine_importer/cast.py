@@ -154,17 +154,28 @@ def wear(name, item, slot=None, converter=None, unsplitter=None, report=None):
     worn = _wear(_armature(name), entry, item, slot, converter, unsplitter, report)
     if worn:
         entry.setdefault("outfit", {})[worn] = _recorded(item, entry["game"])
+        _forget_taken_off(entry, worn)
         _report_rules(entry, report)
         _save(recipe)
     return bool(worn)
 
 
 def take_off(name, slot):
-    """Take off what the character called name wears in slot."""
+    """Take off what the character called name wears in slot: worn through the Cast, or one of its model's
+    own pieces (an NPC's shirt: slots named after their attachment), which the recipe remembers."""
     character_import.take_off(_armature(name), slot)
     recipe = _load()
-    _entry(recipe, name).get("outfit", {}).pop(slot, None)
+    entry = _entry(recipe, name)
+    if entry.get("outfit", {}).pop(slot, None) is None and slot not in entry.get("taken_off", []):
+        entry.setdefault("taken_off", []).append(slot)
     _save(recipe)
+
+
+def _forget_taken_off(entry, slot):
+    if slot in entry.get("taken_off", []):
+        entry["taken_off"].remove(slot)
+        if not entry["taken_off"]:
+            del entry["taken_off"]
 
 
 def add_rig(name, report=None):
@@ -272,10 +283,12 @@ def rebuild(converter=None, unsplitter=None, report=None):
     kept = []
     for entry in recipe["characters"]:
         armature = _import(entry["game"], entry["model"], entry["location"], entry["rotation"], converter, report,
-                           entry["name"] if "soul" in entry else None)
+                           entry["name"])
         if armature is None:
             continue
         entry = dict(entry, name=armature.name)
+        for slot in entry.get("taken_off", []):
+            character_import.take_off(armature, slot)
         for slot, item in list(entry.get("outfit", {}).items()):
             path = os.path.join(entry["game"], item) if item.lower().endswith(SKIN_FILES) else item
             _wear(armature, entry, path, slot, converter, unsplitter, report)
@@ -370,7 +383,7 @@ def _play(level_pak, name, actors, start, converter, report):
             if action is None:
                 continue
             _strip(armature, name, key, action, start + key.time * fps, fps)
-            face = bpy.data.actions.get(action.name + character_import.FACE_SUFFIX)
+            face = character_import.clip_action(action.get(character_import.CLIP_FILE_PROPERTY, action.name) + character_import.FACE_SUFFIX)
             for shape_keys in keys if face else ():
                 slot = next((s for s in face.slots if s.identifier == "KE" + shape_keys.name), None)
                 if slot is not None:
@@ -386,7 +399,7 @@ def _cutscene_clips(armature, names, converter, report):
     """{clip name (lower case): action} for the armature's clips of these names, converting those
     not imported before (the loose .caf clips its .chrparams takes)."""
     stem = os.path.basename(os.path.splitext(cry_converter.usda_path(armature[character_import.CHR_PROPERTY]))[0])
-    action = lambda clip: bpy.data.actions.get(f"{stem}_anim_{clip}")
+    action = lambda clip: character_import.clip_action(f"{stem}_anim_{clip}")
     missing = {n.lower() for n in names if action(n.lower()) is None}
     if missing:
         root, basedir = Cryengine_Importer._chrparams(armature)

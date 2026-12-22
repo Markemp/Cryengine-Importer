@@ -30,6 +30,7 @@ class ParsedObject:
     layer: Optional[str] = None            # Mission entity layer (game mode)
     destroyed_path: Optional[str] = None   # Mission destructible's destroyed model (objModelDestroyed)
     hidden_in_game: bool = False           # Mission HiddenInGame="1": an editor helper
+    archetype: Optional[str] = None        # Entity archetype, <library>.<prototype> (Crysis 3's vehicles)
 
 
 def _parse_vec(s):

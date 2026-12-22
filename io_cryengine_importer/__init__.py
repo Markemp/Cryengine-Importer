@@ -40,7 +40,7 @@ from . import Cryengine_Importer
 from . import converter
 from . import animations
 from . import bones
-from . import sc_animations, sc_lights, sc_parts
+from . import sc_animations, sc_lights, sc_parts, vehicle_import
 from . import material_sets
 from . import cast, cutscenes, human_rig
 from . import unsplitter
@@ -1146,6 +1146,41 @@ class PaintPreset(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class VehicleLights(bpy.types.Operator):
+    """Switch one of the selected vehicle's light groups on or off"""
+    bl_idname = "object.cryengine_vehicle_lights"
+    bl_label = "Vehicle Lights"
+    bl_options = {'REGISTER', 'UNDO'}
+    group: StringProperty()
+
+    def execute(self, context):
+        root = vehicle_import.vehicle_of(context.object)
+        if root is None:
+            return {'CANCELLED'}
+        vehicle_import.set_group(root, self.group, not vehicle_import.group_on(root, self.group))
+        return {'FINISHED'}
+
+
+class VehiclePanel(bpy.types.Panel):
+    bl_label = "Vehicle"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return vehicle_import.vehicle_of(context.object) is not None
+
+    def draw(self, context):
+        root = vehicle_import.vehicle_of(context.object)
+        self.layout.label(text=root.name)
+        column = self.layout.column(align=True)
+        for group in vehicle_import.light_groups(root):
+            on = vehicle_import.group_on(root, group)
+            column.operator(VehicleLights.bl_idname, text=group, depress=on,
+                            icon='LIGHT' if on else 'OUTLINER_DATA_LIGHT').group = group
+
+
 class MaterialSetsPanel(bpy.types.Panel):
     bl_label = "Material Sets"
     bl_space_type = 'VIEW_3D'
@@ -1604,6 +1639,8 @@ classes = (
      SCAnimateParts,
      SCExpandParts,
      SCShipPanel,
+     VehicleLights,
+     VehiclePanel,
      ApplyMaterialSet,
      PaintPreset,
      MaterialSetsPanel,

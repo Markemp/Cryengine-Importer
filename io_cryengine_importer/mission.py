@@ -42,4 +42,5 @@ def _parse_entity(elem):
         layer=elem.get("Layer"),
         destroyed_path=properties.get("objModelDestroyed") or None,
         hidden_in_game=elem.get("HiddenInGame") == "1",
+        archetype=elem.get("Archetype"),
     )

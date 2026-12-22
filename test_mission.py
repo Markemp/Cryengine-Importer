@@ -38,6 +38,8 @@ MISSION = b"""<Mission>
             Material="Objects/editor/nodraw">
       <Properties object_Model="objects/default/primitive_cube.cgf"/>
     </Entity>
+    <Entity Name="buggy" Archetype="c3_vehicles.Land_Vehicles.Assault_Buggy_unarmed" EntityClass="AssaultBuggy"
+            EntityId="20" EntityGuid="{I}" Layer="main" Pos="1,2,3"/>
     <Entity Name="laptop" EntityClass="InteractiveEntity" EntityId="19" EntityGuid="{H}" Layer="main" Pos="0,0,0">
       <Properties fileModel="objects/props/laptop.cgf" fileModelDestroyed="objects/props/laptop.cgf"/>
     </Entity>
@@ -59,7 +61,7 @@ class TestParseMission(unittest.TestCase):
 
     def test_only_entities_are_parsed(self):
         # Mission Groups are empty shells (their members are in terrain.dat); decals come later
-        self.assertEqual(sorted(self.entities), ["crate_1", "lamp", "laptop", "marker", "spawn", "tower", "tree_7", "wall"])
+        self.assertEqual(sorted(self.entities), ["buggy", "crate_1", "lamp", "laptop", "marker", "spawn", "tower", "tree_7", "wall"])
 
     def test_geom_entity(self):
         self.assertEqual(self.entities["crate_1"], ParsedObject(
@@ -72,6 +74,11 @@ class TestParseMission(unittest.TestCase):
         self.assertEqual(self.entities["tree_7"].layer, "incursion")
         self.assertEqual(self.entities["wall"].geometry_path, "objects/default/primitive_cube.cgf")
         self.assertEqual(self.entities["laptop"].geometry_path, "objects/props/laptop.cgf")  # Crysis 3's InteractiveEntity
+
+    def test_archetype(self):
+        # Crysis 3's vehicles take their modification and paint from it
+        self.assertEqual("c3_vehicles.Land_Vehicles.Assault_Buggy_unarmed", self.entities["buggy"].archetype)
+        self.assertIsNone(self.entities["crate_1"].archetype)
 
     def test_destroyed_model(self):
         tower = self.entities["tower"]

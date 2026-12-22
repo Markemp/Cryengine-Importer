@@ -1,0 +1,207 @@
+"""Crysis 3 vehicles in Blender: the body model with each part on the body node named
+after it (vehicles.py reads the script), all under one empty, at rest; their lights,
+off, switched by group (Headlights, Brake, Reverse, Warning); their paints as material sets."""
+
+import collections
+import math
+import os
+import re
+
+import bpy
+import mathutils
+
+from . import (constants, conversion, converter as cry_converter, instancing, material_sets, materials, mtl_variants,
+               utilities, vehicles)
+
+_SUFFIX = re.compile(r"\.\d{3}$")
+VEHICLE_PROPERTY = "cryengine_vehicle"  # On the root: its script
+GROUP_PROPERTY = "cryengine_light_group"  # On each light: its group
+ENERGY_SCALE = 10.0  # Blender watts per unit of a light's strength × its reach² (judged by eye)
+SPOT_REACH = 1.0  # Lights reaching less (lens glows, tail lights) are points, cone or not
+
+
+def catalogue(basedir):
+    """(vehicle scripts by class, entity archetype properties) of the game, for placing vehicle entities."""
+    scripts = vehicles.vehicle_scripts(basedir)
+    archetypes = vehicles.archetype_properties(os.path.join(basedir, "Libs", "EntityArchetypes")) if scripts else {}
+    return scripts, archetypes
+
+
+def is_vehicle(parsed, scripts):
+    """Whether a parsed entity is a vehicle: its class has a script."""
+    return parsed.type == "Entity" and (parsed.entity_class or "").lower() in scripts
+
+
+def entity_sources(entities, scripts, archetypes, basedir):
+    """The source paths of the models the vehicle entities are built from."""
+    sources = set()
+    for parsed in entities:
+        modification, _ = vehicles.vehicle_options(parsed.properties, parsed.archetype, archetypes)
+        sources.update(s for s in vehicle_sources(scripts[parsed.entity_class.lower()], basedir, modification)
+                       if os.path.isfile(s))  # The RHIB names a broken motor the game doesn't ship
+    return sorted(sources)
+
+
+def place_vehicle(parsed, matrix, scripts, archetypes, collection, basedir, report):
+    """The vehicle entity built from its class's script with its modification, at matrix
+    (world, row-major 3x4) in collection: its root empty, or None after reporting why."""
+    modification, paint = vehicles.vehicle_options(parsed.properties, parsed.archetype, archetypes)
+    root = import_vehicle(scripts[parsed.entity_class.lower()], parsed.name, collection, basedir, report,
+                          modification, paint)
+    if root is not None:
+        root.matrix_world = instancing.to_matrix(matrix)
+    return root
+
+
+def import_vehicle_script(path, basedir, report, converter=None, minimum=cry_converter.MINIMUM_VERSION):
+    """The Prefab importer's way in for a vehicle script: its vehicle alone, unmodified, in a
+    collection named after it. Returns the vehicle's name, or None if it can't be built."""
+    sources = vehicle_sources(path, basedir)
+    conversion.convert_models([s for s in sources if os.path.isfile(s) and cry_converter.conversion_reason(
+        s, cry_converter.usda_path(s), minimum)], basedir, converter, report, minimum)
+    name = vehicles.read_vehicle(path).name or os.path.splitext(os.path.basename(path))[0]
+    collection = bpy.data.collections.new(name)
+    bpy.context.scene.collection.children.link(collection)
+    root = import_vehicle(path, name, collection, basedir, report)
+    if root is None:
+        return None
+    report.add_imported(name)
+    return name
+
+
+def vehicle_sources(script, basedir, modification=None):
+    """The source paths of the models the vehicle is built from, for converting."""
+    vehicle = vehicles.read_vehicle(script, modification)
+    paths = ([vehicle.body] if vehicle.body else []) + [part.model for part in vehicle.parts]
+    return sorted({_source(basedir, path) for path in paths})
+
+
+def import_vehicle(script, name, collection, basedir, report, modification=None, paint=None):
+    """The vehicle the script describes, with the modification applied, as an empty named
+    name in collection with the vehicle's objects under it, its paints as material sets (the
+    named one applied); None, after reporting why, if its body can't be read."""
+    vehicle = vehicles.read_vehicle(script, modification, vehicles.light_defaults(basedir))
+    nodes = {}
+    body = _import(basedir, vehicle.body, nodes) if vehicle.body else None
+    if body is None:
+        report.add_skipped(name, f"vehicle body model not found: {vehicle.body}")
+        return None
+    nodes = {_base(node): matrix for node, matrix in reversed(list(nodes.items()))}  # The first of a name wins
+    root = bpy.data.objects.new(name, None)
+    root[VEHICLE_PROPERTY] = os.path.relpath(script, basedir).replace("\\", "/")
+    collection.objects.link(root)
+    objects = [o for o in body if _base(o.name) not in vehicle.hidden]
+    own = list(objects)
+    for obj in body:
+        if obj not in objects:
+            bpy.data.objects.remove(obj)
+    for part in vehicle.parts:
+        node = nodes.get(part.name)
+        loaded = _import(basedir, part.model, {}) if node is not None else None
+        if loaded is None:
+            report.add_skipped(part.name, f"{name}: {'no body node for the part' if node is None else 'model not found: ' + part.model}")
+            continue
+        if part.geometry:
+            kept = [o for o in loaded if _base(o.name) == part.geometry]
+            for obj in loaded:
+                if obj not in kept:
+                    bpy.data.objects.remove(obj)
+            for obj in kept:
+                obj.matrix_world = node
+        else:
+            kept = loaded
+            for obj in kept:
+                if obj.parent is None:
+                    obj.matrix_world = node @ obj.matrix_world
+        objects += kept
+    for obj in objects:
+        utilities.move_to(obj, collection)
+        if obj.parent is None:
+            world = obj.matrix_world.copy()
+            obj.parent = root
+            obj.matrix_world = world
+    for light in vehicle.lights:
+        _make_light(light, name, root, collection)
+    mtls = collections.Counter(slot.get("mtl") for o in own if o.type == 'MESH'
+                               for slot in o.get("cryengine_slots", ()) if slot.get("mtl"))
+    sets = _paint_sets(vehicle.paints, mtls.most_common(1)[0][0], basedir) if mtls else []
+    if sets:
+        material_sets.store(root, sets, basedir, title=name, by_index=True)
+    if paint and paint in [n for n, _ in sets]:
+        material_sets.apply(root, paint)
+    elif paint:
+        report.add_skipped(name, f"paint not found: {paint}")
+    return root
+
+
+def _paint_sets(paints, body_mtl, basedir):
+    """[(paint, {body .mtl: its .mtl})] of the paints that fit the body's .mtl: the game puts a
+    paint's submaterials on the body's by index (their names drift: icv_rebels' attachements
+    for icv's shadowproxy), so one with as many fits; one whose .mtl is gone doesn't (46 of
+    Civ_Car's 50 are Crysis 2's)."""
+    def count(mtl):
+        path = utilities.find_file(basedir, mtl.replace("\\", "/"))
+        names = mtl_variants._submaterials(path) if path else None
+        return None if names is None else len(names)
+    wanted = count(body_mtl)
+    return [(name, {body_mtl: mtl}) for name, mtl in paints.items() if wanted is not None and count(mtl) == wanted]
+
+
+def _make_light(light, name, root, collection):
+    """A vehicle light at its helper (vehicle space), parented to root, off."""
+    spot = light.angle is not None and light.radius >= SPOT_REACH
+    data = bpy.data.lights.new(f"{name} {light.name}", 'SPOT' if spot else 'POINT')
+    data.color = light.colour
+    data.energy = ENERGY_SCALE * light.strength * light.radius ** 2
+    data.shadow_soft_size = 0.05
+    data.use_shadow = False  # They sit inside their lamps, whose lenses would block them, as Cryengine's cast none
+    data.use_custom_distance, data.cutoff_distance = True, light.radius
+    if spot:
+        data.spot_size, data.spot_blend = math.radians(light.angle), 0.5  # The projector textures fade out
+    obj = bpy.data.objects.new(data.name, data)
+    obj[GROUP_PROPERTY] = light.group
+    collection.objects.link(obj)
+    obj.parent = root
+    rotation = mathutils.Vector(light.direction).to_track_quat('-Z', 'Y')  # Blender's lights shine down their -z
+    obj.matrix_parent_inverse.identity()
+    obj.matrix_basis = mathutils.Matrix.LocRotScale(light.position, rotation, None)
+    obj.hide_render = obj.hide_viewport = True
+
+
+def vehicle_of(obj):
+    """The vehicle root obj is (or is part of), or None."""
+    while obj is not None and VEHICLE_PROPERTY not in obj:
+        obj = obj.parent
+    return obj
+
+
+def light_groups(root):
+    """The names of the vehicle's light groups, sorted."""
+    return sorted({o[GROUP_PROPERTY] for o in root.children if GROUP_PROPERTY in o})
+
+
+def group_on(root, group):
+    return any(not o.hide_render for o in root.children if o.get(GROUP_PROPERTY) == group)
+
+
+def set_group(root, group, on):
+    """Switch one of the vehicle's light groups on or off, in the viewport and renders."""
+    for obj in root.children:
+        if obj.get(GROUP_PROPERTY) == group:
+            obj.hide_render = obj.hide_viewport = not on
+
+
+def _import(basedir, path, nodes):
+    usda = cry_converter.existing_usda(_source(basedir, path))
+    objects = utilities.import_usd_objects(usda, nodes)
+    if objects:
+        materials.rebuild_usd_materials(usda, objects, constants.texture_extension)
+    return objects
+
+
+def _source(basedir, path):
+    return cry_converter.model_file(os.path.normpath(os.path.join(basedir, path.replace("\\", "/"))))
+
+
+def _base(name):
+    return _SUFFIX.sub("", name)

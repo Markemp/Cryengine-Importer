@@ -1,7 +1,8 @@
 """Reader for a CryEngine level's terrain.dat.
 
-Headers: version 24 (MWO), 28 (Pandemic Express) and 29 (KCD2). The body is
-only verified for version 24.
+Headers: version 24 (MWO), 25 (Crysis 3), 28 (Pandemic Express) and 29 (KCD2).
+The body is only verified for versions 24 and 25 (every Crysis 3 level reads to its
+last byte).
 
 No bpy: the parser layer only turns bytes into plain data. The format is
 written up in docs/level_import_plan.md, section 2.4.
@@ -11,16 +12,38 @@ import math
 import struct
 from dataclasses import dataclass
 
-HEADER_VERSIONS = (24, 28, 29)
-BODY_VERSIONS = (24,)  # Versions whose tables and trees are verified
+HEADER_VERSIONS = (24, 25, 28, 29)
 NAME_SIZE = 256
-VEGETATION_ENTRY_SIZE = 336  # Name + 80 bytes of group parameters (not decoded)
-TERRAIN_NODE_VERSION = 7
 _TERRAIN_NODE = struct.Struct("<2h6f2f2i")  # version, holes, AABB, offset, range, nSize, nSurfaceTypes
-OBJECT_NODE_VERSION = 4
 _OBJECT_NODE = struct.Struct("<2h6fi")  # version, child mask, AABB, object block size
-_RECORD_HEAD = struct.Struct("<i6fH2xI H2xi")  # type, world AABB, layer, render flags, object index
-BRUSH, VEGETATION, DECAL, WATER, ROAD, CLOUD = 1, 2, 7, 9, 11, 12
+_RECORD_HEAD = struct.Struct("<i6fH2xIH2x")  # type, world AABB, layer, render flags, object index
+# Record types are CryEngine's EERType
+BRUSH, VEGETATION, VOXEL, DECAL, WATER, ROAD, CLOUD, LIGHT_SHAPE, MERGED_MESH = 1, 2, 5, 7, 9, 11, 12, 22, 23
+
+
+@dataclass(frozen=True)
+class _Layout:
+    vegetation_entry: int  # Name + group parameters (not decoded)
+    terrain_node: int      # Quadtree node version
+    object_node: int       # Octree node version
+    fields: int            # Where a record's own fields start, after the common head
+    sizes: dict            # Fixed record sizes by type
+    counted: dict          # Types holding a count, 24 bytes, then that many items: item size by type
+    water: tuple           # Head size and the offsets of its two vertex counts (12 bytes each)
+
+
+_LAYOUTS = {
+    24: _Layout(336, 7, 4, 44, {BRUSH: 104, VEGETATION: 64, DECAL: 120, CLOUD: 72}, {ROAD: 12}, (124, 108, 120)),
+    25: _Layout(352, 6, 5, 40, {BRUSH: 100, VEGETATION: 60, VOXEL: 32, DECAL: 116, LIGHT_SHAPE: 92},
+                {ROAD: 12, MERGED_MESH: 8}, (144, 124, 136)),
+}
+BODY_VERSIONS = tuple(_LAYOUTS)  # Versions whose tables and trees are verified
+
+
+def _layout(version, what):
+    if version not in _LAYOUTS:
+        raise ValueError(f"terrain.dat version {version} {what} are not verified (only {BODY_VERSIONS})")
+    return _LAYOUTS[version]
 _HEADER = struct.Struct("<4b5i2f")
 _HEADER_FLOAT_UNIT = struct.Struct("<4b2if2i2f")  # Version 29 stores the unit size as a float
 
@@ -62,12 +85,10 @@ class TerrainTables:
 
 def read_tables(data):
     """The vegetation, brush and material name tables after the header."""
-    version = read_header(data).version
-    if version not in BODY_VERSIONS:
-        raise ValueError(f"terrain.dat version {version} tables are not verified (only {BODY_VERSIONS})")
+    layout = _layout(read_header(data).version, "tables")
     offset = _HEADER.size
     tables = []
-    for entry_size in (VEGETATION_ENTRY_SIZE, NAME_SIZE, NAME_SIZE):
+    for entry_size in (layout.vegetation_entry, NAME_SIZE, NAME_SIZE):
         (count,) = _unpack("<i", data, offset)
         offset += 4
         if count < 0 or offset + count * entry_size > len(data):
@@ -104,13 +125,14 @@ def _walk_terrain(data, offset, header, leaves):
     """Walk the quadtree from offset; append its leaves to leaves (unless None) and
     return the offset after it. The tree is stored pre-order with every node present,
     so its node count is fixed by its depth and it can be walked as a flat run."""
+    node_version = _layout(header.version, "quadtrees").terrain_node
     depth = int(math.log2(header.sectors_per_side))
     node_count = (4 ** (depth + 1) - 1) // 3
     lod_errors = int(math.log2(header.sector_size / header.unit_size))
     for _ in range(node_count):
         version, _, *bounds, height_offset, height_range, size, surface_types = _unpack(_TERRAIN_NODE.format, data, offset)
-        if version != TERRAIN_NODE_VERSION:
-            raise ValueError(f"terrain.dat quadtree node at {offset} has version {version}, expected {TERRAIN_NODE_VERSION}")
+        if version != node_version:
+            raise ValueError(f"terrain.dat quadtree node at {offset} has version {version}, expected {node_version}")
         samples = offset + _TERRAIN_NODE.size
         surfaces = samples + _pad4(size * size * 2) + lod_errors * 4
         if leaves is not None and size:
@@ -144,62 +166,59 @@ class VegetationRecord:
     angle: int       # Raw byte; rotation about Z, assumed angle / 255 * 360 degrees (not verified)
 
 
-def read_objects(data, offset):
+def read_objects(data, offset, version=24):
     """Brush and vegetation records from the object octree at offset, in file order.
-    Decals, water volumes, roads and distance clouds are skipped."""
+    Decals, water volumes, roads, clouds, light shapes, voxels and merged meshes are skipped."""
     records = []
-    _read_object_node(data, offset, records)
+    _read_object_node(data, offset, records, _layout(version, "octrees"))
     return records
 
 
-def _read_object_node(data, offset, records):
+def _read_object_node(data, offset, records, layout):
     """Reads one octree node and its children; returns the offset after them."""
     version, child_mask, *_, block_size = _unpack(_OBJECT_NODE.format, data, offset)
-    if version != OBJECT_NODE_VERSION:
-        raise ValueError(f"terrain.dat object node at {offset} has version {version}, expected {OBJECT_NODE_VERSION}")
+    if version != layout.object_node:
+        raise ValueError(f"terrain.dat object node at {offset} has version {version}, expected {layout.object_node}")
     position = offset + _OBJECT_NODE.size
     end = position + block_size
     if end > len(data):
         raise ValueError(f"terrain.dat object node at {offset} runs past the end of the data")
     while position < end:
-        size = _record_size(data, position)
+        size = _record_size(data, position, layout)
         if position + size > end:
             raise ValueError(f"terrain.dat object record at {position} runs past its node's end ({end})")
-        record = _read_record(data, position)
+        record = _read_record(data, position, layout)
         if record is not None:
             records.append(record)
         position += size
     for bit in range(8):
         if child_mask & (1 << bit):
-            end = _read_object_node(data, end, records)
+            end = _read_object_node(data, end, records, layout)
     return end
 
 
-def _record_size(data, offset):
+def _record_size(data, offset, layout):
     (kind,) = _unpack("<i", data, offset)
-    if kind == BRUSH:
-        return 104
-    if kind == VEGETATION:
-        return 64
-    if kind == DECAL:
-        return 120
-    if kind == CLOUD:
-        return 72
+    if kind in layout.sizes:
+        return layout.sizes[kind]
+    count = lambda at: _unpack("<i", data, offset + at)[0]
     if kind == WATER:
-        return 124 + 12 * (_unpack("<i", data, offset + 108)[0] + _unpack("<i", data, offset + 120)[0])
-    if kind == ROAD:
-        return 72 + 12 * _unpack("<i", data, offset + 44)[0]
+        head, first, second = layout.water
+        return head + 12 * (count(first) + count(second))
+    if kind in layout.counted:  # A road's vertices; a merged mesh's int pairs (after a box)
+        return layout.fields + 28 + layout.counted[kind] * count(layout.fields)
     raise ValueError(f"terrain.dat object record at {offset} has unknown type {kind}")
 
 
-def _read_record(data, offset):
-    kind, *bounds, layer, _flags, index, _ = _RECORD_HEAD.unpack_from(data, offset)
+def _read_record(data, offset, layout):
+    kind, *bounds, layer, _flags, index = _RECORD_HEAD.unpack_from(data, offset)
+    fields = offset + layout.fields
     if kind == BRUSH:
-        matrix = struct.unpack_from("<12f", data, offset + 44)
-        (material,) = struct.unpack_from("<i", data, offset + 96)
+        matrix = struct.unpack_from("<12f", data, fields)
+        (material,) = struct.unpack_from("<i", data, fields + 52)
         return BrushRecord(index, layer, tuple(bounds), matrix, material)
     if kind == VEGETATION:
-        x, y, z, scale, _brightness, angle = struct.unpack_from("<4f2B", data, offset + 44)
+        x, y, z, scale, _brightness, angle = struct.unpack_from("<4f2B", data, fields)
         return VegetationRecord(index, layer, tuple(bounds), (x, y, z), scale, angle)
     return None
 

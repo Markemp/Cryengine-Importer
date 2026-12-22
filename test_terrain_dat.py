@@ -1,3 +1,4 @@
+import dataclasses
 import struct
 import sys
 import unittest
@@ -19,8 +20,9 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, name_field, node_bytes,
-                              octree_node, record_head, road_bytes, tables_bytes, vegetation_bytes, water_bytes)
+from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, merged_mesh_bytes, name_field,
+                              node_bytes, octree_node, record_head, road_bytes, tables_bytes, vegetation_bytes,
+                              water_bytes)
 from io_cryengine_importer.terrain_dat import (TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain,
                                                read_objects, read_leaves, BrushRecord, TerrainLeaf, VegetationRecord)
 
@@ -184,6 +186,37 @@ class TestReadObjects(unittest.TestCase):
         node = octree_node([brush_bytes(1)])
         with self.assertRaisesRegex(ValueError, "version 3"):
             read_objects(struct.pack("<h", 3) + node[2:], 0)
+
+
+class TestVersion25(unittest.TestCase):
+    """Crysis 3: every level is version 25. Laid out as 24, but its vegetation entries are 352 bytes,
+    its quadtree nodes version 6, its octree nodes version 5, and its records' own fields start
+    at +40, not +44."""
+    def test_header(self):
+        self.assertEqual(read_header(header_bytes(version=25)).unit_size, 2.0)
+
+    def test_tables(self):
+        data = header_bytes(version=25) + tables_bytes(VEGETATION, BRUSHES, MATERIALS, version=25)
+        self.assertEqual(read_tables(data), TerrainTables(list(VEGETATION), list(BRUSHES), list(MATERIALS), len(data)))
+
+    def test_quadtree_nodes_are_version_6(self):
+        header = dataclasses.replace(quadtree_header(2), version=25)
+        nodes = [node_bytes(version=6), node_bytes(2, b"\x00", version=6, offset=1.0)] + [node_bytes(version=6)] * 3
+        self.assertEqual([l.offset for l in read_leaves(b"".join(nodes), 0, header)], [1.0])
+
+    def test_brushes_and_vegetation_among_skipped_records(self):
+        decal = record_head(7, 0, version=25) + b"\0" * 76
+        light_shape = record_head(22, 0, version=25) + b"\0" * 52
+        voxel = struct.pack("<i6fi", 5, *BOX, 100)
+        data = octree_node([brush_bytes(7, material=2, version=25), decal, road_bytes(3, version=25),
+                            water_bytes(2, 1, version=25), light_shape, merged_mesh_bytes(3), voxel,
+                            vegetation_bytes(4, version=25)], version=5)
+        self.assertEqual(read_objects(data, 0, version=25), [
+            BrushRecord(index=7, layer=3, bounds=BOX, matrix=MATRIX, material=2),
+            VegetationRecord(index=4, layer=3, bounds=BOX, position=(10.0, 20.0, 5.0), scale=1.5, angle=64)])
+
+    def test_record_sizes(self):
+        self.assertEqual([len(brush_bytes(0, version=25)), len(vegetation_bytes(0, version=25))], [100, 60])
 
 
 if __name__ == "__main__":

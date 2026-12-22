@@ -645,6 +645,11 @@ def import_asset_geometry(filepath):
     constants.basedir = get_base_dir(filepath)
     constants.texture_extension = ".dds"
     objects = import_geometry(filepath, constants.basedir) or []
+    if objects:  # Its own top-level collection, as characters and ships get: the outliner stays tidy
+        collection = bpy.data.collections.new(asset_name(filepath))
+        bpy.context.scene.collection.children.link(collection)
+        for obj in objects:
+            collections.move_object_to_collection(obj, collection)
     for obj in objects:
         if obj.type == 'ARMATURE':  # Not the converter's "Skeleton"; a .cga's root mesh may hold the name
             name = asset_name(filepath)

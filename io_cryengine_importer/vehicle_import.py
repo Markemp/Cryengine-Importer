@@ -1,7 +1,7 @@
 """Crysis 3 vehicles in Blender: the body model with each part on the body node named
 after it (vehicles.py reads the script), on an armature with a bone per moving part, at rest;
 turrets turned, wheels rolled, travelling and the front axle steered by sliders on it (limits the game's),
-wishbones aiming at their wheels and dampers stretching; their lights,
+wishbones aiming at their wheels and dampers stretching; the body's .anm clips as its actions; their lights,
 off, switched by group (Headlights, Brake, Reverse, Warning); their paints as material sets."""
 
 import collections
@@ -13,7 +13,8 @@ import re
 import bpy
 import mathutils
 
-from . import (constants, conversion, converter as cry_converter, instancing, material_sets, materials, mtl_variants,
+from . import (animations, constants, conversion, converter as cry_converter, instancing, material_sets, materials,
+               mtl_variants,
                utilities, vehicles)
 
 _SUFFIX = re.compile(r"\.\d{3}$")
@@ -65,6 +66,7 @@ def import_vehicle_script(path, basedir, report, converter=None, minimum=cry_con
     sources = vehicle_sources(path, basedir)
     conversion.convert_models([s for s in sources if os.path.isfile(s) and cry_converter.conversion_reason(
         s, cry_converter.usda_path(s), minimum)], basedir, converter, report, minimum)
+    convert_clips(sources, basedir, converter, report)
     name = vehicles.read_vehicle(path).name or os.path.splitext(os.path.basename(path))[0]
     collection = bpy.data.collections.new(name)
     bpy.context.scene.collection.children.link(collection)
@@ -98,7 +100,22 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     collection.objects.link(root)
     suspension = [s for s in vehicle.suspension if s.part in nodes and s.helper in nodes and s.target in vehicle.joints]
     helpers = {s.helper: _moving_parent(s.target, vehicle.joints) if s.ignore_rotation else s.target for s in suspension}
-    bones = _add_bones(root, vehicle.joints, nodes, {s.part: s.helper for s in suspension}, helpers)
+    clips = cry_converter.clip_files(_source(basedir, vehicle.body))
+    keyed = set()
+    for clip in clips:
+        with open(clip, encoding="utf-8", errors="replace") as f:
+            keyed |= vehicles.clip_joints(f.read())
+    joints = dict(vehicle.joints)
+    node_parents = _node_parents(parents)
+    for node in sorted(keyed - set(joints)):
+        if node in nodes:  # A node only a clip moves (the helicopter's rotors, its body hovering)
+            joints[node] = None
+    for node in joints:  # Nest bones as the model nests its nodes, as the clips' keys expect
+        parent = node_parents.get(node, joints[node])
+        while parent is not None and parent not in joints:
+            parent = node_parents.get(parent)
+        joints[node] = parent if node in node_parents else joints[node]
+    bones = _add_bones(root, joints, nodes, {s.part: s.helper for s in suspension}, helpers)
     objects = [o for o in body if _base(o.name) not in vehicle.hidden]
     own = list(objects)
     owners = {o: _owner(o.name, parents, bones) for o in objects}
@@ -136,8 +153,9 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     _add_turrets(root, vehicle.turrets, bones)
     _add_wheels(root, vehicle, bones, owners)
     _add_suspension(root, suspension, bones)
+    _add_clips(root, clips, vehicle.body)
     for light in vehicle.lights:
-        _make_light(light, name, root, collection)
+        _make_light(light, name, root, collection, bones.get(light.part))
     mtls = collections.Counter(slot.get("mtl") for o in own if o.type == 'MESH'
                                for slot in o.get("cryengine_slots", ()) if slot.get("mtl"))
     sets = _paint_sets(vehicle.paints, mtls.most_common(1)[0][0], basedir) if mtls else []
@@ -148,6 +166,36 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     elif paint:
         report.add_skipped(name, f"paint not found: {paint}")
     return root
+
+
+def _node_parents(parents):
+    """{node: its parent node} by base name, from import_usd_objects' record (a node holding a
+    lone mesh comes in as that mesh, its own empty otherwise, the mesh then a child of it)."""
+    nested = {}
+    for name, parent in parents.items():
+        node, above = _base(name), _base(parent) if parent else None
+        if above != node:
+            nested.setdefault(node, above)
+    return nested
+
+
+def _add_clips(root, clips, body):
+    """The clips as actions of root named after the clip, kept and left unassigned (the vehicle stays at rest)."""
+    stem = os.path.splitext(os.path.basename(body.replace("\\", "/")))[0]
+    for clip in clips:
+        animations.import_animation(clip, root, name=animations.clip_name(clip, stem))
+    if clips and root.animation_data:
+        root.animation_data.action = None
+
+
+def convert_clips(sources, basedir, converter, report):
+    """Convert the .anm clips of the models among sources that have some and none converted yet."""
+    for model in cry_converter.clips_to_convert(sources) if converter else ():
+        try:
+            cry_converter.convert_clips(converter, model, basedir)
+        except OSError as e:
+            report.add_warning(f"{os.path.basename(model)}: clips not converted: {e}")
+            return
 
 
 def _moving_parent(part, joints):
@@ -317,8 +365,8 @@ def _paint_sets(paints, body_mtl, basedir):
     return [(name, {body_mtl: mtl}) for name, mtl in paints.items() if wanted is not None and count(mtl) == wanted]
 
 
-def _make_light(light, name, root, collection):
-    """A vehicle light at its helper (vehicle space), parented to root, off."""
+def _make_light(light, name, root, collection, bone=None):
+    """A vehicle light at its helper (vehicle space), parented to root (on bone, its helper's part's), off."""
     spot = light.angle is not None and light.radius >= SPOT_REACH
     data = bpy.data.lights.new(f"{name} {light.name}", 'SPOT' if spot else 'POINT')
     data.color = light.colour
@@ -333,8 +381,15 @@ def _make_light(light, name, root, collection):
     collection.objects.link(obj)
     obj.parent = root
     rotation = mathutils.Vector(light.direction).to_track_quat('-Z', 'Y')  # Blender's lights shine down their -z
-    obj.matrix_parent_inverse.identity()
-    obj.matrix_basis = mathutils.Matrix.LocRotScale(light.position, rotation, None)
+    world = root.matrix_world @ mathutils.Matrix.LocRotScale(light.position, rotation, None)
+    if bone:
+        obj.parent_type, obj.parent_bone = 'BONE', bone
+        rest = root.data.bones[bone]
+        tail = rest.matrix_local @ mathutils.Matrix.Translation((0, rest.length, 0))  # Bone children hang from its tail
+        obj.matrix_parent_inverse = tail.inverted()
+    else:
+        obj.matrix_parent_inverse.identity()
+    obj.matrix_basis = root.matrix_world.inverted() @ world
     obj.hide_render = obj.hide_viewport = True
 
 

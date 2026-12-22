@@ -196,6 +196,33 @@ def convert_animations(command, model, databases, gamedir):
     return sorted(c for c in glob.glob(pattern) if os.stat(c).st_mtime_ns != before.get(c))
 
 
+def clip_folder(model):
+    """Where a model's .anm clips are converted: <stem>_clips beside it, so its own .usda stays static."""
+    return os.path.splitext(model)[0] + "_clips"
+
+
+def clip_files(model):
+    """The converted clips of a model (clip_folder), sorted."""
+    stem = os.path.splitext(os.path.basename(model))[0]
+    return sorted(glob.glob(os.path.join(glob.escape(clip_folder(model)), glob.escape(stem) + "_anim_*.usda")))
+
+
+def clips_to_convert(models):
+    """The models with .anm clips beside them (<stem>.anm, <stem>_<clip>.anm) and none converted yet."""
+    def has_clips(model):
+        stem = glob.escape(os.path.splitext(model)[0])
+        return bool(glob.glob(stem + ".anm") or glob.glob(stem + "_*.anm"))
+    return [m for m in models if os.path.isfile(m) and has_clips(m) and not clip_files(m)]
+
+
+def convert_clips(command, model, gamedir):
+    """Convert a model's .anm clips (with -anim) into clip_folder(model); its own .usda isn't
+    touched. Returns the clips there. Raises OSError if the converter can't be started."""
+    subprocess.run([*command, model, "-usd", "-gamedir", gamedir, "-keepext", "-anim", "-outputdir", clip_folder(model)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return clip_files(model)
+
+
 def installer_asset(release):
     """(name, url, version) of the release's installer, or None. Only HTTPS downloads
     from github.com are accepted."""

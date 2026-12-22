@@ -13,6 +13,7 @@ are left out; parts are at rest (no wheel turning, suspension IK or turret aimin
 from dataclasses import dataclass, field
 import glob
 import os
+import re
 from typing import Optional
 import xml.etree.ElementTree as ET
 
@@ -83,6 +84,7 @@ class VehicleLight:
     strength: float          # The type's diffuseMult
     radius: float            # How far it reaches, metres
     angle: Optional[float]   # A spot's cone, degrees; None for a point light
+    part: Optional[str] = None  # The part its helper rides
 
 
 def light_defaults(basedir):
@@ -176,6 +178,18 @@ def _suspension(root):
     return found
 
 
+def clip_joints(text):
+    """The node names (a joint path's last part) a converted clip file's animations key."""
+    joints, animating = set(), False
+    for line in text.splitlines():
+        if "def SkelAnimation" in line:
+            animating = True
+        elif animating and "uniform token[] joints" in line:
+            joints.update(path.rsplit("/", 1)[-1] for path in re.findall(r'"([^"]+)"', line))
+            animating = False
+    return joints
+
+
 def _wheels(root):
     wheels = []
     for part in root.iter("Part"):
@@ -235,7 +249,8 @@ def _lights(root, defaults):
         lights.append(VehicleLight(name, kind, groups.get(name, TYPE_GROUPS.get(kind, "Headlights")),
                                    _vec(helper.get("position")), _vec(helper.get("direction"), (0, 1, 0)),
                                    _vec(settings.get("diffuse"), (1, 1, 1)), float(settings.get("diffuseMult", 1)),
-                                   float(settings.get("radius", 1)), float(angle) if angle else None))
+                                   float(settings.get("radius", 1)), float(angle) if angle else None,
+                                   helper.get("part")))
     return lights
 
 

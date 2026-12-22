@@ -21,7 +21,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.vehicles import (Suspension, Turret, VehicleLight, Wheel, VehiclePart, archetype_properties,  # noqa: E402
-                                            light_defaults, read_vehicle, vehicle_options, vehicle_scripts)
+                                            clip_joints, light_defaults, read_vehicle, vehicle_options, vehicle_scripts)
 
 # Crysis 3's AssaultBuggy.xml, cut down
 BUGGY = """<Vehicle name="AssaultBuggy" actionMap="">
@@ -169,7 +169,7 @@ class TestVehicleLights(unittest.TestCase):
 
     def test_a_light_takes_its_types_settings_at_its_helper(self):
         self.assertEqual(VehicleLight("headLightLeft", "Headlight", "Headlights", (-0.27, 2.55, 1.03), (0.5, 1, -0.2),
-                                      (1, 1, 1), 0.25, 20, 50), self.lights["headLightLeft"])
+                                      (1, 1, 1), 0.25, 20, 50, "body"), self.lights["headLightLeft"])
 
     def test_groups_are_how_the_driver_switches_them(self):
         # toggle: the lights key; a light no action lists goes by its type (brake lights light when braking)
@@ -257,6 +257,20 @@ class TestSuspension(unittest.TestCase):
             buggy = read_vehicle(path)
         self.assertEqual([Suspension("arm", "wheel1", "wheel1_ik", "rotate", True),
                           Suspension("damper", "arm", "arm_term", "stretch", False)], buggy.suspension)
+
+
+
+class TestClipJoints(unittest.TestCase):
+    def test_the_nodes_a_clip_keys_not_its_whole_skeleton(self):
+        text = """def Skeleton "Skeleton"
+        {
+            uniform token[] joints = ["heli", "heli/body", "heli/body/rotor_top", "heli/body/glass"]
+            def SkelAnimation "rotate"
+            {
+                uniform token[] joints = ["heli/body/rotor_top", "heli/body"]
+            }
+        }"""
+        self.assertEqual({"rotor_top", "body"}, clip_joints(text))
 
 
 if __name__ == "__main__":

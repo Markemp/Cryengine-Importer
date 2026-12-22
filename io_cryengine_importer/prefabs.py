@@ -319,10 +319,12 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
         instancing.character_sources(p.mesh.replace("\\", "/"), basedir) if instancing.is_character(p)
         else [_model_path(basedir, p.mesh)])})
     scripts, archetypes = vehicle_import.catalogue(basedir)
-    sources += vehicle_import.entity_sources([parsed for _, _, others in flattened for parsed, _, _ in others
-                                              if vehicle_import.is_vehicle(parsed, scripts)], scripts, archetypes, basedir)
+    vehicle_sources = vehicle_import.entity_sources([parsed for _, _, others in flattened for parsed, _, _ in others
+                                                     if vehicle_import.is_vehicle(parsed, scripts)], scripts, archetypes, basedir)
+    sources += vehicle_sources
     conversion.convert_models([s for s in sources if cry_converter.conversion_reason(
         s, cry_converter.usda_path(s), minimum)], basedir, converter, report, minimum)
+    vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
     instances = use_instances('AUTO', sum(len(placements) for _, placements, _ in flattened))
 
     root_coll = _ensure_collection(library_name)

@@ -92,8 +92,10 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     scripts, archetypes = vehicle_import.catalogue(basedir) if others else ({}, {})
     vehicles = [other for other in others if vehicle_import.is_vehicle(other[0], scripts)]
     others = [other for other in others if not vehicle_import.is_vehicle(other[0], scripts)]
+    vehicle_sources = vehicle_import.entity_sources([v[0] for v in vehicles], scripts, archetypes, basedir)
     _convert_models(placements + [p for p, _ in cover], model_path, level_pak_path, level_dir, basedir, converter, report,
-                    extra=vehicle_import.entity_sources([v[0] for v in vehicles], scripts, archetypes, basedir))
+                    extra=vehicle_sources)
+    vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
 
     root = _new_collection(level, bpy.context.scene.collection)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)

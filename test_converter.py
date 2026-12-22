@@ -30,7 +30,7 @@ from io_cryengine_importer.converter import (ANIMATION_MINIMUM_VERSION, EXE_NAME
                                              conversion_reason, convert_animations, converter_version, existing_usda,
                                              find_converter, install_latest_converter, installer_asset,
                                              parse_version, run_converter, signed_by_signpath, usda_path, usda_version,
-                                             CONVERT_BATCH, model_file)
+                                             CONVERT_BATCH, model_file, convert_clips, clips_to_convert, clip_files)
 
 FAKE_CONVERTER = r'''
 import os, sys
@@ -317,6 +317,44 @@ for i, arg in enumerate(args):
         for clip in ("in", "loop"):
             open(f"{model}_anim_{database}_{clip}.usda", "w").close()
 '''
+
+
+FAKE_CLIP_CONVERTER = r'''
+import os, sys
+args = sys.argv[1:]
+with open(os.path.join(args[args.index("-gamedir") + 1], "args.txt"), "w") as f:
+    f.write("\n".join(args))
+out = args[args.index("-outputdir") + 1]
+os.makedirs(out, exist_ok=True)
+stem = os.path.splitext(os.path.basename(args[0]))[0]
+for name in (stem, stem + "_anim_rotate"):
+    open(os.path.join(out, name + ".usda"), "w").close()
+'''
+
+
+class TestConvertClips(TempDirTestCase):
+    """A vehicle body's .anm clips, converted beside it into <stem>_clips (its own .usda stays static)."""
+
+    def setUp(self):
+        super().setUp()
+        self.command = [sys.executable, self.write("tools/fake_converter.py", FAKE_CLIP_CONVERTER)]
+        self.model = self.write("objects/heli/heli.cga", "cga")
+
+    def test_converts_into_a_folder_of_its_own(self):
+        clips = convert_clips(self.command, self.model, self.dir)
+        with open(os.path.join(self.dir, "args.txt")) as f:
+            args = f.read().split("\n")
+        folder = os.path.join(self.dir, "objects", "heli", "heli_clips")
+        self.assertEqual([self.model, "-usd", "-gamedir", self.dir, "-keepext", "-anim", "-outputdir", folder], args)
+        self.assertEqual([os.path.join(folder, "heli_anim_rotate.usda")], clips)
+        self.assertEqual(clips, clip_files(self.model))
+
+    def test_only_models_with_clips_and_none_converted_yet(self):
+        plain = self.write("objects/car/car.cga", "cga")
+        self.write("objects/heli/heli_rotate.anm", "anm")
+        self.assertEqual([self.model], clips_to_convert([self.model, plain]))
+        convert_clips(self.command, self.model, self.dir)
+        self.assertEqual([], clips_to_convert([self.model, plain]))
 
 
 class TestConvertAnimations(TempDirTestCase):

@@ -10,7 +10,7 @@ import sys
 import unittest
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, TRIANGLE  # noqa: E402
@@ -21,7 +21,7 @@ from io_cryengine_importer.vehicle_import import import_vehicle, vehicle_sources
 
 SCRIPT = """<Vehicle name="Buggy">
  <Helpers>
-  <Helper name="headLight" position="0,2,1" direction="1,0,0" part="body" />
+  <Helper name="headLight" position="0,2,1" direction="1,0,0" part="wheel1" />
   <Helper name="brakeLight" position="0,-2,1" direction="0,-1,0" part="body" />
  </Helpers>
  <Parts>
@@ -29,7 +29,7 @@ SCRIPT = """<Vehicle name="Buggy">
    <Parts>
     <Part name="monitor" class="AnimatedJoint" isHidden="1" />
     <Part name="pods" class="AnimatedJoint"><AnimatedJoint filename="objects/pods.cgf" id="idPods" /></Part>
-    <Part name="wheel1" class="SubPartWheel"><SubPart filename="objects/tire.cga" geometryname="wheel" /></Part>
+    <Part name="wheel1" class="SubPartWheel"><SubPartWheel axle="0" rimRadius="0.5"/><SubPart filename="objects/tire.cga" geometryname="wheel" /></Part>
     <Part name="gone" class="AnimatedJoint"><AnimatedJoint filename="objects/missing.cgf" /></Part>
     <Part name="headLight" class="Light" helper="headLight"><Light type="Headlight" /></Part>
     <Part name="brakeLight" class="Light" helper="brakeLight"><Light type="Brake" /></Part>
@@ -37,6 +37,7 @@ SCRIPT = """<Vehicle name="Buggy">
    <Animated filename="objects/buggy.cga" />
   </Part>
  </Parts>
+ <MovementParams><ArcadeWheeled v0SteerMax="45"/></MovementParams>
  <Modifications>
   <Modification name="unarmed"><Elems><Elem idRef="idPods" name="filename" value="" /></Elems></Modification>
  </Modifications>
@@ -103,7 +104,7 @@ class TestImportVehicle(BlenderTestCase):
 
     def test_parts_sit_on_the_body_nodes_named_after_them(self):
         root = self.build()
-        self.assertEqual(("buggy_1", 'EMPTY'), (root.name, root.type))
+        self.assertEqual(("buggy_1", 'ARMATURE'), (root.name, root.type))
         self.assertEqual({"body": (0, 0, 0), "wheel": (1, 2, 0), "pod": (0.5, 0, 1)}, self.placed(root))
         # A SubPart takes only its geometry node; a hidden body node is left out
 
@@ -154,7 +155,9 @@ class TestVehicleLights(BlenderTestCase):
     def test_lights_at_their_helpers_off(self):
         head, brake = self.lights["Buggy headLight"], self.lights["Buggy brakeLight"]
         self.assertEqual(('SPOT', 'POINT'), (head.data.type, brake.data.type))  # The brake light reaches 10 cm
-        world = self.root.matrix_world @ head.matrix_parent_inverse @ head.matrix_basis  # Hidden: not evaluated
+        bone = self.root.data.bones[head.parent_bone]  # Hidden, so not evaluated: from its bone's tail at rest
+        world = (self.root.matrix_world @ bone.matrix_local @ Matrix.Translation((0, bone.length, 0))
+                 @ head.matrix_parent_inverse @ head.matrix_basis)
         self.assertEqual((10, 2, 1), world.translation.to_tuple(4))
         aim = world.to_quaternion() @ Vector((0, 0, -1))  # Blender's spots shine down their -z
         self.assertEqual((1, 0, 0), aim.to_tuple(4))
@@ -169,6 +172,10 @@ class TestVehicleLights(BlenderTestCase):
         self.assertFalse(self.lights["Buggy headLight"].hide_render)
         self.assertTrue(self.lights["Buggy brakeLight"].hide_render)
         self.assertEqual(self.root, vehicle_import.vehicle_of(self.lights["Buggy headLight"]))
+
+    def test_a_light_rides_its_helpers_part(self):
+        self.assertEqual([("BONE", "wheel1"), ("OBJECT", "")],
+                         [(self.lights[n].parent_type, self.lights[n].parent_bone) for n in ("Buggy headLight", "Buggy brakeLight")])
 
     def test_the_sidebar_switches_the_selected_vehicles_lights(self):
         import io_cryengine_importer as addon
@@ -261,6 +268,213 @@ class TestVehiclePaints(BlenderTestCase):
         root = import_vehicle(self.script, "Jeep", self.collection, self.folder.name, report, paint="gone")
         self.assertEqual("Default", material_sets.current(root))
         self.assertIn(("Jeep", "paint not found: gone"), report.skipped)
+
+
+
+TURRET_SCRIPT = """<Vehicle name="Tank">
+ <Parts><Part name="body" class="Animated"><Parts>
+  <Part name="turret" class="AnimatedJoint"><Parts>
+   <Part name="gun" class="AnimatedJoint"><AnimatedJoint/></Part>
+  </Parts><AnimatedJoint/></Part>
+ </Parts><Animated filename="objects/tank.cga"/></Part></Parts>
+ <Seats><Seat name="gunner"><SeatActions><SeatAction class="RotateTurret"><RotateTurret>
+  <Yaw part="turret"><Limits><Limit value="-90"/><Limit value="90"/></Limits></Yaw>
+  <Pitch part="gun"><Limits><Limit value="-10"/><Limit value="45"/></Limits></Pitch>
+ </RotateTurret></SeatAction></SeatActions></Seat></Seats>
+</Vehicle>"""
+
+
+def node(name, offset, children=""):
+    return f"""
+    def Xform "{name}"
+    {{
+        double3 xformOp:translate = {offset}
+        uniform token[] xformOpOrder = ["xformOp:translate"]{TRIANGLE.format(name=name)}{children}
+    }}"""
+
+
+TANK_USDA = ('#usda 1.0\n(\n    defaultPrim = "root"\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n\ndef Xform "root"\n{'
+             + node("body", (0, 0, 0)) + node("turret", (0, 1, 1), node("gun", (0, 0.5, 0)) + node("hatch", (0.2, 0, 0.3)))
+             + "\n}\n")
+
+
+class TestVehicleRig(BlenderTestCase):
+    """A vehicle as an armature: a bone per moving part, turrets turned by sliders."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        self.write("objects/tank.usda", TANK_USDA)
+        script = self.write("Tank.xml", TURRET_SCRIPT)
+        self.root = import_vehicle(script, "Tank", self.collection, self.folder.name, ImportReport())
+        self.objects = {o.name.split(".")[0]: o for o in self.root.children}
+
+    def test_a_bone_per_moving_part_nested_as_the_script_nests_them(self):
+        self.assertEqual('ARMATURE', self.root.type)
+        bones = self.root.data.bones
+        self.assertEqual({"turret", "gun"}, set(bones.keys()))
+        self.assertEqual("turret", bones["gun"].parent.name)
+        self.assertEqual((0, 1.5, 1), bones["gun"].head_local.to_tuple(4))
+
+    def test_meshes_follow_the_part_they_sit_in(self):
+        # The hatch is no part of its own: it rides its node's nearest moving ancestor
+        self.assertEqual([("BONE", "turret"), ("BONE", "gun"), ("OBJECT", "")],
+                         [(self.objects[n].parent_type, self.objects[n].parent_bone) for n in ("hatch", "gun", "body")])
+
+    def test_turret_sliders_within_the_games_limits(self):
+        limits = self.root.id_properties_ui("yaw:turret").as_dict()
+        self.assertEqual((-90, 90), (limits["min"], limits["max"]))
+        self.root["yaw:turret"] = 90.0
+        self.root["pitch:gun"] = 45.0
+        bpy.context.view_layer.update()
+        self.assertEqual((-0.5, 1, 1), self.objects["gun"].matrix_world.translation.to_tuple(3))  # Yawed a quarter turn
+        aim = self.objects["gun"].matrix_world.to_quaternion() @ Vector((0, 1, 0))
+        self.assertEqual((-0.707, 0, 0.707), aim.to_tuple(3))  # Pitched up half way
+        self.assertEqual((0, 0, 0), self.objects["body"].matrix_world.translation.to_tuple(3))  # On no bone
+
+
+
+class TestWheels(BlenderTestCase):
+    """Wheels roll with the distance slider and the front axle turns with the steer slider."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = import_vehicle(write_vehicle(self.folder.name), "Buggy", self.collection, self.folder.name, ImportReport())
+        self.wheel = next(o for o in self.root.children if o.name.startswith("wheel"))
+
+    def corner(self):
+        self.root.update_tag()  # Setting a slider from Python doesn't tag it, as the panel does
+        bpy.context.view_layer.update()
+        return (self.wheel.matrix_world @ Vector((0, 1, 0))).to_tuple(3)  # Its triangle's corner, 1 m ahead at rest
+
+    def test_the_wheel_rolls_by_the_distance_over_its_radius(self):
+        self.assertEqual((1, 3, 0), self.corner())
+        self.root["distance"] = math.pi * 0.5  # Half a turn of a 0.5 m wheel (its flat mesh has no height: rimRadius)
+        self.assertEqual((1, 1, 0), self.corner())
+
+    def test_the_front_axle_steers_within_the_games_limit(self):
+        self.assertEqual(45, self.root.id_properties_ui("steer").as_dict()["max"])
+        self.root["steer"] = 30.0
+        self.assertEqual((0.5, 2.866, 0), self.corner())  # Positive turns left (about +z)
+
+
+
+SUSPENSION_SCRIPT = """<Vehicle name="Buggy">
+ <Helpers>
+  <Helper name="wheel1_ik" position="0,0,0" part="wheel1"/>
+  <Helper name="arm_term" position="0,0,0" part="arm"/>
+ </Helpers>
+ <Parts><Part name="body" class="Animated"><Parts>
+  <Part name="wheel1" class="SubPartWheel"><SubPartWheel axle="0" rimRadius="0.5" suspLength="0.2"/></Part>
+  <Part name="arm" class="SuspensionPart"><IK target="wheel1" targetHelper="wheel1_ik" mode="rotate" ignoreTargetRotation="1"/></Part>
+  <Part name="damper" class="SuspensionPart"><IK target="arm" targetHelper="arm_term" mode="stretch" ignoreTargetRotation="0"/></Part>
+ </Parts><Animated filename="objects/buggy.cga"/></Part></Parts>
+</Vehicle>"""
+
+
+class TestSuspension(BlenderTestCase):
+    """Wheels travel with their suspension sliders; wishbones aim at them and dampers stretch."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        body = ('#usda 1.0\n(\n    defaultPrim = "root"\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n\ndef Xform "root"\n{'
+                + node("body", (0, 0, 0)) + node("wheel1", (1, 0, 0)) + node("wheel1_ik", (1, 0, 0))
+                + node("arm", (0.2, 0, 0)) + node("arm_term", (0.6, 0, 0)) + node("damper", (0.4, 0, 0.5)) + "\n}\n")
+        self.write("objects/buggy.usda", body)
+        script = self.write("Buggy.xml", SUSPENSION_SCRIPT)
+        self.root = import_vehicle(script, "Buggy", self.collection, self.folder.name, ImportReport())
+
+    def pose(self, **sliders):
+        for key, value in sliders.items():
+            self.root[key.replace("__", ":")] = value
+        self.root.update_tag()
+        bpy.context.view_layer.update()
+        return self.root.pose.bones
+
+    def test_the_wheel_travels_and_the_arm_follows(self):
+        self.assertEqual((-0.2, 0.2), (self.root.id_properties_ui("suspension:wheel1").as_dict()["min"],
+                                       self.root.id_properties_ui("suspension:wheel1").as_dict()["max"]))
+        bones = self.pose(suspension__wheel1=0.2)
+        self.assertEqual((1, 0, 0.2), bones["wheel1"].head.to_tuple(3))
+        arm = bones["arm"]
+        self.assertEqual(Vector((0.8, 0, 0.2)).normalized().to_tuple(3), (arm.tail - arm.head).normalized().to_tuple(3))
+
+    def test_the_damper_stretches_to_the_arm(self):
+        bones = self.pose(suspension__wheel1=0.2)
+        self.assertEqual(bones["arm_term"].head.to_tuple(3), bones["damper"].tail.to_tuple(3))
+
+    def test_steering_leaves_the_arm_alone(self):
+        bones = self.pose(steer=30.0)
+        self.assertEqual((1, 0, 0), (bones["arm"].tail - bones["arm"].head).normalized().to_tuple(3))
+
+
+
+SPIN_CLIP = """#usda 1.0
+(
+    timeCodesPerSecond = 30
+    upAxis = "Z"
+)
+
+def Xform "tank"
+{
+    def SkelRoot "Armature"
+    {
+        def Skeleton "Skeleton" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            uniform token[] joints = ["tank", "tank/turret", "tank/turret/hatch"]
+            uniform matrix4d[] bindTransforms = [( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ), ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 1, 1) ), ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.2, 1, 1.3, 1) )]
+            uniform matrix4d[] restTransforms = [( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ), ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 1, 1) ), ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.2, 0, 0.3, 1) )]
+            rel skel:animationSource = </tank/Armature/Skeleton/spin>
+
+            def SkelAnimation "spin"
+            {
+                uniform token[] joints = ["tank/turret/hatch"]
+                float3[] translations.timeSamples = {
+                    0: [(0.2, 0, 0.3)],
+                    10: [(0.2, 0, 0.3)],
+                }
+                quatf[] rotations.timeSamples = {
+                    0: [(1, 0, 0, 0)],
+                    10: [(0.7071068, 0, 0, 0.7071068)],
+                }
+                half3[] scales.timeSamples = {
+                    0: [(1, 1, 1)],
+                    10: [(1, 1, 1)],
+                }
+            }
+        }
+    }
+}
+"""
+
+
+class TestVehicleClips(BlenderTestCase):
+    """A body's .anm clips (converted into <stem>_clips) as actions of the vehicle's armature."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.folder.name, "objects", "tank_clips"))
+        self.write("objects/tank.usda", TANK_USDA)
+        self.write("objects/tank.cga", "cga")
+        self.write("objects/tank_clips/tank_anim_spin.usda", SPIN_CLIP)
+        script = self.write("Tank.xml", TURRET_SCRIPT)
+        self.root = import_vehicle(script, "Tank", self.collection, self.folder.name, ImportReport())
+        self.hatch = next(o for o in self.root.children if o.name.startswith("hatch"))
+
+    def test_a_node_a_clip_keys_gets_a_bone(self):
+        self.assertEqual("turret", self.root.data.bones["hatch"].parent.name)
+        self.assertEqual(("BONE", "hatch"), (self.hatch.parent_type, self.hatch.parent_bone))
+
+    def test_the_clip_plays_on_the_rig(self):
+        action = bpy.data.actions["spin"]
+        self.assertIsNone(self.root.animation_data.action)  # Left at rest
+        self.root.animation_data.action = action
+        bpy.context.scene.frame_set(10)
+        corner = self.hatch.matrix_world @ Vector((1, 0, 0))
+        self.assertEqual((0.2, 2, 1.3), corner.to_tuple(3))  # A quarter turn about the hatch's z
 
 
 if __name__ == "__main__":

@@ -26,12 +26,13 @@ def cleanup_usd_import(new_objects):
         bpy.data.batch_remove(empties)
     return kept
 
-def import_usd_objects(path, helpers=None):
+def import_usd_objects(path, helpers=None, parents=None):
     """The objects a .usda adds, without the USD import's container empties (their
     transforms kept), or None if there is no such file. A material already in the file is
     reused: the converter names materials after their .mtl, and only the first copy gets rebuilt.
     helpers (a dict), if given, gets each empty's world matrix by name before it goes: a static
-    model's hardpoints are nodes, not joints."""
+    model's hardpoints are nodes, not joints. parents (a dict), if given, gets each new object's
+    parent's name by name (None at the top), the node nesting the cleanup loses."""
     if not os.path.isfile(path):
         return None
     before = set(bpy.data.objects)
@@ -41,6 +42,8 @@ def import_usd_objects(path, helpers=None):
     worlds = {o: o.matrix_world.copy() for o in new if o.type != 'EMPTY'}
     if helpers is not None:
         helpers.update((o.name, o.matrix_world.copy()) for o in new if o.type == 'EMPTY')
+    if parents is not None:
+        parents.update((o.name, o.parent.name if o.parent else None) for o in new)
     kept = cleanup_usd_import(new)
     for obj in kept:
         obj.matrix_world = worlds[obj]

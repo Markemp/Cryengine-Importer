@@ -35,7 +35,7 @@
 ## Prefabs and Star Citizen containers
 
 - Prefab libraries (MWO, KCD2, Star Citizen) with nested prefabs, lights and material overrides, converting their models. Large prefabs become instances.
-- Crysis 3 vehicles: pick a vehicle script (`Scripts/Entities/Vehicles/Implementations/Xml`) in the Prefab importer to bring in that vehicle alone. Vehicles in levels and prefabs come in the same way. Their lights come in switched off, and the Cryengine sidebar's Vehicle panel switches them by group (Headlights, Brake, Reverse, Warning). Their paints are material sets.
+- Crysis 3 vehicles: pick a vehicle script (`Scripts/Entities/Vehicles/Implementations/Xml`) in the Prefab importer to bring in that vehicle alone. Vehicles in levels and prefabs come in the same way. Their lights come in switched off, and the Cryengine sidebar's Vehicle panel switches them by group (Headlights, Brake, Reverse, Warning). Their paints are material sets. Each vehicle is rigged: the Vehicle panel aims turrets, steers, rolls the wheels and moves each wheel's suspension (wishbones and dampers follow), all within the game's limits, and the vehicle's own clips (helicopter rotors, alien gunship wings and thrusters) are actions.
 - Star Citizen object containers (`.socpak`): hangars, stations and ship interiors, with child containers, lights (normal and emergency) and animated doors and elevators.
 
 ## Star Citizen Ship panel

@@ -238,6 +238,13 @@ What the importer relies on from the converter's USD output. Change both sides t
 
 - `.mtl` texture paths starting `./` are relative to the `.mtl`'s folder (3,761 of KCD2's 4,831 text `.mtl`s; none in MWO or SC). `materials.read_material(material_xml, mtl)` makes them full (before that they came in as the warning texture); pass the `.mtl` wherever a `<Material>` is read.
 
+### Crysis 3 (Remastered, 2026-12-21)
+
+- Extracted to `D:\depot\crysis3` (patches applied; each level's `level.pak` and `terraintexture.pak` kept packed). Its paks spell paths with backslashes in their local headers, like SC's `.socpak`. Split textures have no bare `.dds` (the header is in `.dds.0`), so they resolve to `.dds.1`: converter 2.2 (#306) names the combined `.dds` in the USD with `-ut`; older output names `.dds.1`, which Blender can't read.
+- `Monitor` (82 Crysis 3 materials: screens; MWO's 120 are particle signs) is drawn as a screen: its diffuse image as is, emission strength 1 (Geoff's choice: `GlowAmount` feeds bloom; grain, interlacing and wobble are runtime effects).
+- Vehicles are a frame `.cga` plus parts a script adds (`Scripts/Entities/Vehicles/Implementations/Xml/<vehicle>.xml`: body panels, pods, wheels and suspension from `<vehicle>_tire.cga`). When we read those scripts, it goes under the Prefab importer (Geoff, 2026-12-21).
+- `.cga` parts are nested in the USD but come in at the top level: fine until `.anm` animations are read.
+
 ### Legacy specular (backlog, 2026-12-19)
 
 - MWO's Illum materials use CryEngine 3's older specular model, but the importer reads every game's `Specular` as physically based F0 (KCD2: median 0.038, never above 1). MWO's median is 0.415, with 63 values above 1 (up to 4.0) and `Shininess` exponents around 110: a highlight strength and a Phong-style exponent. Read as F0, MWO materials come out about 10× too reflective (buildings look metallic), and a bright spec map times `Specular` > 1 hits the IOR cap: the River City ship's helipad (`radar_tile`, 1.24 × its own `_sdf`) is a mirror. MWO's `Illum.ext` also has flags we ignore: `%GLOSS_DIFFUSEALPHA` (specular mask in diffuse alpha), `%GLOSS_MAP` (separate gloss texture). Its `Shaders.pak` holds only `.ext` files (code is compiled), so any mapping is an approximation. Geoff put it in the backlog (how to tell the games apart isn't settled); the importer has no game detection yet.

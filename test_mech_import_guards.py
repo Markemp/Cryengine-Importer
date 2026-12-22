@@ -81,6 +81,44 @@ class TestImportMechSkeletonGuard(unittest.TestCase):
         self.assertEqual(import_armature.call_args.args[0], keepext)
 
 
+class TestImportMechConvertsItsFolders(unittest.TestCase):
+    """The whole body and cockpit folders (Geoff's choice: less thinking for the user), with -anim for clips
+    and weapon recoil, before the skeleton is looked for."""
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        mech_dir = os.path.join(self.root, "Objects", "mechs", "adder")
+        self.models = [os.path.join(mech_dir, "body", "adder.chr"), os.path.join(mech_dir, "body", "adr_arm.cga"),
+                       os.path.join(mech_dir, "cockpit_standard", "adder_a_cockpit_standard.cga")]
+        for path in self.models:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").close()
+        self.cdf = os.path.join(mech_dir, "adder.cdf")
+        open(self.cdf, "w").close()
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def _import(self, **options):
+        with patch.object(ci, "converter_command", return_value=["cgf-converter"]), \
+             patch.object(ci.conversion, "convert_models") as convert, \
+             patch.object(ci.bones, "import_armature") as import_armature:
+            ci.import_mech(bpy_mock.context, auto_save_file=False, path=self.cdf, **options)
+        return convert, import_armature
+
+    def test_converts_the_body_and_cockpit_folders_with_their_clips(self):
+        convert, _ = self._import()
+        todo, basedir, command = convert.call_args.args[:3]
+        self.assertEqual(todo, self.models)
+        self.assertEqual(basedir, self.root)
+        self.assertEqual(command, ["cgf-converter"])
+        self.assertEqual(convert.call_args.kwargs["arguments"], ("-anim",))
+
+    def test_convert_models_off_converts_nothing(self):
+        convert, import_armature = self._import(convert_models=False)
+        convert.assert_not_called()
+        import_armature.assert_not_called()  # Still no skeleton: the import stops as before
+
+
 class TestImportMechUsesItsOwnArmature(unittest.TestCase):
     """Every step gets the armature import_armature built, never the file's first armature
     (an Adder imported beside a Star Citizen ship took the ship's cooler as its rig)."""

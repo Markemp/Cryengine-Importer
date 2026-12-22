@@ -18,7 +18,7 @@ Importers (File → Import):
 | `import_scene.cryengine_character_animations` | selected character armature | checklist of `.dba` databases and folders of loose `.caf` clips, converted with `-animdb` |
 | `import_scene.sc_ship` (Star Citizen Ship) | `Data/Game2.dcb` | the dialog's Ship field suggests the selected database's 859 ships and ground vehicles (left empty: a search popup, `import_scene.sc_ship_pick`, which opens at the mouse); default loadout |
 
-The Level, Character, Prefab and Star Citizen Ship importers run the converter themselves; Asset and Mech expect converted files. The user-facing description is in `README.md`.
+The Level, Character, Prefab, Star Citizen Ship and Mech importers run the converter themselves; Asset expects converted files. The Mech importer converts the whole `body` and `cockpit_standard` folders (Geoff 2026-12-22: slower, but less thinking for the user) with `-anim`, whatever has no `.usda` stamped 2.2.0 or newer (`converter.models_to_convert`). Every 2.2 build stamps plain 2.2.0, so a newer build's fixes need the old `.usda`s deleted. The user-facing description is in `README.md`.
 
 ### Where 4.0 stands
 

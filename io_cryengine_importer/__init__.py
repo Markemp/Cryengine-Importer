@@ -165,6 +165,12 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         description="Link variant-specific weapons into Variants/<VARIANT> collections "
                     "by reading Libs/MechLoadout/<variant>.xml",
         default=True)
+    convert_models: BoolProperty(
+        name="Convert Models",
+        description="Convert the mech's body and cockpit models whose .usda is missing or from an older converter, "
+                    "with their animations, with Cryengine Converter (set in the add-on preferences, or found "
+                    "automatically). The first import of a mech takes a few minutes",
+        default=True)
     import_animations: BoolProperty(
         name="Import Animations",
         description="Import the mech's animation clips as actions for use in the NLA",
@@ -251,6 +257,8 @@ class MechImporter(bpy.types.Operator, ImportHelper):
         row.prop(self, "texture_type", expand = True)
         row = layout.row(align=True)
         row.prop(self, "auto_save_file")
+        row = layout.row(align=True)
+        row.prop(self, "convert_models")
         row = layout.row(align=True)
         row.prop(self, "add_control_bones")
         row = layout.row(align=True)

@@ -221,9 +221,7 @@ _LIGHT_ENTITY_CLASSES = {"Light", "DestroyableLight", "EnvironmentLight"}
 def _resolve_usda_path(basedir, geometry):
     if not geometry:
         return None
-    norm = geometry.replace("\\", "/")
-    stem, _ = os.path.splitext(norm)
-    return os.path.normpath(os.path.join(basedir, stem + ".usda"))
+    return cry_converter.existing_usda(os.path.normpath(os.path.join(basedir, geometry.replace("\\", "/"))))
 
 
 def _place(obj, world, groups, group_objects):
@@ -311,10 +309,11 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
         for name in lost:
             report.add_skipped(name, "entity archetype not found")
     flattened = [(prefab, *flatten(prefab.objects)) for prefab in parsed_prefabs]
-    sources = sorted({os.path.normpath(os.path.join(basedir, p.mesh.replace("\\", "/")))
-                      for _, placements, _ in flattened for p in placements})
+    sources = sorted({s for _, placements, _ in flattened for p in placements for s in (
+        instancing.character_sources(p.mesh.replace("\\", "/"), basedir) if instancing.is_character(p)
+        else [os.path.normpath(os.path.join(basedir, p.mesh.replace("\\", "/")))])})
     conversion.convert_models([s for s in sources if cry_converter.conversion_reason(
-        s, os.path.splitext(s)[0] + ".usda", minimum)], basedir, converter, report, minimum)
+        s, cry_converter.usda_path(s), minimum)], basedir, converter, report, minimum)
     instances = use_instances('AUTO', sum(len(placements) for _, placements, _ in flattened))
 
     root_coll = _ensure_collection(library_name)
@@ -368,6 +367,13 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
         missing = []
         for collection, kind in ((prefab_coll, [p for p in placements if not p.hidden]),
                                  (_hidden_collection(prefab.name) if hidden else None, hidden)):
+            characters, kind = ([p for p in kind if instancing.is_character(p)],
+                                [p for p in kind if not instancing.is_character(p)])
+            placed, lost = instancing.place_characters(characters, collection, basedir, report)
+            for placement, obj in placed:
+                _place(obj, placement.matrix, placement.groups, group_objects)
+                report.add_imported(placement.name)
+            missing += lost
             if not kind:
                 continue
             if instances:

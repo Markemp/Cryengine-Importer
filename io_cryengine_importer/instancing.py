@@ -143,6 +143,35 @@ def place_objects(placements, collection, prototype_for):
     return placed, missing
 
 
+def is_character(placement):
+    """Whether the placement's model is a .cdf: a skeleton and its skins, which the converter
+    can't take whole and which are built as a character (never instanced: armatures can't be)."""
+    return (placement.mesh or "").lower().endswith(".cdf")
+
+
+def place_characters(placements, collection, basedir, report):
+    """One character per placement in collection, built from its .cdf (the game path placement.mesh)
+    by character_import: an armature named after the placement, its skins bound to it, at the
+    placement's matrix. Returns ([(placement, armature)], [placements that couldn't be built])."""
+    from . import character_import  # It imports much of the add-on
+    placed, missing = [], []
+    for placement in placements:
+        objects = character_import.import_cdf(placement.mesh.replace("\\", "/"), placement.name, collection,
+                                              basedir, report)
+        if objects is None:
+            missing.append(placement)
+            continue
+        objects[0].matrix_world = to_matrix(placement.matrix) @ objects[0].matrix_world
+        placed.append((placement, objects[0]))
+    return placed, missing
+
+
+def character_sources(game_path, basedir):
+    """The source files (full paths) to convert for a .cdf: the models it's built from."""
+    from . import character_import
+    return [os.path.normpath(os.path.join(basedir, p)) for p in character_import.cdf_sources(game_path, basedir)]
+
+
 NODE_GROUP = "CryEngine Instances"
 TRANSFORM_ATTRIBUTE = "transform"
 

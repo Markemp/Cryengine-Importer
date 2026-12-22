@@ -24,9 +24,10 @@ def name_field(name, size=256, junk=b""):
     return raw + b"\0" * (size - len(raw))
 
 
-def tables_bytes(vegetation=(), brushes=(), materials=()):
+def tables_bytes(vegetation=(), brushes=(), materials=(), version=24):
     data = struct.pack("<i", len(vegetation))
-    data += b"".join(name_field(n) + b"\x01" * 80 for n in vegetation)  # 80 bytes of group parameters
+    parameters = 96 if version == 25 else 80  # Group parameters after each vegetation name
+    data += b"".join(name_field(n) + b"\x01" * parameters for n in vegetation)
     data += struct.pack("<i", len(brushes)) + b"".join(name_field(n) for n in brushes)
     data += struct.pack("<i", len(materials)) + b"".join(name_field(n) for n in materials)
     return data
@@ -44,32 +45,41 @@ def node_bytes(size=0, surface_types=b"", version=7, bounds=(0, 0, 0, 64, 64, 10
     return head + samples + errors + surfaces
 
 
-def record_head(kind, index, layer=3, bounds=BOX):
-    """The 44 bytes every object record starts with."""
-    return struct.pack("<i6fHBBIHBBi", kind, *bounds, layer, 0, 0, 0x40, index, 100, 50, 0)
+def record_head(kind, index, layer=3, bounds=BOX, version=24):
+    """The 44 bytes every object record starts with (40 in version 25, which drops the last int)."""
+    head = struct.pack("<i6fHBBIHBBi", kind, *bounds, layer, 0, 0, 0x40, index, 100, 50, 0)
+    return head[:40] if version == 25 else head
 
 
-def brush_bytes(index, material=-1, matrix=MATRIX, bounds=BOX, layer=3):
-    return record_head(1, index, layer, bounds) + struct.pack("<12f4i", *matrix, 0, material, 0, 0)[:60]
+def brush_bytes(index, material=-1, matrix=MATRIX, bounds=BOX, layer=3, version=24):
+    return record_head(1, index, layer, bounds, version) + struct.pack("<12f4i", *matrix, 0, material, 0, 0)[:60]
 
 
-def vegetation_bytes(index, position=(10.0, 20.0, 5.0), scale=1.5, angle=64, bounds=BOX, layer=3):
-    return record_head(2, index, layer, bounds) + struct.pack("<3ffBB2x", *position, scale, 200, angle)
+def vegetation_bytes(index, position=(10.0, 20.0, 5.0), scale=1.5, angle=64, bounds=BOX, layer=3, version=24):
+    return record_head(2, index, layer, bounds, version) + struct.pack("<3ffBB2x", *position, scale, 200, angle)
 
 
-def road_bytes(vertices=2):
+def road_bytes(vertices=2, version=24):
     body = struct.pack("<i", vertices) + b"\0" * 24 + struct.pack(f"<{vertices * 3}f", *range(vertices * 3))
-    return record_head(11, 0) + body
+    return record_head(11, 0, version=version) + body
 
 
-def water_bytes(n1=1, n2=2):
-    body = b"\0" * 64 + struct.pack("<i", n1) + b"\0" * 8 + struct.pack("<i", n2)
-    return record_head(9, 0) + body + b"\0" * 12 * (n1 + n2)
+def water_bytes(n1=1, n2=2, version=24):
+    if version == 25:  # Counts at +124 and +136 of a 144-byte head
+        body = b"\0" * 84 + struct.pack("<i", n1) + b"\0" * 8 + struct.pack("<i", n2) + b"\0" * 4
+    else:
+        body = b"\0" * 64 + struct.pack("<i", n1) + b"\0" * 8 + struct.pack("<i", n2)
+    return record_head(9, 0, version=version) + body + b"\0" * 12 * (n1 + n2)
 
 
-def octree_node(records, children=0):
+def merged_mesh_bytes(pairs=2):
+    """Version 25: a count, a box and that many int pairs."""
+    return record_head(23, 0, version=25) + struct.pack("<i6f", pairs, *BOX) + b"\0" * 8 * pairs
+
+
+def octree_node(records, children=0, version=4):
     block = b"".join(records)
-    return struct.pack("<2h6fi", 4, children, *BOX, len(block)) + block
+    return struct.pack("<2h6fi", version, children, *BOX, len(block)) + block
 
 
 def terrain_dat_bytes(vegetation=(), brushes=(), materials=(), records=(), terrain=None, ocean=16.0, sectors_per_side=1):

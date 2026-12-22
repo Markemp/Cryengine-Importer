@@ -12,6 +12,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
+from test_characters_blender import BODY_JOINTS, skeleton_usda
 from io_cryengine_importer import placements, prefabs, sc_entities, utilities
 from io_cryengine_importer.import_report import ImportReport
 
@@ -178,6 +179,35 @@ class TestNestedPrefabImport(BlenderTestCase):
         self.assertEqual(1, len(points))
         self.assertEqual('NODES', points[0].modifiers[0].type)
         self.assertEqual((1, 10, 0), tuple(round(v, 4) for v in points[0].data.vertices[0].co))
+
+    def test_a_skinned_model_is_read_from_its_keepext_usda(self):
+        # The converter writes a .chr's model as door.chr.usda (-keepext)
+        os.replace(os.path.join(self.folder.name, "objects", "crate.usda"),
+                   os.path.join(self.folder.name, "objects", "crate.chr.usda"))
+        for name in ("pads.xml",):
+            path = os.path.join(self.folder.name, "Prefabs", name)
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text.replace("objects/crate.cgf", "objects/crate.chr"))
+        self.run_import()
+        self.assertIn("pad_crate", bpy.data.objects)
+
+    def test_a_cdf_comes_in_as_a_character(self):
+        os.makedirs(os.path.join(self.folder.name, "objects", "man"))
+        self.write("objects/man/man.cdf", '<CharacterDefinition><Model File="objects/man/man.chr"/></CharacterDefinition>')
+        self.write("objects/man/man.chr", "chr")
+        self.write("objects/man/man.chr.usda", skeleton_usda("man", BODY_JOINTS))
+        self.write("Prefabs/pads.xml", PADS_LIBRARY.replace(
+            "</Objects>", '<Object Type="Entity" Name="guard" Id="{m}" EntityClass="AnimObject" Pos="2,0,0">'
+                          '<Properties object_Model="objects/man/man.cdf"/></Object></Objects>'))
+        for instances in (0, 10_000):
+            with mock.patch.object(placements, "INSTANCES_THRESHOLD", instances):
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+                self.run_import()
+            guard = bpy.data.objects["guard"]
+            self.assertEqual('ARMATURE', guard.type)
+            self.assertEqual((2, 10, 0), guard.matrix_world.translation.to_tuple(4))  # Under the reference at (0, 10, 0)
 
     def test_its_models_are_converted_first(self):
         os.replace(os.path.join(self.folder.name, "objects", "crate.usda"),

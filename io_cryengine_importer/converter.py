@@ -121,6 +121,21 @@ def existing_usda(source):
     return path
 
 
+MODEL_EXTENSIONS = (".cgf", ".cga", ".chr", ".skin")
+
+
+def models_to_convert(folders, minimum=MINIMUM_VERSION):
+    """The models directly in folders (missing folders skipped) whose .usda is missing or outdated, sorted."""
+    todo = []
+    for folder in folders:
+        if os.path.isdir(folder):
+            for name in sorted(os.listdir(folder)):
+                path = os.path.join(folder, name)
+                if name.lower().endswith(MODEL_EXTENSIONS) and conversion_reason(path, usda_path(path), minimum):
+                    todo.append(path)
+    return todo
+
+
 CONVERT_BATCH = 100  # Files per converter run: it converts many at once, each combining its textures
 
 

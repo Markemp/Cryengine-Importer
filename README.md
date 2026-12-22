@@ -55,7 +55,7 @@ It also imports a Star Citizen object container (`.socpak`: hangars, stations, s
 
 ### Mech (`.cdf`, MechWarrior Online)
 
-Imports a mech from `Objects/mechs/<mech>/<mech>.cdf` onto one rigged armature, with MWO's paint materials. Convert the mech's folder first, e.g. `foreach ($f in (Get-ChildItem -Recurse *.cga,*.cgf,*.chr)) { cgf-converter $f -usd -gamedir D:\depot\MWO -anim }` from that folder in PowerShell.
+Imports a mech from `Objects/mechs/<mech>/<mech>.cdf` onto one rigged armature, with MWO's paint materials. With **Convert Models** on (the default), the import converts the mech's `body` and `cockpit_standard` folders itself, with their animations: the first import of a mech takes a few minutes, later ones convert only what changed.
 
 Each mech gets its own collection under a *Mechs* collection, so a scene can hold several, two of a kind included, each with its own paint. Its camos and paint colours are in the *Material Sets* panel.
 
@@ -131,7 +131,7 @@ Kingdom Come: Deliverance II also has:
 
 ## Known limits
 
-- Mech and Asset imports need the models converted beforehand.
+- Asset imports need the model converted beforehand.
 - Level terrain is imported as a mesh without its terrain materials yet; decals, roads and water volumes aren't imported.
 - Star Citizen: planets and other procedural locations aren't imported. Materials that blend several layers (`LayerBlend`: weapons, components) show their first layer only. Legacy `Prefabs/*.xml` work, but their editor (Designer) meshes are left out.
 - MechWarrior Online materials can look too shiny: the game uses an older specular model than Blender's.

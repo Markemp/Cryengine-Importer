@@ -31,7 +31,7 @@ import bpy.utils
 import mathutils
 
 from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
-from . import dataforge, instancing, material_sets, mwo_paints, part_clips, sc_containers, sc_entities, sc_ship_import
+from . import conversion, dataforge, instancing, material_sets, mwo_paints, part_clips, sc_containers, sc_entities, sc_ship_import
 from . import converter as cry_converter
 from .import_report import ImportReport
 from .CryXmlB.CryXmlReader import CryXmlSerializer
@@ -729,7 +729,7 @@ def find_mech_animations(cdf_file, bodydir, pattern):
         animations.discover_animation_files(bodydir, skeleton), pattern)
 
 def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                add_control_bones=True, import_loadouts=True, path):
+                add_control_bones=True, import_loadouts=True, convert_models=True, path):
     print("Import Mech")
     print(path)
     report = ImportReport()
@@ -746,12 +746,18 @@ def import_mech(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     matfile = os.path.join(bodydir, mech + "_body.mtl")
     cockpit_matfile = os.path.join(mechdir, "cockpit_standard", mech +
                                    "_a_cockpit_standard.mtl")
+    if convert_models:  # The whole body and cockpit folders, with their clips (walks, weapon recoil)
+        minimum = cry_converter.ANIMATION_MINIMUM_VERSION
+        todo = cry_converter.models_to_convert([bodydir, os.path.join(mechdir, "cockpit_standard")], minimum)
+        if todo:
+            command = converter_command(context, report, minimum=minimum, purpose="convert mechs")
+            conversion.convert_models(todo, constants.basedir, command, report, minimum=minimum, arguments=("-anim",))
     # Without the skeleton nothing can be placed: fail early with a clear message.
     # <mech>.chr.usda from converter 2.2 with -keepext, else <mech>.usda
     skeleton_file = cry_converter.existing_usda(os.path.join(bodydir, mech + ".chr"))
     if not os.path.isfile(skeleton_file):
-        report.fail(f"Skeleton {os.path.join(bodydir, mech + '.usda')} not found. Convert the mech folder with "
-                    f"Cryengine Converter 2.0+ (USD output) first.")
+        report.fail(f"Skeleton {os.path.join(bodydir, mech + '.usda')} not found. Set up Cryengine Converter 2.2+ "
+                    f"in the add-on preferences to convert the mech on import, or convert its folder first.")
         return report
     # Set material mode. # iterate through areas in current screen
     set_viewport_shading()

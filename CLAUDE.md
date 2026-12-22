@@ -18,7 +18,7 @@ Importers (File → Import):
 | `import_scene.cryengine_character_animations` | selected character armature | checklist of `.dba` databases and folders of loose `.caf` clips, converted with `-animdb` |
 | `import_scene.sc_ship` (Star Citizen Ship) | `Data/Game2.dcb` | the dialog's Ship field suggests the selected database's 859 ships and ground vehicles (left empty: a search popup, `import_scene.sc_ship_pick`, which opens at the mouse); default loadout |
 
-The Level, Character, Prefab and Star Citizen Ship importers run the converter themselves; Asset and Mech expect converted files. The user-facing description is in `README.md`.
+The Level, Character, Prefab, Star Citizen Ship and Mech importers run the converter themselves; Asset expects converted files. The Mech importer converts the whole `body` and `cockpit_standard` folders (Geoff 2026-12-22: slower, but less thinking for the user) with `-anim`, whatever has no `.usda` stamped 2.2.0 or newer (`converter.models_to_convert`). Every 2.2 build stamps plain 2.2.0, so a newer build's fixes need the old `.usda`s deleted. The user-facing description is in `README.md`.
 
 ### Where 4.0 stands
 
@@ -180,6 +180,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 
 ### USD import in Blender 5
 
+- Textures load through `materials.load_texture`, channel packed: Cryengine's alpha is data (gloss, glow, cut-out masks), and Blender's default premultiplies it into the colour. The depot's 2017 Marauder diffuse has alpha 0 everywhere and rendered black, its paint and camos with it (2026-12-22); mechs whose alpha is partial (the Osiris, ~0.36) came out darker than they should.
 - Always import through `utilities.import_usd`; Blender's operator resets the scene frame range otherwise. `cleanup_usd_import` removes the empties USD leaves behind (root, `_materials`, SkelRoot) and per-part skeletons.
 - Blender drops USD joints that aren't in the skeleton. KCD2 facial clips animate `FA_POSE_*` and `blend_control_*` joints that aren't bones, so `characters.facial_weights` reads the weights from the `.usda` text instead (weight = translation.x, 0–1).
 - Blender 5 actions are layered: curves live in `action.layers[0].strips[0].channelbags[…].fcurves`. `action.fcurve_ensure_for_datablock(id, path)` raises unless the action is assigned to that datablock first: assign, build the curves, restore the previous action.

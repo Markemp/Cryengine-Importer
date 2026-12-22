@@ -18,7 +18,7 @@
 
 - Several mechs in one scene, two of a kind included, each in its own collection with its own paint.
 - Clips import as actions, with root motion kept on the action and an **In Place** option; additive clips (hit reactions, the King Crab's claws) play on a *Combine* strip.
-- **Weapon recoil**: each weapon's fire clip comes in as an action of the mech (`<part>_fire`, e.g. `osr_left_arm_upperarm_ac10_bh1_fire`), its moving barrels on hidden bones of the mech's own skeleton, so walking and firing share one NLA. Needs the mech's `body` folder converted with `-anim`; parts converted without it are listed in the import report.
+- **Weapon recoil**: each weapon's fire clip comes in as an action of the mech (`<part>_fire`, e.g. `osr_left_arm_upperarm_ac10_bh1_fire`), its moving barrels on hidden bones of the mech's own skeleton, so walking and firing share one NLA. The Mech importer converts the mech's `body` and `cockpit_standard` folders itself, with their animations (**Convert Models**); parts converted by hand without `-anim` are listed in the import report.
 - IK controls with an IK / Animation switch, **Snap IK to Animation** and **Bake Path Speed** for walking along a curve.
 - Fixes: arm parts out of place (#33), weapons left on the ground (#43), the Crusader's window material (#37), shading on the Battlemaster's arms (#27), the Annihilator's neck and weapons (#35).
 
@@ -52,7 +52,7 @@
 
 ## Known limits
 
-- Mech and Asset imports need the models converted beforehand.
+- Asset imports need the model converted beforehand.
 - Level terrain has no materials yet; decals, roads and water volumes aren't imported. Crysis 3 levels miss their merged-mesh vegetation (probably grass and foliage).
 - Star Citizen planets aren't imported; layer-blended materials show their first layer only.
 - MWO materials can look too shiny (the game's older specular model).

@@ -9,7 +9,7 @@
 
 ## New importers
 
-- **Cryengine Level** (`level.pak`): brushes, vegetation, mission entities, lights and terrain, read straight from the pak. Big levels use Geometry Nodes instances, and a region radius brings in only part of a map. Crysis 3 levels work too. Characters the level places (soldiers, animals, cutscene actors) come in with their skeletons. Crysis 3's grass and flowers (up to 1.7 million in a level) come in as instances in a Ground Cover collection, hidden until you switch it on.
+- **Cryengine Level** (`level.pak`): brushes, vegetation, mission entities, lights and terrain, read straight from the pak. Big levels use Geometry Nodes instances, and a region radius brings in only part of a map. Crysis 3 levels work too. Characters the level places (soldiers, animals, cutscene actors) come in with their skeletons. Crysis 3's grass and flowers (up to 1.7 million in a level) come in as instances in a Ground Cover collection, hidden until you switch it on. Crysis 3's vehicles (buggies, the ICV, helicopters, the VTOL) come in whole, built from their vehicle scripts, with the modification and paint the level gives them.
 - **Cryengine Character** (`.cdf`, `.skin`, `.chr`): one armature with its skins and nested characters, KCD2 facial poses as shape keys.
 - **Cryengine Character Animations**: pick a character's animation databases and folders of loose clips; the add-on converts and imports them as actions, facial clips on the head's shape keys.
 - **Star Citizen Ship** (`Game2.dcb`): any of the 859 ships and ground vehicles, with its default loadout, paints, landing gear, interiors and lights.
@@ -35,6 +35,7 @@
 ## Prefabs and Star Citizen containers
 
 - Prefab libraries (MWO, KCD2, Star Citizen) with nested prefabs, lights and material overrides, converting their models. Large prefabs become instances.
+- Crysis 3 vehicles: pick a vehicle script (`Scripts/Entities/Vehicles/Implementations/Xml`) in the Prefab importer to bring in that vehicle alone. Vehicles in levels and prefabs come in the same way. Their lights come in switched off, and the Cryengine sidebar's Vehicle panel switches them by group (Headlights, Brake, Reverse, Warning). Their paints are material sets.
 - Star Citizen object containers (`.socpak`): hangars, stations and ship interiors, with child containers, lights (normal and emergency) and animated doors and elevators.
 
 ## Star Citizen Ship panel

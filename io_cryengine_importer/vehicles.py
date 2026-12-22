@@ -21,6 +21,7 @@ LIGHT_DEFAULTS = ("Scripts", "Entities", "Vehicles", "Lights", "DefaultVehicleLi
 # A Lights seat action's activation, and a light no action lists by its type: its group
 GROUPS = {"toggle": "Headlights", "brake": "Brake", "reverse": "Reverse"}
 TYPE_GROUPS = {"Brake": "Brake", "Reverse": "Reverse", "WarningLight": "Warning"}
+JOINTS = ("AnimatedJoint", "SubPartWheel", "SuspensionPart")  # Part classes that move: the rig's bones
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,16 @@ class Vehicle:
     hidden: set = field(default_factory=set)    # Body nodes the game hides (isHidden)
     paints: dict = field(default_factory=dict)  # Paint name -> material path
     lights: list = field(default_factory=list)  # [VehicleLight]
+    joints: dict = field(default_factory=dict)  # Moving part -> its parent moving part (None: the body)
+    turrets: list = field(default_factory=list)  # [Turret]
+
+
+@dataclass(frozen=True)
+class Turret:
+    yaw: Optional[str]     # The part turning about its z
+    yaw_limits: tuple      # (min, max) degrees
+    pitch: Optional[str]   # The part turning about its x
+    pitch_limits: tuple
 
 
 @dataclass(frozen=True)
@@ -128,7 +139,36 @@ def read_vehicle(path, modification=None, defaults=None):
             elif element.tag in ("AnimatedJoint", "SubPart") and model:
                 parts.append(VehiclePart(name, model, element.get("geometryname") or None))
     paints = {p.get("name"): p.get("material") for p in root.iter("Paint") if p.get("name") and p.get("material")}
-    return Vehicle(root.get("name", ""), body, parts, hidden, paints, _lights(root, defaults or {}))
+    return Vehicle(root.get("name", ""), body, parts, hidden, paints, _lights(root, defaults or {}),
+                   _joints(root), _turrets(root))
+
+
+def _joints(root):
+    joints = {}
+
+    def walk(element, parent):
+        for part in element.findall("Parts/Part"):
+            name = part.get("name", "")
+            moving = part.get("class") in JOINTS and name
+            if moving:
+                joints[name] = parent
+            walk(part, name if moving else parent)
+    walk(root, None)
+    return joints
+
+
+def _turrets(root):
+    turrets = []
+    for rotate in root.iter("RotateTurret"):
+        axes = {}
+        for axis in ("Yaw", "Pitch"):
+            element = rotate.find(axis)
+            limits = [float(limit.get("value", 0)) for limit in element.iter("Limit")] if element is not None else []
+            axes[axis] = (element.get("part") if element is not None else None,
+                          (min(limits), max(limits)) if len(limits) >= 2 else (-180.0, 180.0))
+        if axes["Yaw"][0] or axes["Pitch"][0]:
+            turrets.append(Turret(*axes["Yaw"], *axes["Pitch"]))
+    return turrets
 
 
 def _lights(root, defaults):

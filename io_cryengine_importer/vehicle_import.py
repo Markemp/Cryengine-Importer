@@ -1,8 +1,10 @@
 """Crysis 3 vehicles in Blender: the body model with each part on the body node named
-after it (vehicles.py reads the script), all under one empty, at rest; their lights,
+after it (vehicles.py reads the script), on an armature with a bone per moving part, at rest;
+turrets turned by sliders on it (their limits the game's); their lights,
 off, switched by group (Headlights, Brake, Reverse, Warning); their paints as material sets."""
 
 import collections
+import json
 import math
 import os
 import re
@@ -18,6 +20,8 @@ VEHICLE_PROPERTY = "cryengine_vehicle"  # On the root: its script
 GROUP_PROPERTY = "cryengine_light_group"  # On each light: its group
 ENERGY_SCALE = 10.0  # Blender watts per unit of a light's strength × its reach² (judged by eye)
 SPOT_REACH = 1.0  # Lights reaching less (lens glows, tail lights) are points, cone or not
+TURRETS_PROPERTY = "cryengine_turrets"  # On the root: [[label, yaw slider or None, pitch slider or None]]
+BONE_LENGTH = 0.25
 
 
 def catalogue(basedir):
@@ -81,17 +85,19 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     name in collection with the vehicle's objects under it, its paints as material sets (the
     named one applied); None, after reporting why, if its body can't be read."""
     vehicle = vehicles.read_vehicle(script, modification, vehicles.light_defaults(basedir))
-    nodes = {}
-    body = _import(basedir, vehicle.body, nodes) if vehicle.body else None
+    nodes, parents = {}, {}
+    body = _import(basedir, vehicle.body, nodes, parents) if vehicle.body else None
     if body is None:
         report.add_skipped(name, f"vehicle body model not found: {vehicle.body}")
         return None
     nodes = {_base(node): matrix for node, matrix in reversed(list(nodes.items()))}  # The first of a name wins
-    root = bpy.data.objects.new(name, None)
+    root = bpy.data.objects.new(name, bpy.data.armatures.new(name))
     root[VEHICLE_PROPERTY] = os.path.relpath(script, basedir).replace("\\", "/")
     collection.objects.link(root)
+    bones = _add_bones(root, vehicle.joints, nodes)
     objects = [o for o in body if _base(o.name) not in vehicle.hidden]
     own = list(objects)
+    owners = {o: _owner(o.name, parents, bones) for o in objects}
     for obj in body:
         if obj not in objects:
             bpy.data.objects.remove(obj)
@@ -114,12 +120,16 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
                 if obj.parent is None:
                     obj.matrix_world = node @ obj.matrix_world
         objects += kept
+        owners.update((o, part.name if part.name in bones else _owner(part.name, {}, bones)) for o in kept)
     for obj in objects:
         utilities.move_to(obj, collection)
-        if obj.parent is None:
+        if obj.parent is None or obj.parent not in objects:
             world = obj.matrix_world.copy()
             obj.parent = root
+            if owners.get(obj):
+                obj.parent_type, obj.parent_bone = 'BONE', owners[obj]
             obj.matrix_world = world
+    _add_turrets(root, vehicle.turrets, bones)
     for light in vehicle.lights:
         _make_light(light, name, root, collection)
     mtls = collections.Counter(slot.get("mtl") for o in own if o.type == 'MESH'
@@ -132,6 +142,75 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     elif paint:
         report.add_skipped(name, f"paint not found: {paint}")
     return root
+
+
+def _add_bones(root, joints, nodes):
+    """A bone for each moving part that has a body node, its rest the node's, under its nearest
+    moving ancestor's: {part: bone name}. Edit mode needs the armature in the view layer, which an
+    excluded level layer isn't, so it's linked to the scene meanwhile."""
+    placed = [part for part in joints if part in nodes]
+    if not placed:
+        return {}
+    scene = bpy.context.scene.collection
+    scene.objects.link(root)
+    previous = bpy.context.view_layer.objects.active
+    bpy.context.view_layer.objects.active = root
+    bpy.ops.object.mode_set(mode='EDIT')
+    edit_bones = root.data.edit_bones
+    for part in placed:
+        bone = edit_bones.new(part)
+        bone.head, bone.tail = (0, 0, 0), (0, BONE_LENGTH, 0)
+        bone.matrix = nodes[part].normalized()
+        parent = joints[part]
+        while parent is not None and parent not in edit_bones:
+            parent = joints.get(parent)
+        bone.parent = edit_bones[parent] if parent else None
+    bones = {part: edit_bones[part].name for part in placed}
+    bpy.ops.object.mode_set(mode='OBJECT')
+    bpy.context.view_layer.objects.active = previous
+    scene.objects.unlink(root)
+    return bones
+
+
+def _owner(name, parents, bones):
+    """The bone an object of the body rides: its node's, or its nearest moving ancestor node's; None for the body."""
+    while name is not None:
+        if _base(name) in bones:
+            return bones[_base(name)]
+        name = parents.get(name)
+    return None
+
+
+def _add_turrets(root, turrets, bones):
+    """Yaw (about the part's z) and pitch (its x) sliders on root, in degrees within the game's
+    limits, driving the turret's bones; recorded for the Vehicle panel. A fixed axis gets none."""
+    listed = []
+    for turret in turrets:
+        keys = []
+        for axis, part, (low, high), index in (("yaw", turret.yaw, turret.yaw_limits, 2),
+                                               ("pitch", turret.pitch, turret.pitch_limits, 0)):
+            if part not in bones or low == high:
+                keys.append(None)
+                continue
+            key = f"{axis}:{part}"
+            root[key] = 0.0  # As modelled, even where the limits leave it out (the VTOL's side guns)
+            root.id_properties_ui(key).update(min=low, max=high, soft_min=low, soft_max=high, step=100)
+            bone = root.pose.bones[bones[part]]
+            bone.rotation_mode = 'XYZ'
+            driver = bone.driver_add("rotation_euler", index).driver
+            variable = driver.variables.new()
+            variable.targets[0].id, variable.targets[0].data_path = root, f'["{key}"]'
+            driver.expression = f"{variable.name} * {math.pi / 180}"
+            keys.append(key)
+        if any(keys):
+            listed.append([turret.yaw or turret.pitch, *keys])
+    if listed:
+        root[TURRETS_PROPERTY] = json.dumps(listed)
+
+
+def turrets(root):
+    """[(label, yaw slider or None, pitch slider or None)] of the vehicle's turrets."""
+    return [tuple(t) for t in json.loads(root.get(TURRETS_PROPERTY, "[]"))]
 
 
 def _paint_sets(paints, body_mtl, basedir):
@@ -191,9 +270,11 @@ def set_group(root, group, on):
             obj.hide_render = obj.hide_viewport = not on
 
 
-def _import(basedir, path, nodes):
+def _import(basedir, path, nodes, parents=None):
     usda = cry_converter.existing_usda(_source(basedir, path))
-    objects = utilities.import_usd_objects(usda, nodes)
+    objects = utilities.import_usd_objects(usda, nodes, parents)
+    for obj in objects or ():  # The USD import makes a node holding a lone mesh that mesh
+        nodes.setdefault(obj.name, obj.matrix_world.copy())
     if objects:
         materials.rebuild_usd_materials(usda, objects, constants.texture_extension)
     return objects

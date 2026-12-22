@@ -20,8 +20,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.vehicles import (VehicleLight, VehiclePart, archetype_properties, light_defaults,  # noqa: E402
-                                            read_vehicle, vehicle_options, vehicle_scripts)
+from io_cryengine_importer.vehicles import (Turret, VehicleLight, VehiclePart, archetype_properties,  # noqa: E402
+                                            light_defaults, read_vehicle, vehicle_options, vehicle_scripts)
 
 # Crysis 3's AssaultBuggy.xml, cut down
 BUGGY = """<Vehicle name="AssaultBuggy" actionMap="">
@@ -182,6 +182,43 @@ class TestVehicleLights(unittest.TestCase):
 
     def test_no_defaults_file(self):
         self.assertEqual({}, light_defaults(os.path.join(self.folder.name, "nowhere")))
+
+
+
+# Cut down from Crysis 3's US_VTOL_GunShip.xml: a turret whose yaw part holds its pitch part
+GUNSHIP = """<Vehicle name="Gunship">
+ <Parts><Part name="body" class="Animated"><Parts>
+  <Part name="mounted_turret01" class="AnimatedJoint"><Parts>
+   <Part name="mounted_gun01" class="AnimatedJoint"><AnimatedJoint/></Part>
+  </Parts><AnimatedJoint/></Part>
+  <Part name="wing" class="AnimatedJoint"><AnimatedJoint filename="objects/wing.cgf"/></Part>
+  <Part name="headLight" class="Light" helper="h"/>
+ </Parts><Animated filename="objects/gunship.cga"/></Part></Parts>
+ <Seats><Seat name="gunner"><SeatActions><SeatAction class="RotateTurret"><RotateTurret>
+  <Pitch part="mounted_gun01" speed="150" worldSpace="1"><Limits><Limit value="-75"/><Limit value="30"/></Limits></Pitch>
+  <Yaw part="mounted_turret01" speed="150"/>
+ </RotateTurret></SeatAction></SeatActions></Seat></Seats>
+</Vehicle>"""
+
+
+class TestJointsAndTurrets(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.folder.name, "gunship.xml")
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(GUNSHIP)
+        self.vehicle = read_vehicle(self.path)
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_joints_nest_as_their_parts(self):
+        # The parts that move, by their parent joint (None: the body); lights and the body aren't joints
+        self.assertEqual({"mounted_turret01": None, "mounted_gun01": "mounted_turret01", "wing": None}, self.vehicle.joints)
+
+    def test_a_turret_yaws_one_part_and_pitches_another_within_limits(self):
+        # A yaw with no limits turns all the way round
+        self.assertEqual([Turret("mounted_turret01", (-180.0, 180.0), "mounted_gun01", (-75.0, 30.0))], self.vehicle.turrets)
 
 
 if __name__ == "__main__":

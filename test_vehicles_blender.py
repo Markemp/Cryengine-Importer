@@ -103,7 +103,7 @@ class TestImportVehicle(BlenderTestCase):
 
     def test_parts_sit_on_the_body_nodes_named_after_them(self):
         root = self.build()
-        self.assertEqual(("buggy_1", 'EMPTY'), (root.name, root.type))
+        self.assertEqual(("buggy_1", 'ARMATURE'), (root.name, root.type))
         self.assertEqual({"body": (0, 0, 0), "wheel": (1, 2, 0), "pod": (0.5, 0, 1)}, self.placed(root))
         # A SubPart takes only its geometry node; a hidden body node is left out
 
@@ -261,6 +261,69 @@ class TestVehiclePaints(BlenderTestCase):
         root = import_vehicle(self.script, "Jeep", self.collection, self.folder.name, report, paint="gone")
         self.assertEqual("Default", material_sets.current(root))
         self.assertIn(("Jeep", "paint not found: gone"), report.skipped)
+
+
+
+TURRET_SCRIPT = """<Vehicle name="Tank">
+ <Parts><Part name="body" class="Animated"><Parts>
+  <Part name="turret" class="AnimatedJoint"><Parts>
+   <Part name="gun" class="AnimatedJoint"><AnimatedJoint/></Part>
+  </Parts><AnimatedJoint/></Part>
+ </Parts><Animated filename="objects/tank.cga"/></Part></Parts>
+ <Seats><Seat name="gunner"><SeatActions><SeatAction class="RotateTurret"><RotateTurret>
+  <Yaw part="turret"><Limits><Limit value="-90"/><Limit value="90"/></Limits></Yaw>
+  <Pitch part="gun"><Limits><Limit value="-10"/><Limit value="45"/></Limits></Pitch>
+ </RotateTurret></SeatAction></SeatActions></Seat></Seats>
+</Vehicle>"""
+
+
+def node(name, offset, children=""):
+    return f"""
+    def Xform "{name}"
+    {{
+        double3 xformOp:translate = {offset}
+        uniform token[] xformOpOrder = ["xformOp:translate"]{TRIANGLE.format(name=name)}{children}
+    }}"""
+
+
+TANK_USDA = ('#usda 1.0\n(\n    defaultPrim = "root"\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n\ndef Xform "root"\n{'
+             + node("body", (0, 0, 0)) + node("turret", (0, 1, 1), node("gun", (0, 0.5, 0)) + node("hatch", (0.2, 0, 0.3)))
+             + "\n}\n")
+
+
+class TestVehicleRig(BlenderTestCase):
+    """A vehicle as an armature: a bone per moving part, turrets turned by sliders."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        self.write("objects/tank.usda", TANK_USDA)
+        script = self.write("Tank.xml", TURRET_SCRIPT)
+        self.root = import_vehicle(script, "Tank", self.collection, self.folder.name, ImportReport())
+        self.objects = {o.name.split(".")[0]: o for o in self.root.children}
+
+    def test_a_bone_per_moving_part_nested_as_the_script_nests_them(self):
+        self.assertEqual('ARMATURE', self.root.type)
+        bones = self.root.data.bones
+        self.assertEqual({"turret", "gun"}, set(bones.keys()))
+        self.assertEqual("turret", bones["gun"].parent.name)
+        self.assertEqual((0, 1.5, 1), bones["gun"].head_local.to_tuple(4))
+
+    def test_meshes_follow_the_part_they_sit_in(self):
+        # The hatch is no part of its own: it rides its node's nearest moving ancestor
+        self.assertEqual([("BONE", "turret"), ("BONE", "gun"), ("OBJECT", "")],
+                         [(self.objects[n].parent_type, self.objects[n].parent_bone) for n in ("hatch", "gun", "body")])
+
+    def test_turret_sliders_within_the_games_limits(self):
+        limits = self.root.id_properties_ui("yaw:turret").as_dict()
+        self.assertEqual((-90, 90), (limits["min"], limits["max"]))
+        self.root["yaw:turret"] = 90.0
+        self.root["pitch:gun"] = 45.0
+        bpy.context.view_layer.update()
+        self.assertEqual((-0.5, 1, 1), self.objects["gun"].matrix_world.translation.to_tuple(3))  # Yawed a quarter turn
+        aim = self.objects["gun"].matrix_world.to_quaternion() @ Vector((0, 1, 0))
+        self.assertEqual((-0.707, 0, 0.707), aim.to_tuple(3))  # Pitched up half way
+        self.assertEqual((0, 0, 0), self.objects["body"].matrix_world.translation.to_tuple(3))  # On no bone
 
 
 if __name__ == "__main__":

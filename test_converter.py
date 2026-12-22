@@ -30,7 +30,7 @@ from io_cryengine_importer.converter import (ANIMATION_MINIMUM_VERSION, EXE_NAME
                                              conversion_reason, convert_animations, converter_version, existing_usda,
                                              find_converter, install_latest_converter, installer_asset,
                                              parse_version, run_converter, signed_by_signpath, usda_path, usda_version,
-                                             CONVERT_BATCH)
+                                             CONVERT_BATCH, model_file)
 
 FAKE_CONVERTER = r'''
 import os, sys
@@ -419,6 +419,19 @@ class TestInstallLatest(TempDirTestCase):
         with self.assertRaisesRegex(RuntimeError, "signature"):
             self.install(signed=False)
         self.assertEqual(self.ran, [])
+
+
+
+class TestModelFile(unittest.TestCase):
+    def test_a_missing_cgf_is_found_as_a_cga(self):
+        # Crysis 3's prefabs name door_a_metal.cgf; the game ships door_a_metal.cga
+        with tempfile.TemporaryDirectory() as folder:
+            door, cube = os.path.join(folder, "door.cgf"), os.path.join(folder, "cube.cgf")
+            open(os.path.join(folder, "door.cga"), "w").close()
+            open(cube, "w").close()
+            gone = os.path.join(folder, "gone.cgf")
+            self.assertEqual((os.path.join(folder, "door.cga"), cube, gone),
+                             (model_file(door), model_file(cube), model_file(gone)))
 
 
 if __name__ == "__main__":

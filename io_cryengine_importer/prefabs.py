@@ -221,7 +221,11 @@ _LIGHT_ENTITY_CLASSES = {"Light", "DestroyableLight", "EnvironmentLight"}
 def _resolve_usda_path(basedir, geometry):
     if not geometry:
         return None
-    return cry_converter.existing_usda(os.path.normpath(os.path.join(basedir, geometry.replace("\\", "/"))))
+    return cry_converter.existing_usda(_model_path(basedir, geometry))
+
+
+def _model_path(basedir, geometry):
+    return cry_converter.model_file(os.path.normpath(os.path.join(basedir, geometry.replace("\\", "/"))))
 
 
 def _place(obj, world, groups, group_objects):
@@ -311,7 +315,7 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
     flattened = [(prefab, *flatten(prefab.objects)) for prefab in parsed_prefabs]
     sources = sorted({s for _, placements, _ in flattened for p in placements for s in (
         instancing.character_sources(p.mesh.replace("\\", "/"), basedir) if instancing.is_character(p)
-        else [os.path.normpath(os.path.join(basedir, p.mesh.replace("\\", "/")))])})
+        else [_model_path(basedir, p.mesh)])})
     conversion.convert_models([s for s in sources if cry_converter.conversion_reason(
         s, cry_converter.usda_path(s), minimum)], basedir, converter, report, minimum)
     instances = use_instances('AUTO', sum(len(placements) for _, placements, _ in flattened))

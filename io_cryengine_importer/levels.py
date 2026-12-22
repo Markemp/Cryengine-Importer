@@ -81,7 +81,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         mesh = placement.mesh.replace("\\", "/")
         if mesh.lower().startswith(LEVEL_PREFIX):
             return os.path.normpath(os.path.join(level_dir, mesh[len(LEVEL_PREFIX):]))
-        return os.path.normpath(os.path.join(basedir, mesh))
+        return cry_converter.model_file(os.path.normpath(os.path.join(basedir, mesh)))
 
     def usd_path(placement):
         return cry_converter.existing_usda(model_path(placement))

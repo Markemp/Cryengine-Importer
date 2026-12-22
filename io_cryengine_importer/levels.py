@@ -12,6 +12,7 @@ shared instancing backend (instancing.py).
   Brushes
   Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
   Vegetation          (excluded)
+  Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
   Entities
     <layer>           (all but "main" excluded; lights go in their layer too)
   Destroyed           (excluded: destructibles' destroyed models)
@@ -24,9 +25,9 @@ import os
 import bpy
 import numpy as np
 
-from . import conversion, converter as cry_converter, instancing, level_pak, mission, terrain, terrain_dat
+from . import conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat
 from .collections import _find_layer_collection
-from .placements import flatten, in_region, placements_from_terrain, region_square, use_instances
+from .placements import Placement, flatten, in_region, placements_from_terrain, region_square, use_instances
 from .prefabs import _make_light, override_mtl_path
 
 LEVEL_PREFIX = "%level%/"
@@ -40,7 +41,7 @@ PLACEHOLDER_MESH = "CryEngine placeholder"
 DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for an 8 km level
 
 
-def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, entities=True,
+def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, ground_cover=True, entities=True,
                  terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None):
     """Import a level's terrain, terrain.dat brushes and vegetation and its mission
     entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
@@ -70,6 +71,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             placements += entity_placements
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]
+        cover = _ground_cover(level_pak_path, tables, square) if ground_cover else []
     except ValueError as e:
         report.fail(f"{level}: {e}")
         return None
@@ -86,7 +88,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     def usd_path(placement):
         return cry_converter.existing_usda(model_path(placement))
 
-    _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report)
+    _convert_models(placements + [p for p, _ in cover], model_path, level_pak_path, level_dir, basedir, converter, report)
 
     root = _new_collection(level, bpy.context.scene.collection)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
@@ -133,6 +135,15 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         models = [p for p in kind_placements if not instancing.is_character(p)]
         if models:
             missing += place(models, collection, prototype_for)[1]
+    if cover:
+        collection = _new_collection("Ground Cover", root, exclude=True)
+        for placement, (positions, matrices) in cover:
+            prototype = prototype_for(placement)
+            if prototype is None:
+                report.add_skipped(placement.name, f"ground cover model not found: {usd_path(placement)}")
+            else:
+                instancing.place_matrices(placement.name, positions, matrices, collection, prototype)
+                report.add_imported(placement.name)
     skipped = set(map(id, missing))
     for _, kind_placements in targets.values():
         for placement in kind_placements:
@@ -140,6 +151,21 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
     return level
+
+
+def _ground_cover(level_pak_path, tables, square):
+    """[(placement naming the model, (positions, matrices))] per vegetation type of the
+    level's merged mesh sectors (Crysis 3's grass), only what lies in square."""
+    sectors = level_pak.read_matching(level_pak_path, lambda name: name.startswith(merged_meshes.FOLDER + "sector_"))
+    cover = []
+    for index, arrays in sorted(merged_meshes.read_sectors(sectors.values(), square).items()):
+        if index >= len(tables.vegetation):
+            raise ValueError(f"ground cover vegetation {index} is past its table ({len(tables.vegetation)} entries)")
+        mesh = tables.vegetation[index]
+        name = os.path.splitext(os.path.basename(mesh.replace("\\", "/")))[0]
+        cover.append((Placement(mesh=mesh, matrix=(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0), kind="ground cover", name=name),
+                      arrays))
+    return cover
 
 
 def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report):

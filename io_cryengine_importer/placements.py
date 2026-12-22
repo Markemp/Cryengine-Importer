@@ -51,7 +51,7 @@ def _parse_properties(elem):
 class Placement:
     mesh: str                       # .cgf/.cga path, as the source gives it
     matrix: tuple                   # World, row-major 3x4
-    kind: str                       # "brush" / "vegetation" / "entity" / "destroyed" (a destructible's other model)
+    kind: str                       # "brush" / "vegetation" / "entity" / "destroyed" (a destructible's other model) / "ground cover"
     name: str
     layer: Optional[str] = None     # Level layer (game mode); None for prefabs
     material: Optional[str] = None  # Material override (.mtl path, no extension), or None

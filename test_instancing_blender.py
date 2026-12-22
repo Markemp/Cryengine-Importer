@@ -13,7 +13,7 @@ from unittest import mock
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from io_cryengine_importer.instancing import load_prototype, place_instances, place_objects
+from io_cryengine_importer.instancing import load_prototype, place_instances, place_matrices, place_objects
 from io_cryengine_importer.placements import Placement, trs_matrix
 
 TRIANGLE = """
@@ -321,6 +321,19 @@ class TestPlaceInstances(BlenderTestCase):
         bpy.context.scene.collection.children.link(other)
         place_instances(self.places[:1], other, lambda p: self.rock)
         self.assertEqual(len(bpy.data.node_groups), 1)
+
+    def test_matrices_place_as_placements_do(self):
+        # Crysis 3's ground cover comes as flat arrays (1.7 million instances in Fields), not placements
+        place_instances(self.places[:2], self.target, lambda p: self.rock)
+        expected = self.evaluated_instances()
+        for obj in list(self.target.objects):
+            bpy.data.objects.remove(obj)
+        column_major = lambda m: [m[r * 4 + c] if r < 3 else float(c == 3) for c in range(4) for r in range(4)]
+        positions = [v for p in self.places[:2] for v in p.matrix[3::4]]
+        matrices = [v for p in self.places[:2] for v in column_major(p.matrix)]
+        points = place_matrices("grass", positions, matrices, self.target, self.rock)
+        self.assertEqual(("grass instances", 2), (points.name, len(points.data.vertices)))
+        self.assertEqual(expected, self.evaluated_instances())
 
 
 if __name__ == "__main__":

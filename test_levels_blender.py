@@ -15,7 +15,8 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
-from terrain_fixtures import brush_bytes, header_bytes, node_bytes, terrain_dat_bytes, vegetation_bytes
+from terrain_fixtures import (brush_bytes, header_bytes, merged_sector_block as block, node_bytes, terrain_dat_bytes,
+                              vegetation_bytes)
 from unittest import mock
 
 import io_cryengine_importer as addon
@@ -322,9 +323,39 @@ def curved_leaf(x, y):
 def region_level_terrain():
     """A 128 m level of 2 x 2 curved sectors with a rock in the first and the last."""
     quadtree = node_bytes() + b"".join(curved_leaf(x, y) for x in (0, 64) for y in (0, 64))
-    return terrain_dat_bytes(brushes=["objects/rock.cgf"], sectors_per_side=2, ocean=-100.0, terrain=quadtree,
+    return terrain_dat_bytes(brushes=["objects/rock.cgf"], vegetation=["objects/grass.cgf"], sectors_per_side=2, ocean=-100.0, terrain=quadtree,
                              records=[brush_bytes(0, matrix=trs_matrix((32, 32, 0), None, None), layer=1),
                                       brush_bytes(0, matrix=trs_matrix((96, 96, 0), None, None), layer=1)])
+
+
+GROUND_COVER = {"terrain/merged_meshes_sectors/sector_0_0_0.dat":  # Two grass at 0-16 m, one at 96 m
+                block(0, 0, 0, 0, [(0, 0, 0, 64, 0), (32768, 32768, 0, 64, 0)]) + block(6, 6, 0, 0, [(0, 0, 0, 64, 0)])}
+
+
+class TestGroundCover(LevelTestCase):
+    """Crysis 3's grass and flowers, merged by the editor into sector files in level.pak."""
+
+    def setUp(self):
+        super().setUp()
+        self.level_pak(self.terrain, extra=GROUND_COVER)
+
+    def test_instances_in_an_excluded_collection(self):
+        self.run_import(mode='OBJECTS')  # Always instances: Fields has 1.7 million
+        [points] = bpy.data.collections["Ground Cover"].objects
+        self.assertEqual(("grass instances", 3), (points.name, len(points.data.vertices)))
+        self.assertEqual("Instances", points.modifiers[0].name)
+        self.assertTrue(self.layer("Ground Cover").exclude)
+        self.assertEqual(3, len(bpy.data.collections["Vegetation"].objects))  # terrain.dat's own stay apart
+
+    def test_ground_cover_can_be_left_out(self):
+        self.run_import(mode='OBJECTS', ground_cover=False)
+        self.assertNotIn("Ground Cover", bpy.data.collections)
+
+    def test_only_what_lies_in_the_region(self):
+        self.level_pak(region_level_terrain(), extra=GROUND_COVER)
+        self.run_import(mode='OBJECTS', terrain_spacing=32, region_centre=(100, 100), region_radius=10)
+        [points] = bpy.data.collections["Ground Cover"].objects
+        self.assertEqual([(96.0, 96.0, 0.0)], [tuple(v.co) for v in points.data.vertices])
 
 
 class TestImportRegion(LevelTestCase):
@@ -509,7 +540,7 @@ class TestLevelOperator(LevelTestCase):
 
     def test_file_import_entry(self):
         result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', vegetation=False,
-                                                      entities=False, terrain='32', auto_save_file=False)
+                                                      ground_cover=False, entities=False, terrain='32', auto_save_file=False)
         self.assertEqual(result, {'FINISHED'})
         self.assertEqual(os.path.normpath(constants.basedir), os.path.normpath(self.game))
         self.assertEqual(len(bpy.data.collections["Brushes"].objects), 3)

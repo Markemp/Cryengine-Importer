@@ -84,7 +84,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         return os.path.normpath(os.path.join(basedir, mesh))
 
     def usd_path(placement):
-        return os.path.splitext(model_path(placement))[0] + ".usda"
+        return cry_converter.existing_usda(model_path(placement))
 
     _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report)
 
@@ -95,6 +95,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     cache = {}
 
     def prototype_for(placement):
+        if instancing.is_character(placement):
+            return None
         return instancing.load_prototype(usd_path(placement), prototypes, cache,
                                          override=override_mtl_path(placement.material), report=report)
 
@@ -123,12 +125,16 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         _add_lights_and_report_others(others, target, report)
 
     missing = []
+    # Characters first: each is a USD import, which slows with every object already in the scene (6 s vs 0.2 s)
     for collection, kind_placements in targets.values():
-        if not kind_placements:
-            continue
-        _, kind_missing = place(kind_placements, collection, prototype_for)
-        missing += kind_missing
-        skipped = set(map(id, kind_missing))
+        missing += instancing.place_characters([p for p in kind_placements if instancing.is_character(p)],
+                                               collection, basedir, report)[1]
+    for collection, kind_placements in targets.values():
+        models = [p for p in kind_placements if not instancing.is_character(p)]
+        if models:
+            missing += place(models, collection, prototype_for)[1]
+    skipped = set(map(id, missing))
+    for _, kind_placements in targets.values():
         for placement in kind_placements:
             if id(placement) not in skipped:
                 report.add_imported(placement.name)
@@ -142,13 +148,17 @@ def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, 
     conversion.convert_models). Failures import with their old .usda, or as boxes."""
     sources = {}
     for placement in placements:
-        sources.setdefault(model_path(placement), placement.mesh.replace("\\", "/"))
+        if instancing.is_character(placement):  # Converted as the models it's built from
+            for path in instancing.character_sources(placement.mesh.replace("\\", "/"), basedir):
+                sources.setdefault(path, os.path.relpath(path, basedir).replace("\\", "/"))
+        else:
+            sources.setdefault(model_path(placement), placement.mesh.replace("\\", "/"))
     if converter:
         level_only = [os.path.relpath(path, level_dir) for path, mesh in sources.items()
                       if mesh.lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path)]
         level_pak.extract_entries(level_pak_path, level_only, level_dir)
     def needs_converting(path):
-        usda = os.path.splitext(path)[0] + ".usda"
+        usda = cry_converter.usda_path(path)
         if sources[path].lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path):
             return not os.path.isfile(usda)  # Still in the pak (only unpacked with a converter)
         return cry_converter.conversion_reason(path, usda) is not None

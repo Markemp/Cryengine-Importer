@@ -4,6 +4,7 @@ Run inside Blender:
     blender -b --factory-startup --python-exit-code 1 --python test_levels_blender.py
 """
 import io
+import math
 import os
 import sys
 import unittest
@@ -13,6 +14,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
+from test_characters_blender import BODY_JOINTS, skeleton_usda
 from terrain_fixtures import brush_bytes, header_bytes, node_bytes, terrain_dat_bytes, vegetation_bytes
 from unittest import mock
 
@@ -117,14 +119,14 @@ class LevelTestCase(BlenderTestCase):
         self.pak = self.level_pak(self.terrain)
         self.report = ImportReport()
 
-    def level_pak(self, terrain, extra=None):
+    def level_pak(self, terrain, extra=None, mission=None):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("terrain/terrain.dat", terrain)
             for name, data in (extra or {}).items():
                 z.writestr(name, data)
             z.writestr("leveldata.xml", LEVELDATA)
-            z.writestr("mission_mission0.xml", MISSION)
+            z.writestr("mission_mission0.xml", mission or MISSION)
         path = os.path.join(self.level_dir, "level.pak")
         with open(path, "wb") as f:
             f.write(buffer.getvalue())
@@ -385,10 +387,58 @@ for line in open(listfile, encoding="utf-8"):
         continue
     stem = os.path.splitext(os.path.basename(source))[0]
     stem = "_" + stem if stem[0].isdigit() else stem  # USD prim names can't start with a digit
-    with open(os.path.splitext(source)[0] + ".usda", "w", encoding="utf-8") as out:
+    keep = source.lower().endswith((".chr", ".skin"))  # -keepext, as the importer always passes
+    with open((source if keep else os.path.splitext(source)[0]) + ".usda", "w", encoding="utf-8") as out:
         out.write(TEMPLATE.replace("STEM", stem))
     print("Converted: " + source, flush=True)
 """
+
+
+CHARACTER_MISSION = b"""<Mission><Objects>
+  <Entity Name="guard" EntityClass="Human" EntityId="1" Layer="Main" Pos="5,0,0" Rotate="0.70710678,0,0,0.70710678">
+    <Properties fileModel="x" objModel="objects/man/man.cdf"/></Entity>
+  <Entity Name="guard2" EntityClass="Human" EntityId="2" Layer="Main" Pos="0,5,0">
+    <Properties objModel="objects/man/man.cdf"/></Entity>
+</Objects></Mission>"""
+MAN_CDF = ('<CharacterDefinition><Model File="objects/man/man.chr"/><AttachmentList>'
+           '<Attachment Type="CA_SKIN" AName="body" Binding="objects/man/body.skin"/></AttachmentList></CharacterDefinition>')
+
+
+class TestCharacters(LevelTestCase):
+    """A .cdf (a skeleton and its skins, which the converter can't take whole) placed by entities."""
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.game, "objects", "man"))
+        self.write("objects/man/man.cdf", MAN_CDF)
+        for name, extension in (("man", ".chr"), ("body", ".skin")):
+            self.write(f"objects/man/{name}{extension}", "source")
+            self.write(f"objects/man/{name}{extension}.usda",
+                       stamped(skeleton_usda(name, BODY_JOINTS, weighted="Root/Hips")))
+        self.pak = self.level_pak(self.terrain, mission=CHARACTER_MISSION)
+
+    def test_each_comes_in_as_a_character_where_its_entity_stands(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=None)
+        guard = bpy.data.objects["guard"]
+        self.assertEqual('ARMATURE', guard.type)
+        self.assertEqual((5, 0, 0), guard.matrix_world.translation.to_tuple(4))
+        self.assertAlmostEqual(90, math.degrees(guard.matrix_world.to_euler().z), places=3)
+        self.assertTrue(any(o.type == 'MESH' for o in guard.children))  # Its skin, bound to it
+        self.assertEqual(guard.users_collection[0], bpy.data.objects["guard2"].users_collection[0])
+        self.assertIn("guard", self.report.imported)
+        self.assertNotIn("guard", dict(self.report.skipped))
+
+    def test_they_are_objects_even_among_instances(self):
+        self.run_import(mode='INSTANCES', terrain_spacing=None)
+        self.assertEqual('ARMATURE', bpy.data.objects["guard2"].type)
+        self.assertEqual((0, 5, 0), bpy.data.objects["guard2"].matrix_world.translation.to_tuple(4))
+
+    def test_its_parts_are_converted_not_the_cdf(self):
+        from io_cryengine_importer import conversion
+        with mock.patch.object(conversion, "convert_models") as convert:
+            os.remove(os.path.join(self.game, "objects", "man", "body.skin.usda"))
+            self.run_import(mode='OBJECTS', converter=["converter"], terrain_spacing=None)
+        todo = [os.path.relpath(p, self.game).replace("\\", "/") for p in convert.call_args[0][0]]
+        self.assertEqual(["objects/man/body.skin"], todo)
 
 
 class TestConvertModels(LevelTestCase):
@@ -401,7 +451,9 @@ class TestConvertModels(LevelTestCase):
         self.write("objects/old.cgf", "source")
         self.write("objects/old.usda", usda(("old", (0, 0, 0))))  # Unstamped: an older converter
         self.write("objects/broken.cgf", "source")
-        brushes = ["objects/rock.cgf", "objects/fresh.cgf", "%level%/Brush/3.cgf", "objects/old.cgf", "objects/broken.cgf"]
+        self.write("objects/door.chr", "source")  # Written as door.chr.usda
+        brushes = ["objects/rock.cgf", "objects/fresh.cgf", "%level%/Brush/3.cgf", "objects/old.cgf", "objects/broken.cgf",
+                   "objects/door.chr"]
         terrain = terrain_dat_bytes(brushes=brushes, records=[brush_bytes(i, layer=1) for i in range(len(brushes))])
         self.level_pak(terrain, extra={"brush/3.cgf": b"level brush"})
         template = stamped(usda(("STEM", (0, 0, 0))))
@@ -413,7 +465,7 @@ class TestConvertModels(LevelTestCase):
 
     def test_missing_pak_only_and_outdated_models_are_converted(self):
         self.run_import(mode='OBJECTS', converter=self.converter, entities=False, terrain_spacing=None)
-        self.assertEqual(self.brushes(), ["3", "fresh", "old", "rock"])
+        self.assertEqual(self.brushes(), ["3", "door", "fresh", "old", "rock"])
         self.assertTrue(os.path.isfile(os.path.join(self.level_dir, "Brush", "3.cgf")))  # Unpacked next to the pak
         with open(os.path.join(self.game, "objects", "old.usda"), encoding="utf-8") as f:
             self.assertIn(STAMP, f.read())
@@ -431,11 +483,19 @@ class TestConvertModels(LevelTestCase):
         self.run_import(mode='OBJECTS', converter=self.converter, entities=False, terrain_spacing=None)
         self.assertEqual(os.path.getmtime(rock), 2000)
 
+    def test_a_current_skinned_model_is_not_reconverted(self):
+        door = self.write("objects/door.chr.usda", stamped(usda(("door", (0, 0, 0)))))
+        os.utime(os.path.join(self.game, "objects", "door.chr"), (1000, 1000))
+        os.utime(door, (2000, 2000))
+        self.run_import(mode='OBJECTS', converter=self.converter, entities=False, terrain_spacing=None)
+        self.assertEqual(os.path.getmtime(door), 2000)
+        self.assertIn("door", self.brushes())
+
     def test_without_a_converter_says_what_is_missing(self):
         self.run_import(mode='OBJECTS', converter=None, entities=False, terrain_spacing=None)
         self.assertEqual(self.brushes(), ["old", "rock"])  # old.usda is outdated but still imports
         [warning] = [w for w in self.report.warnings if "converter" in w.lower()]
-        self.assertIn("4 models", warning)
+        self.assertIn("5 models", warning)
 
 
 class TestLevelOperator(LevelTestCase):
@@ -487,7 +547,7 @@ class TestLevelOperatorConverts(TestConvertModels):
 
     def test_converts_by_default(self):
         self.import_with()
-        self.assertEqual(self.brushes(), ["3", "fresh", "old", "rock"])
+        self.assertEqual(self.brushes(), ["3", "door", "fresh", "old", "rock"])
 
     def test_option_off_leaves_the_converter_alone(self):
         lookup = self.import_with(convert_models=False)

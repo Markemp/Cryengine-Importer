@@ -648,7 +648,7 @@ def _store_variants(objects, basedir):
 
 
 def discover_asset_animations(filepath, objects):
-    """Discover animation files for an asset using CDF or chrparams.
+    """Discover animation files for an asset using CDF or chrparams, else its own <model>_anim_*.usda.
     Returns (anim_files, armature) or ([], None) if none found.
     """
     directory = os.path.dirname(filepath)
@@ -676,6 +676,10 @@ def discover_asset_animations(filepath, objects):
             skeleton_name = animations.get_skeleton_name_from_chrparams(chrparams_path)
             anim_files = animations.discover_animations_from_chrparams(
                 chrparams_path, game_root, skeleton_name)
+
+    # Else the model's own clips: a .cga's .anm clips (converter 2.2), with no .cdf or .chrparams
+    if not anim_files:
+        anim_files = animations.discover_animation_files(directory, model_name)
 
     return (anim_files, armature)
 

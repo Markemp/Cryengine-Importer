@@ -383,6 +383,21 @@ class TestDiscoverAssetAnimations(unittest.TestCase):
 
         self.assertEqual(anim_files, [])
 
+    def test_discovers_the_models_own_clips(self):
+        """A .cga with .anm clips has no .cdf or .chrparams: its clips are <model>_anim_*.usda beside it."""
+        from unittest.mock import patch
+        from io_cryengine_importer.Cryengine_Importer import discover_asset_animations
+
+        asset_path = self._write_file("Objects/chars/drill.usda")
+        opening = self._write_file("Objects/chars/drill_anim_opening.usda")
+        rotation = self._write_file("Objects/chars/drill_anim_rotation.usda")
+        self._write_file("Objects/chars/drill_base_anim_spin.usda")   # another model's
+
+        with patch("io_cryengine_importer.bones.find_armature_in_objects", return_value=MagicMock()):
+            anim_files, armature = discover_asset_animations(asset_path, self.imported)
+
+        self.assertEqual([os.path.normpath(f) for f in anim_files], [os.path.normpath(opening), os.path.normpath(rotation)])
+
 
 class TestRetargetKeys(unittest.TestCase):
     """Animation keys are relative to the animation skeleton's rest pose; the

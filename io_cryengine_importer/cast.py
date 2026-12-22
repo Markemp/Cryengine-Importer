@@ -283,7 +283,7 @@ def rebuild(converter=None, unsplitter=None, report=None):
     kept = []
     for entry in recipe["characters"]:
         armature = _import(entry["game"], entry["model"], entry["location"], entry["rotation"], converter, report,
-                           entry["name"] if "soul" in entry else None)
+                           entry["name"])
         if armature is None:
             continue
         entry = dict(entry, name=armature.name)

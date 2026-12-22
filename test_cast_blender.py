@@ -93,6 +93,11 @@ class TestEditCast(CastTestCase):
         cast.rebuild(report=self.report)
         self.assertEqual(1, len([o for o in bpy.data.objects if o.type == 'ARMATURE']))
 
+    def test_a_named_character_keeps_its_name_through_a_rebuild(self):
+        self.add(name="Chief")
+        cast.rebuild(report=self.report)
+        self.assertEqual(["Chief"], cast.characters())
+
     def test_taking_off_the_characters_own_piece_lasts_through_a_rebuild(self):
         name = self.add()
         cast.take_off(name, "body")  # The NPC's own shirt, under a new outfit

@@ -5,7 +5,9 @@ names a filename puts that model on the body's node named after the part (the VT
 wings, the buggy's rocket pods); a part's SubPart puts its model's geometryname node, or
 the whole model when it names none, there too (wheels, wishbones, dampers). A
 Modification sets attributes on the elements its Elems' idRef name, after its parent
-modification's; a Paint names a material. Lights, seats, physics and destroyed models
+modification's; a Paint names a material. A Light (or PulsingLight) part shines from
+its helper with its type's settings (DefaultVehicleLights.xml), in the group the driver
+switches it with (a Lights seat action's activation). Seats, physics and destroyed models
 are left out; parts are at rest (no wheel turning, suspension IK or turret aiming)."""
 
 from dataclasses import dataclass, field
@@ -15,6 +17,10 @@ from typing import Optional
 import xml.etree.ElementTree as ET
 
 SCRIPTS = ("Scripts", "Entities", "Vehicles", "Implementations", "Xml")
+LIGHT_DEFAULTS = ("Scripts", "Entities", "Vehicles", "Lights", "DefaultVehicleLights.xml")
+# A Lights seat action's activation, and a light no action lists by its type: its group
+GROUPS = {"toggle": "Headlights", "brake": "Brake", "reverse": "Reverse"}
+TYPE_GROUPS = {"Brake": "Brake", "Reverse": "Reverse", "WarningLight": "Warning"}
 
 
 @dataclass(frozen=True)
@@ -31,6 +37,29 @@ class Vehicle:
     parts: list = field(default_factory=list)   # [VehiclePart]
     hidden: set = field(default_factory=set)    # Body nodes the game hides (isHidden)
     paints: dict = field(default_factory=dict)  # Paint name -> material path
+    lights: list = field(default_factory=list)  # [VehicleLight]
+
+
+@dataclass(frozen=True)
+class VehicleLight:
+    name: str
+    type: str                # Headlight, Brake...
+    group: str               # Headlights, Brake or Reverse
+    position: tuple          # Its helper's, in vehicle space
+    direction: tuple         # Where it shines
+    colour: tuple            # Linear RGB, 0-1
+    strength: float          # The type's diffuseMult
+    radius: float            # How far it reaches, metres
+    angle: Optional[float]   # A spot's cone, degrees; None for a point light
+
+
+def light_defaults(basedir):
+    """{light type: its attributes} from the game's DefaultVehicleLights.xml, or {} without it."""
+    try:
+        root = ET.parse(os.path.join(basedir, *LIGHT_DEFAULTS)).getroot()
+    except (OSError, ET.ParseError):
+        return {}
+    return {light.get("type"): dict(light.attrib) for light in root.iter("Light") if light.get("type")}
 
 
 def vehicle_scripts(basedir):
@@ -82,8 +111,9 @@ def vehicle_options(properties, archetype, archetypes):
     return properties.get("Modification") or None, properties.get("Paint") or None
 
 
-def read_vehicle(path, modification=None):
-    """The vehicle a script describes, with the named modification (any case) applied."""
+def read_vehicle(path, modification=None, defaults=None):
+    """The vehicle a script describes, with the named modification (any case) applied; its
+    lights with the defaults (light_defaults) for their types, a type with none making no light."""
     root = ET.parse(path).getroot()
     _modify(root, modification)
     body, parts, hidden = None, [], set()
@@ -98,7 +128,39 @@ def read_vehicle(path, modification=None):
             elif element.tag in ("AnimatedJoint", "SubPart") and model:
                 parts.append(VehiclePart(name, model, element.get("geometryname") or None))
     paints = {p.get("name"): p.get("material") for p in root.iter("Paint") if p.get("name") and p.get("material")}
-    return Vehicle(root.get("name", ""), body, parts, hidden, paints)
+    return Vehicle(root.get("name", ""), body, parts, hidden, paints, _lights(root, defaults or {}))
+
+
+def _lights(root, defaults):
+    helpers = {h.get("name"): h for h in root.iter("Helper")}
+    groups = {}
+    for action in root.iter("Lights"):
+        for part in action.iter("LightPart"):
+            groups.setdefault(part.get("value"), GROUPS.get(action.get("activation"), "Headlights"))
+    lights = []
+    for part in root.iter("Part"):
+        light, helper = part.find("Light"), helpers.get(part.get("helper"))
+        if part.get("class") not in ("Light", "PulsingLight") or light is None or helper is None:
+            continue
+        kind = light.get("type", "")
+        settings = {**defaults.get(kind, {}), **{k: v for k, v in light.attrib.items() if k != "type"}}
+        if not settings:
+            continue
+        name = part.get("name", "")
+        angle = settings.get("frustumAngle")
+        lights.append(VehicleLight(name, kind, groups.get(name, TYPE_GROUPS.get(kind, "Headlights")),
+                                   _vec(helper.get("position")), _vec(helper.get("direction"), (0, 1, 0)),
+                                   _vec(settings.get("diffuse"), (1, 1, 1)), float(settings.get("diffuseMult", 1)),
+                                   float(settings.get("radius", 1)), float(angle) if angle else None))
+    return lights
+
+
+def _vec(text, default=(0, 0, 0)):
+    try:
+        values = tuple(float(v) for v in text.split(","))
+    except (AttributeError, ValueError):
+        return default
+    return values if len(values) == 3 else default
 
 
 def _modify(root, name, depth=0):

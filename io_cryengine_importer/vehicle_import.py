@@ -1,14 +1,21 @@
 """Crysis 3 vehicles in Blender: the body model with each part on the body node named
-after it (vehicles.py reads the script), all under one empty, at rest."""
+after it (vehicles.py reads the script), all under one empty, at rest; their lights,
+off, switched by group (Headlights, Brake, Reverse, Warning)."""
 
+import math
 import os
 import re
 
 import bpy
+import mathutils
 
 from . import conversion, converter as cry_converter, instancing, utilities, vehicles
 
 _SUFFIX = re.compile(r"\.\d{3}$")
+VEHICLE_PROPERTY = "cryengine_vehicle"  # On the root: its script
+GROUP_PROPERTY = "cryengine_light_group"  # On each light: its group
+ENERGY_SCALE = 10.0  # Blender watts per unit of a light's strength × its reach² (judged by eye)
+SPOT_REACH = 1.0  # Lights reaching less (lens glows, tail lights) are points, cone or not
 
 
 def catalogue(basedir):
@@ -70,7 +77,7 @@ def import_vehicle(script, name, collection, basedir, report, modification=None)
     """The vehicle the script describes, with the modification applied, as an empty named
     name in collection with the vehicle's objects under it; None, after reporting why, if
     its body can't be read."""
-    vehicle = vehicles.read_vehicle(script, modification)
+    vehicle = vehicles.read_vehicle(script, modification, vehicles.light_defaults(basedir))
     nodes = {}
     body = _import(basedir, vehicle.body, nodes) if vehicle.body else None
     if body is None:
@@ -78,6 +85,7 @@ def import_vehicle(script, name, collection, basedir, report, modification=None)
         return None
     nodes = {_base(node): matrix for node, matrix in reversed(list(nodes.items()))}  # The first of a name wins
     root = bpy.data.objects.new(name, None)
+    root[VEHICLE_PROPERTY] = os.path.relpath(script, basedir).replace("\\", "/")
     collection.objects.link(root)
     objects = [o for o in body if _base(o.name) not in vehicle.hidden]
     for obj in body:
@@ -108,7 +116,53 @@ def import_vehicle(script, name, collection, basedir, report, modification=None)
             world = obj.matrix_world.copy()
             obj.parent = root
             obj.matrix_world = world
+    for light in vehicle.lights:
+        _make_light(light, name, root, collection)
     return root
+
+
+def _make_light(light, name, root, collection):
+    """A vehicle light at its helper (vehicle space), parented to root, off."""
+    spot = light.angle is not None and light.radius >= SPOT_REACH
+    data = bpy.data.lights.new(f"{name} {light.name}", 'SPOT' if spot else 'POINT')
+    data.color = light.colour
+    data.energy = ENERGY_SCALE * light.strength * light.radius ** 2
+    data.shadow_soft_size = 0.05
+    data.use_shadow = False  # They sit inside their lamps, whose lenses would block them, as Cryengine's cast none
+    data.use_custom_distance, data.cutoff_distance = True, light.radius
+    if spot:
+        data.spot_size, data.spot_blend = math.radians(light.angle), 0.5  # The projector textures fade out
+    obj = bpy.data.objects.new(data.name, data)
+    obj[GROUP_PROPERTY] = light.group
+    collection.objects.link(obj)
+    obj.parent = root
+    rotation = mathutils.Vector(light.direction).to_track_quat('-Z', 'Y')  # Blender's lights shine down their -z
+    obj.matrix_parent_inverse.identity()
+    obj.matrix_basis = mathutils.Matrix.LocRotScale(light.position, rotation, None)
+    obj.hide_render = obj.hide_viewport = True
+
+
+def vehicle_of(obj):
+    """The vehicle root obj is (or is part of), or None."""
+    while obj is not None and VEHICLE_PROPERTY not in obj:
+        obj = obj.parent
+    return obj
+
+
+def light_groups(root):
+    """The names of the vehicle's light groups, sorted."""
+    return sorted({o[GROUP_PROPERTY] for o in root.children if GROUP_PROPERTY in o})
+
+
+def group_on(root, group):
+    return any(not o.hide_render for o in root.children if o.get(GROUP_PROPERTY) == group)
+
+
+def set_group(root, group, on):
+    """Switch one of the vehicle's light groups on or off, in the viewport and renders."""
+    for obj in root.children:
+        if obj.get(GROUP_PROPERTY) == group:
+            obj.hide_render = obj.hide_viewport = not on
 
 
 def _import(basedir, path, nodes):

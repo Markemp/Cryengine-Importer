@@ -20,8 +20,8 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.vehicles import (VehiclePart, archetype_properties, read_vehicle, vehicle_options,  # noqa: E402
-                                            vehicle_scripts)
+from io_cryengine_importer.vehicles import (VehicleLight, VehiclePart, archetype_properties, light_defaults,  # noqa: E402
+                                            read_vehicle, vehicle_options, vehicle_scripts)
 
 # Crysis 3's AssaultBuggy.xml, cut down
 BUGGY = """<Vehicle name="AssaultBuggy" actionMap="">
@@ -124,6 +124,64 @@ class TestVehicleOptions(unittest.TestCase):
     def test_an_unknown_archetype_gives_none(self):
         self.assertEqual((None, None), vehicle_options({}, "c3_vehicles.gone", self.archetypes))
         self.assertEqual({}, archetype_properties(os.path.join(self.folder.name, "nowhere")))
+
+
+
+LIGHTS = """<DefaultVehicleLights><Lights>
+  <Light type="Headlight" diffuse="1,1,1" diffuseMult="0.25" frustumAngle="50" radius="20" texture="x.dds"/>
+  <Light type="Brake" diffuse="1,0,0" diffuseMult="800" radius="0.095"/>
+  <Light type="Rear" diffuse="1,0,0" diffuseMult="10" radius="0.075"/>
+</Lights></DefaultVehicleLights>"""
+
+# Crysis 3's icv.xml, cut down: lights at helpers, switched by the driver's Lights seat actions
+ICV = """<Vehicle name="icv">
+ <Helpers>
+  <Helper name="headLightLeft" position="-0.27,2.55,1.03" direction="0.5,1,-0.2" part="body" />
+  <Helper name="rearLightLeft" position="-0.8,-2.5,1" direction="0,-1,0" part="body" />
+ </Helpers>
+ <Parts><Part name="body" class="Animated"><Parts>
+  <Part name="headLightLeft" class="Light" helper="headLightLeft"><Light type="Headlight" /></Part>
+  <Part name="rearLightLeft" class="Light" helper="rearLightLeft"><Light type="Rear" /></Part>
+  <Part name="brakeLightLeft" class="Light" helper="rearLightLeft"><Light type="Brake" /></Part>
+  <Part name="groundLight" class="Light" helper="headLightLeft"><Light type="HeadlightGround" /></Part>
+ </Parts><Animated filename="objects/icv.cga" /></Part></Parts>
+ <Seats><Seat name="driver"><SeatActions>
+  <SeatAction class="Lights"><Lights activation="toggle"><LightParts>
+   <LightPart value="headLightLeft"/><LightPart value="rearLightLeft"/></LightParts></Lights></SeatAction>
+ </SeatActions></Seat></Seats>
+</Vehicle>"""
+
+
+class TestVehicleLights(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        folder = os.path.join(self.folder.name, "Scripts", "Entities", "Vehicles", "Lights")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "DefaultVehicleLights.xml"), "w", encoding="utf-8") as f:
+            f.write(LIGHTS)
+        self.path = os.path.join(self.folder.name, "icv.xml")
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(ICV)
+        self.lights = {light.name: light for light in read_vehicle(self.path, defaults=light_defaults(self.folder.name)).lights}
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_a_light_takes_its_types_settings_at_its_helper(self):
+        self.assertEqual(VehicleLight("headLightLeft", "Headlight", "Headlights", (-0.27, 2.55, 1.03), (0.5, 1, -0.2),
+                                      (1, 1, 1), 0.25, 20, 50), self.lights["headLightLeft"])
+
+    def test_groups_are_how_the_driver_switches_them(self):
+        # toggle: the lights key; a light no action lists goes by its type (brake lights light when braking)
+        self.assertEqual({"headLightLeft": "Headlights", "rearLightLeft": "Headlights", "brakeLightLeft": "Brake"},
+                         {name: light.group for name, light in self.lights.items()})
+        self.assertIsNone(self.lights["brakeLightLeft"].angle)  # Not a spot
+
+    def test_a_type_with_no_settings_makes_no_light(self):
+        self.assertNotIn("groundLight", self.lights)  # HeadlightGround: defined nowhere
+
+    def test_no_defaults_file(self):
+        self.assertEqual({}, light_defaults(os.path.join(self.folder.name, "nowhere")))
 
 
 if __name__ == "__main__":

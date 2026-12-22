@@ -4,19 +4,26 @@ Run inside Blender:
     blender -b --factory-startup --python-exit-code 1 --python test_vehicles_blender.py
 """
 
+import math
 import os
 import sys
 import unittest
 
 import bpy
+from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, TRIANGLE  # noqa: E402
 
 from io_cryengine_importer.import_report import ImportReport  # noqa: E402
+from io_cryengine_importer import vehicle_import  # noqa: E402
 from io_cryengine_importer.vehicle_import import import_vehicle, vehicle_sources  # noqa: E402
 
 SCRIPT = """<Vehicle name="Buggy">
+ <Helpers>
+  <Helper name="headLight" position="0,2,1" direction="1,0,0" part="body" />
+  <Helper name="brakeLight" position="0,-2,1" direction="0,-1,0" part="body" />
+ </Helpers>
  <Parts>
   <Part name="body" class="Animated">
    <Parts>
@@ -24,6 +31,8 @@ SCRIPT = """<Vehicle name="Buggy">
     <Part name="pods" class="AnimatedJoint"><AnimatedJoint filename="objects/pods.cgf" id="idPods" /></Part>
     <Part name="wheel1" class="SubPartWheel"><SubPart filename="objects/tire.cga" geometryname="wheel" /></Part>
     <Part name="gone" class="AnimatedJoint"><AnimatedJoint filename="objects/missing.cgf" /></Part>
+    <Part name="headLight" class="Light" helper="headLight"><Light type="Headlight" /></Part>
+    <Part name="brakeLight" class="Light" helper="brakeLight"><Light type="Brake" /></Part>
    </Parts>
    <Animated filename="objects/buggy.cga" />
   </Part>
@@ -53,6 +62,12 @@ ARCHETYPES = """<EntityPrototypeLibrary Name="c3_vehicles">
 </EntityPrototypeLibrary>"""
 
 
+LIGHTS = """<DefaultVehicleLights><Lights>
+ <Light type="Headlight" diffuse="1,1,0.5" diffuseMult="0.25" frustumAngle="50" radius="20"/>
+ <Light type="Brake" diffuse="1,0,0" diffuseMult="800" radius="0.095"/>
+</Lights></DefaultVehicleLights>"""
+
+
 def write_vehicle(game):
     """A Buggy vehicle script, its models and an unarmed archetype under the game folder; the script's path."""
     def write(name, text):
@@ -66,6 +81,7 @@ def write_vehicle(game):
     write("objects/tire.usda", model(("wheel", (5, 5, 5), True), ("damper", (0, 0, 0), True)))
     write("objects/pods.usda", model(("pod", (0.5, 0, 0), True)))
     write("Libs/EntityArchetypes/c3_vehicles.xml", ARCHETYPES)
+    write("Scripts/Entities/Vehicles/Lights/DefaultVehicleLights.xml", LIGHTS)
     return write("Scripts/Entities/Vehicles/Implementations/Xml/Buggy.xml", SCRIPT)
 
 
@@ -123,6 +139,48 @@ class TestImportVehicleScript(BlenderTestCase):
         self.assertEqual({'FINISHED'}, result)
         root = bpy.data.collections["Buggy"].objects["Buggy"]
         self.assertIn("pod", {o.name.split(".")[0] for o in root.children_recursive})  # No modification
+
+
+
+class TestVehicleLights(BlenderTestCase):
+    def setUp(self):
+        super().setUp()
+        script = write_vehicle(self.folder.name)
+        self.root = import_vehicle(script, "Buggy", self.collection, self.folder.name, ImportReport())
+        self.root.matrix_world.translation = (10, 0, 0)
+        bpy.context.view_layer.update()
+        self.lights = {o.name: o for o in self.root.children if o.type == 'LIGHT'}
+
+    def test_lights_at_their_helpers_off(self):
+        head, brake = self.lights["Buggy headLight"], self.lights["Buggy brakeLight"]
+        self.assertEqual(('SPOT', 'POINT'), (head.data.type, brake.data.type))  # The brake light reaches 10 cm
+        world = self.root.matrix_world @ head.matrix_parent_inverse @ head.matrix_basis  # Hidden: not evaluated
+        self.assertEqual((10, 2, 1), world.translation.to_tuple(4))
+        aim = world.to_quaternion() @ Vector((0, 0, -1))  # Blender's spots shine down their -z
+        self.assertEqual((1, 0, 0), aim.to_tuple(4))
+        self.assertAlmostEqual(math.radians(50), head.data.spot_size, places=4)
+        self.assertEqual((1, 1, 0.5), tuple(round(c, 4) for c in head.data.color))
+        self.assertTrue(all(o.hide_render and o.hide_viewport for o in self.lights.values()))
+
+    def test_switching_a_group(self):
+        self.assertEqual(["Brake", "Headlights"], vehicle_import.light_groups(self.root))
+        vehicle_import.set_group(self.root, "Headlights", True)
+        self.assertTrue(vehicle_import.group_on(self.root, "Headlights"))
+        self.assertFalse(self.lights["Buggy headLight"].hide_render)
+        self.assertTrue(self.lights["Buggy brakeLight"].hide_render)
+        self.assertEqual(self.root, vehicle_import.vehicle_of(self.lights["Buggy headLight"]))
+
+    def test_the_sidebar_switches_the_selected_vehicles_lights(self):
+        import io_cryengine_importer as addon
+        addon.register()
+        self.addCleanup(addon.unregister)
+        wheel = next(o for o in self.root.children if o.name.startswith("wheel"))
+        bpy.context.view_layer.objects.active = wheel
+        self.assertTrue(addon.VehiclePanel.poll(bpy.context))
+        bpy.ops.object.cryengine_vehicle_lights(group="Brake")
+        self.assertTrue(vehicle_import.group_on(self.root, "Brake"))
+        bpy.ops.object.cryengine_vehicle_lights(group="Brake")
+        self.assertFalse(vehicle_import.group_on(self.root, "Brake"))
 
 
 if __name__ == "__main__":

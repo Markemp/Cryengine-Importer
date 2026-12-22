@@ -90,3 +90,10 @@ def terrain_dat_bytes(vegetation=(), brushes=(), materials=(), records=(), terra
     data += tables_bytes(vegetation, brushes, materials)
     data += (terrain or node_bytes()) + octree_node(records)
     return data[:4] + struct.pack("<i", len(data)) + data[8:]
+
+
+def merged_sector_block(i, j, k, index, instances):
+    """A Crysis 3 merged mesh sector block: header, then each instance (x, y, z within the
+    16 m sector, 0-65535; scale and angle bytes)."""
+    data = struct.pack("<I3i2I", 0xCAFEBAB4, i, j, k, index, len(instances))
+    return data + b"".join(struct.pack("<4I", x, y, z, angle << 8 | scale) for x, y, z, scale, angle in instances)

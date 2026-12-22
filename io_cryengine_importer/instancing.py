@@ -188,21 +188,28 @@ def place_instances(placements, collection, prototype_for):
             missing.append(placement)
         else:
             by_prototype.setdefault(prototype, []).append(placement)
-    group = _instances_node_group()
-    points = []
-    for prototype, group_placements in by_prototype.items():
-        mesh = bpy.data.meshes.new(f"{group_placements[0].name} instances")
-        mesh.vertices.add(len(group_placements))
-        mesh.vertices.foreach_set("co", [v for p in group_placements for v in p.matrix[3::4]])
-        attribute = mesh.attributes.new(TRANSFORM_ATTRIBUTE, 'FLOAT4X4', 'POINT')
-        attribute.data.foreach_set("value", [v for p in group_placements for v in _column_major(p.matrix)])
-        obj = bpy.data.objects.new(mesh.name, mesh)
-        collection.objects.link(obj)
-        modifier = obj.modifiers.new("Instances", 'NODES')
-        modifier.node_group = group
-        modifier[group.interface.items_tree["Prototype"].identifier] = _prototype_collection(prototype)
-        points.append(obj)
+    points = [place_matrices(group_placements[0].name, [v for p in group_placements for v in p.matrix[3::4]],
+                             [v for p in group_placements for v in _column_major(p.matrix)], collection, prototype)
+              for prototype, group_placements in by_prototype.items()]
     return points, missing
+
+
+def place_matrices(name, positions, matrices, collection, prototype):
+    """Geometry Nodes instances of prototype from flat sequences: positions xyz and
+    world matrices (16 floats, column-major) per instance. Returns the point object
+    ("<name> instances") in collection."""
+    group = _instances_node_group()
+    mesh = bpy.data.meshes.new(f"{name} instances")
+    mesh.vertices.add(len(positions) // 3)
+    mesh.vertices.foreach_set("co", positions)
+    attribute = mesh.attributes.new(TRANSFORM_ATTRIBUTE, 'FLOAT4X4', 'POINT')
+    attribute.data.foreach_set("value", matrices)
+    obj = bpy.data.objects.new(mesh.name, mesh)
+    collection.objects.link(obj)
+    modifier = obj.modifiers.new("Instances", 'NODES')
+    modifier.node_group = group
+    modifier[group.interface.items_tree["Prototype"].identifier] = _prototype_collection(prototype)
+    return obj
 
 
 def _column_major(matrix):

@@ -851,7 +851,7 @@ def fit_view_clip_end(context, clip_end):
 
 
 def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
-                 mode='AUTO', vegetation=True, entities=True, terrain_spacing=8,
+                 mode='AUTO', vegetation=True, ground_cover=True, entities=True, terrain_spacing=8,
                  region_centre=(0, 0), region_radius=0, convert_models=True, path):
     """Import a CryEngine level from its level.pak: terrain.dat brushes and
     vegetation and the mission's entities, as objects or Geometry Nodes
@@ -866,7 +866,8 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     constants.basedir = basedir
     constants.texture_extension = ".tif" if use_tif else ".dds"
 
-    level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation, entities=entities,
+    level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation, ground_cover=ground_cover,
+                                entities=entities,
                                 terrain_spacing=terrain_spacing, region_centre=region_centre,
                                 region_radius=region_radius,
                                 converter=converter_command(context, report) if convert_models else None)

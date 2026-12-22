@@ -457,6 +457,11 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         name="Vegetation",
         description="Import vegetation (hidden in the view layer by default)",
         default=True)
+    ground_cover: BoolProperty(
+        name="Ground Cover",
+        description="Import grass and flowers the editor merged into the level (Crysis 3: up to 1.7 million, "
+                    "hidden in the view layer by default)",
+        default=True)
     terrain: EnumProperty(
         name="Terrain",
         description="Terrain mesh resolution: metres between grid points",
@@ -500,7 +505,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_level(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
-            mode=self.mode, vegetation=self.vegetation, entities=self.entities,
+            mode=self.mode, vegetation=self.vegetation, ground_cover=self.ground_cover, entities=self.entities,
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
             convert_models=self.convert_models,
@@ -524,6 +529,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         row.prop(self, "region_x")
         row.prop(self, "region_y")
         layout.prop(self, "vegetation")
+        layout.prop(self, "ground_cover")
         layout.prop(self, "entities")
         layout.prop(self, "auto_save_file")
 

@@ -4,6 +4,7 @@ Run inside Blender:
     blender -b --factory-startup --python-exit-code 1 --python test_levels_blender.py
 """
 import io
+import math
 import os
 import sys
 import unittest
@@ -13,6 +14,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
+from test_characters_blender import BODY_JOINTS, skeleton_usda
 from terrain_fixtures import brush_bytes, header_bytes, node_bytes, terrain_dat_bytes, vegetation_bytes
 from unittest import mock
 
@@ -117,14 +119,14 @@ class LevelTestCase(BlenderTestCase):
         self.pak = self.level_pak(self.terrain)
         self.report = ImportReport()
 
-    def level_pak(self, terrain, extra=None):
+    def level_pak(self, terrain, extra=None, mission=None):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("terrain/terrain.dat", terrain)
             for name, data in (extra or {}).items():
                 z.writestr(name, data)
             z.writestr("leveldata.xml", LEVELDATA)
-            z.writestr("mission_mission0.xml", MISSION)
+            z.writestr("mission_mission0.xml", mission or MISSION)
         path = os.path.join(self.level_dir, "level.pak")
         with open(path, "wb") as f:
             f.write(buffer.getvalue())
@@ -390,6 +392,53 @@ for line in open(listfile, encoding="utf-8"):
         out.write(TEMPLATE.replace("STEM", stem))
     print("Converted: " + source, flush=True)
 """
+
+
+CHARACTER_MISSION = b"""<Mission><Objects>
+  <Entity Name="guard" EntityClass="Human" EntityId="1" Layer="Main" Pos="5,0,0" Rotate="0.70710678,0,0,0.70710678">
+    <Properties fileModel="x" objModel="objects/man/man.cdf"/></Entity>
+  <Entity Name="guard2" EntityClass="Human" EntityId="2" Layer="Main" Pos="0,5,0">
+    <Properties objModel="objects/man/man.cdf"/></Entity>
+</Objects></Mission>"""
+MAN_CDF = ('<CharacterDefinition><Model File="objects/man/man.chr"/><AttachmentList>'
+           '<Attachment Type="CA_SKIN" AName="body" Binding="objects/man/body.skin"/></AttachmentList></CharacterDefinition>')
+
+
+class TestCharacters(LevelTestCase):
+    """A .cdf (a skeleton and its skins, which the converter can't take whole) placed by entities."""
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.game, "objects", "man"))
+        self.write("objects/man/man.cdf", MAN_CDF)
+        for name, extension in (("man", ".chr"), ("body", ".skin")):
+            self.write(f"objects/man/{name}{extension}", "source")
+            self.write(f"objects/man/{name}{extension}.usda",
+                       stamped(skeleton_usda(name, BODY_JOINTS, weighted="Root/Hips")))
+        self.pak = self.level_pak(self.terrain, mission=CHARACTER_MISSION)
+
+    def test_each_comes_in_as_a_character_where_its_entity_stands(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=None)
+        guard = bpy.data.objects["guard"]
+        self.assertEqual('ARMATURE', guard.type)
+        self.assertEqual((5, 0, 0), guard.matrix_world.translation.to_tuple(4))
+        self.assertAlmostEqual(90, math.degrees(guard.matrix_world.to_euler().z), places=3)
+        self.assertTrue(any(o.type == 'MESH' for o in guard.children))  # Its skin, bound to it
+        self.assertEqual(guard.users_collection[0], bpy.data.objects["guard2"].users_collection[0])
+        self.assertIn("guard", self.report.imported)
+        self.assertNotIn("guard", dict(self.report.skipped))
+
+    def test_they_are_objects_even_among_instances(self):
+        self.run_import(mode='INSTANCES', terrain_spacing=None)
+        self.assertEqual('ARMATURE', bpy.data.objects["guard2"].type)
+        self.assertEqual((0, 5, 0), bpy.data.objects["guard2"].matrix_world.translation.to_tuple(4))
+
+    def test_its_parts_are_converted_not_the_cdf(self):
+        from io_cryengine_importer import conversion
+        with mock.patch.object(conversion, "convert_models") as convert:
+            os.remove(os.path.join(self.game, "objects", "man", "body.skin.usda"))
+            self.run_import(mode='OBJECTS', converter=["converter"], terrain_spacing=None)
+        todo = [os.path.relpath(p, self.game).replace("\\", "/") for p in convert.call_args[0][0]]
+        self.assertEqual(["objects/man/body.skin"], todo)
 
 
 class TestConvertModels(LevelTestCase):

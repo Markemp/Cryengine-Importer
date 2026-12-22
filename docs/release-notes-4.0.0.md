@@ -9,7 +9,7 @@
 
 ## New importers
 
-- **Cryengine Level** (`level.pak`): brushes, vegetation, mission entities, lights and terrain, read straight from the pak. Big levels use Geometry Nodes instances, and a region radius brings in only part of a map. Crysis 3 levels work too.
+- **Cryengine Level** (`level.pak`): brushes, vegetation, mission entities, lights and terrain, read straight from the pak. Big levels use Geometry Nodes instances, and a region radius brings in only part of a map. Crysis 3 levels work too. Characters the level places (soldiers, animals, cutscene actors) come in with their skeletons.
 - **Cryengine Character** (`.cdf`, `.skin`, `.chr`): one armature with its skins and nested characters, KCD2 facial poses as shape keys.
 - **Cryengine Character Animations**: pick a character's animation databases and folders of loose clips; the add-on converts and imports them as actions, facial clips on the head's shape keys.
 - **Star Citizen Ship** (`Game2.dcb`): any of the 859 ships and ground vehicles, with its default loadout, paints, landing gear, interiors and lights.

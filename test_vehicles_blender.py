@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, TRIANGLE  # noqa: E402
 
 from io_cryengine_importer.import_report import ImportReport  # noqa: E402
-from io_cryengine_importer import vehicle_import  # noqa: E402
+from io_cryengine_importer import constants, material_sets, vehicle_import  # noqa: E402
 from io_cryengine_importer.vehicle_import import import_vehicle, vehicle_sources  # noqa: E402
 
 SCRIPT = """<Vehicle name="Buggy">
@@ -181,6 +181,86 @@ class TestVehicleLights(BlenderTestCase):
         self.assertTrue(vehicle_import.group_on(self.root, "Brake"))
         bpy.ops.object.cryengine_vehicle_lights(group="Brake")
         self.assertFalse(vehicle_import.group_on(self.root, "Brake"))
+
+
+
+PAINTED_SCRIPT = """<Vehicle name="Jeep">
+ <Parts><Part name="body" class="Animated"><Animated filename="objects/jeep.cga" /></Part></Parts>
+ <Paints>
+  <Paint name="desert" material="objects/jeep_desert.mtl" />
+  <Paint name="gone" material="objects/jeep_gone.mtl" />
+  <Paint name="other" material="objects/truck.mtl" />
+ </Paints>
+</Vehicle>"""
+JEEP_USDA = """#usda 1.0
+(
+    defaultPrim = "root"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "root"
+{
+    def Xform "body"
+    {
+        def Mesh "body" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            rel material:binding = </root/_materials/jeep_mtl_paint>
+        }
+    }
+    def Scope "_materials"
+    {
+        def Material "jeep_mtl_paint"
+        {
+            uniform string cryengine:mtl = "objects/jeep.mtl"
+            uniform int cryengine:submaterialIndex = 0
+            uniform string cryengine:submaterialName = "paint"
+        }
+    }
+}
+"""
+
+
+def mtl(*names):
+    return "<Material><SubMaterials>" + "".join(f'<Material Name="{n}" Shader="Illum"/>' for n in names) + "</SubMaterials></Material>"
+
+
+class TestVehiclePaints(BlenderTestCase):
+    """A vehicle's paints (whole .mtls the game puts on the entity) as material sets."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        for name, text in (("objects/jeep.usda", JEEP_USDA), ("objects/jeep.mtl", mtl("paint")),
+                           ("objects/jeep_desert.mtl", mtl("paints")),  # Matched by index: names drift
+                           ("objects/truck.mtl", mtl("paint", "glass"))):
+            self.write(name, text)
+        self.script = self.write("Jeep.xml", PAINTED_SCRIPT)
+        constants.basedir = self.folder.name
+
+    def body(self, root):
+        return next(o for o in root.children if o.type == 'MESH')
+
+    def test_paints_that_fit_its_mtl_are_offered(self):
+        root = import_vehicle(self.script, "Jeep", self.collection, self.folder.name, ImportReport())
+        self.assertEqual(["Default", "desert"], material_sets.names(root))  # gone: no .mtl; other: two submaterials
+        self.assertEqual("jeep_mtl_paint", self.body(root).data.materials[0].name)
+
+    def test_the_entitys_paint_is_applied(self):
+        root = import_vehicle(self.script, "Jeep", self.collection, self.folder.name, ImportReport(), paint="desert")
+        self.assertEqual("desert", material_sets.current(root))
+        self.assertEqual("jeep_desert_mtl_paints", self.body(root).data.materials[0].name)
+
+    def test_a_paint_it_does_not_offer_is_reported(self):
+        report = ImportReport()
+        root = import_vehicle(self.script, "Jeep", self.collection, self.folder.name, report, paint="gone")
+        self.assertEqual("Default", material_sets.current(root))
+        self.assertIn(("Jeep", "paint not found: gone"), report.skipped)
 
 
 if __name__ == "__main__":

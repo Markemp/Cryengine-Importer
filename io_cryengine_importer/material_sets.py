@@ -21,6 +21,7 @@ BASEDIR = "cryengine_basedir"  # The game folder, where a set's .mtl and texture
 PAINT = "cryengine_paint_group"  # The paint group (materials.paint_group) its painted materials share
 DEFAULTS = "cryengine_default_materials"  # A mesh's own materials' names, by slot: what Default puts back
 PRESETS = "cryengine_paint_presets"  # [[name, sRGB]] of the colours the game offers
+BY_INDEX = "cryengine_sets_by_index"  # A set's submaterials replace a slot's by index alone (Crysis 3's vehicle paints)
 DEFAULT = "Default"
 ZONES = ("Primary", "Secondary", "Tertiary")  # The paint group's colour nodes, by _rgb mask channel
 
@@ -34,14 +35,16 @@ def record_slots(obj, mtl, built):
                               if m in by_material else {} for m in obj.data.materials]
 
 
-def store(host, sets, basedir, title=None):
+def store(host, sets, basedir, title=None, by_index=False):
     """Give host its sets and the game folder basedir; keep its meshes' own materials so Default
     can bring them back. A set is (name, {base .mtl: variant .mtl}), or for a Star Citizen paint
-    (name, swaps, its sc_entities.TintPalette, wear): the swapped slots then use that palette."""
+    (name, swaps, its sc_entities.TintPalette, wear): the swapped slots then use that palette.
+    by_index: a set's submaterial replaces a slot's by index, whatever its name."""
     host[SETS] = json.dumps([_set(*s) for s in sets])
     host[TITLE] = title or host.name
     host[CURRENT] = DEFAULT
     host[BASEDIR] = basedir
+    host[BY_INDEX] = by_index
     for mesh in _meshes(host):
         mesh[DEFAULTS] = [m.name if m else "" for m in mesh.data.materials]
         for material in mesh.data.materials:
@@ -126,7 +129,8 @@ def apply(host, name):
             own = mesh.get(DEFAULTS, ())
             material = None if swapped or i >= len(own) else bpy.data.materials.get(own[i])
             if material is None:
-                material = _material(swaps[_key(mtl)] if swapped else mtl, source,
+                variant = {**source, "name": None} if swapped and host.get(BY_INDEX) else source
+                material = _material(swaps[_key(mtl)] if swapped else mtl, variant,
                                      host.get(PAINT) or f"{materials.mech_name(mtl)} Paint", loaded,
                                      palette if swapped else None, host.get(PAINT) if swapped else None)
             if material is not None:

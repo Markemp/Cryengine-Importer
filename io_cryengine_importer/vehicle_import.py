@@ -1,7 +1,8 @@
 """Crysis 3 vehicles in Blender: the body model with each part on the body node named
 after it (vehicles.py reads the script), all under one empty, at rest; their lights,
-off, switched by group (Headlights, Brake, Reverse, Warning)."""
+off, switched by group (Headlights, Brake, Reverse, Warning); their paints as material sets."""
 
+import collections
 import math
 import os
 import re
@@ -9,7 +10,8 @@ import re
 import bpy
 import mathutils
 
-from . import conversion, converter as cry_converter, instancing, utilities, vehicles
+from . import (constants, conversion, converter as cry_converter, instancing, material_sets, materials, mtl_variants,
+               utilities, vehicles)
 
 _SUFFIX = re.compile(r"\.\d{3}$")
 VEHICLE_PROPERTY = "cryengine_vehicle"  # On the root: its script
@@ -43,8 +45,9 @@ def entity_sources(entities, scripts, archetypes, basedir):
 def place_vehicle(parsed, matrix, scripts, archetypes, collection, basedir, report):
     """The vehicle entity built from its class's script with its modification, at matrix
     (world, row-major 3x4) in collection: its root empty, or None after reporting why."""
-    modification, _ = vehicles.vehicle_options(parsed.properties, parsed.archetype, archetypes)
-    root = import_vehicle(scripts[parsed.entity_class.lower()], parsed.name, collection, basedir, report, modification)
+    modification, paint = vehicles.vehicle_options(parsed.properties, parsed.archetype, archetypes)
+    root = import_vehicle(scripts[parsed.entity_class.lower()], parsed.name, collection, basedir, report,
+                          modification, paint)
     if root is not None:
         root.matrix_world = instancing.to_matrix(matrix)
     return root
@@ -73,10 +76,10 @@ def vehicle_sources(script, basedir, modification=None):
     return sorted({_source(basedir, path) for path in paths})
 
 
-def import_vehicle(script, name, collection, basedir, report, modification=None):
+def import_vehicle(script, name, collection, basedir, report, modification=None, paint=None):
     """The vehicle the script describes, with the modification applied, as an empty named
-    name in collection with the vehicle's objects under it; None, after reporting why, if
-    its body can't be read."""
+    name in collection with the vehicle's objects under it, its paints as material sets (the
+    named one applied); None, after reporting why, if its body can't be read."""
     vehicle = vehicles.read_vehicle(script, modification, vehicles.light_defaults(basedir))
     nodes = {}
     body = _import(basedir, vehicle.body, nodes) if vehicle.body else None
@@ -88,6 +91,7 @@ def import_vehicle(script, name, collection, basedir, report, modification=None)
     root[VEHICLE_PROPERTY] = os.path.relpath(script, basedir).replace("\\", "/")
     collection.objects.link(root)
     objects = [o for o in body if _base(o.name) not in vehicle.hidden]
+    own = list(objects)
     for obj in body:
         if obj not in objects:
             bpy.data.objects.remove(obj)
@@ -118,7 +122,29 @@ def import_vehicle(script, name, collection, basedir, report, modification=None)
             obj.matrix_world = world
     for light in vehicle.lights:
         _make_light(light, name, root, collection)
+    mtls = collections.Counter(slot.get("mtl") for o in own if o.type == 'MESH'
+                               for slot in o.get("cryengine_slots", ()) if slot.get("mtl"))
+    sets = _paint_sets(vehicle.paints, mtls.most_common(1)[0][0], basedir) if mtls else []
+    if sets:
+        material_sets.store(root, sets, basedir, title=name, by_index=True)
+    if paint and paint in [n for n, _ in sets]:
+        material_sets.apply(root, paint)
+    elif paint:
+        report.add_skipped(name, f"paint not found: {paint}")
     return root
+
+
+def _paint_sets(paints, body_mtl, basedir):
+    """[(paint, {body .mtl: its .mtl})] of the paints that fit the body's .mtl: the game puts a
+    paint's submaterials on the body's by index (their names drift: icv_rebels' attachements
+    for icv's shadowproxy), so one with as many fits; one whose .mtl is gone doesn't (46 of
+    Civ_Car's 50 are Crysis 2's)."""
+    def count(mtl):
+        path = utilities.find_file(basedir, mtl.replace("\\", "/"))
+        names = mtl_variants._submaterials(path) if path else None
+        return None if names is None else len(names)
+    wanted = count(body_mtl)
+    return [(name, {body_mtl: mtl}) for name, mtl in paints.items() if wanted is not None and count(mtl) == wanted]
 
 
 def _make_light(light, name, root, collection):
@@ -166,7 +192,11 @@ def set_group(root, group, on):
 
 
 def _import(basedir, path, nodes):
-    return utilities.import_usd_objects(cry_converter.existing_usda(_source(basedir, path)), nodes)
+    usda = cry_converter.existing_usda(_source(basedir, path))
+    objects = utilities.import_usd_objects(usda, nodes)
+    if objects:
+        materials.rebuild_usd_materials(usda, objects, constants.texture_extension)
+    return objects
 
 
 def _source(basedir, path):

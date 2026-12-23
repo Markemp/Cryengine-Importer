@@ -44,12 +44,14 @@ DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for
 
 
 def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, ground_cover=True, entities=True,
-                 terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None):
+                 terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None,
+                 characters=True):
     """Import a level's terrain, terrain.dat brushes and vegetation and its mission
     entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
     'INSTANCES'; terrain_spacing in metres, or None for no terrain. A region_radius
     above 0 imports only what lies in the square around region_centre (x, y), snapped
-    out to whole sectors, and adds full-resolution terrain there. converter (a
+    out to whole sectors, and adds full-resolution terrain there. characters False leaves
+    out the characters (.cdf) entities place. converter (a
     command list) first converts the models whose .usda is missing or outdated,
     unpacking the level's own brush/N.cgf from the pak. Returns the level name, or
     None after report.fail()."""
@@ -81,6 +83,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         return None
     if not vegetation:
         placements = [p for p in placements if p.kind != "vegetation"]
+    if not characters:
+        placements = [p for p in placements if not instancing.is_character(p)]
 
     def model_path(placement):
         """The model's source path on disk (.cgf/.cga): the level's own under its folder."""

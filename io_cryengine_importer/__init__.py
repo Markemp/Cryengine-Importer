@@ -490,6 +490,11 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         name="Entities",
         description="Import the mission's entities: models and lights, by layer (only main shown by default)",
         default=True)
+    characters: BoolProperty(
+        name="Characters",
+        description="Import the characters entities place (soldiers, aliens, animals, cutscene actors). "
+                    "Adds a long load time",
+        default=True)
     auto_save_file: BoolProperty(
         name="Save File",
         description="Save the .blend next to level.pak",
@@ -508,7 +513,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
             mode=self.mode, vegetation=self.vegetation, ground_cover=self.ground_cover, entities=self.entities,
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
-            convert_models=self.convert_models,
+            convert_models=self.convert_models, characters=self.characters,
             path=self.properties.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
@@ -531,6 +536,9 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         layout.prop(self, "vegetation")
         layout.prop(self, "ground_cover")
         layout.prop(self, "entities")
+        row = layout.row()
+        row.enabled = self.entities
+        row.prop(self, "characters")
         layout.prop(self, "auto_save_file")
 
 class CharacterImporter(bpy.types.Operator, ImportHelper):

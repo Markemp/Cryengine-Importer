@@ -494,6 +494,15 @@ class TestCharacters(LevelTestCase):
         todo = [os.path.relpath(p, self.game).replace("\\", "/") for p in convert.call_args[0][0]]
         self.assertEqual(["objects/man/body.skin"], todo)
 
+    def test_they_can_be_left_out(self):
+        # A long load (Crysis 3: 60-120 a level), so the dialog has a Characters option
+        from io_cryengine_importer import conversion
+        os.remove(os.path.join(self.game, "objects", "man", "body.skin.usda"))
+        with mock.patch.object(conversion, "convert_models") as convert:
+            self.run_import(mode='OBJECTS', converter=["converter"], terrain_spacing=None, characters=False)
+        self.assertNotIn("guard", bpy.data.objects)
+        self.assertEqual([], convert.call_args[0][0])
+
 
 class TestArchetypeSoldier(LevelTestCase):
     """Crysis 3's AI: an archetype entity with no model of its own; the archetype names its .cdf and

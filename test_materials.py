@@ -64,7 +64,9 @@ class TestReadMaterial(unittest.TestCase):
 
     def test_opacity(self):
         self.assertEqual(0.85, self.read('<Material Shader="Illum" Opacity="0.85"/>').opacity)
-        self.assertEqual(1.0, self.read('<Material Shader="Illum"/>').opacity)
+        # The editor leaves out defaults, and Opacity="1" is written out: left out, it's 0. Those
+        # materials are meant unseen (shadow proxies, MWO's cc_car_invisible.mtl, Civ_Car's taxi decals)
+        self.assertEqual(0.0, self.read('<Material Shader="Illum"/>').opacity)
 
     def test_shader_name_is_lowercased(self):
         for name in ("MechCockpit", "Mechcockpit", "mechcockpit"):

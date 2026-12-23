@@ -312,6 +312,12 @@ class TestOverrideTargets(unittest.TestCase):
     def test_slot_without_a_source_is_kept(self):
         self.assertEqual(self.names([None], NIGHT_MTL, NIGHT), [None])
 
+    def test_a_name_the_override_lacks_takes_its_index(self):
+        # The game applies overrides by index: Crysis 3's Psycho's skins are tagged with the
+        # skeleton's human_bones, which his psycho_face.mtl doesn't have
+        target = override_targets([MaterialSource(DAY, 1, "human_bones")], NIGHT_MTL, NIGHT)[0]
+        self.assertEqual("Hanger_PanelsA", target[1].get("Name"))
+
     def test_slot_the_override_lacks_is_kept(self):
         self.assertEqual(self.names([MaterialSource(DAY, 7, "glass")], NIGHT_MTL, NIGHT), [None])
 

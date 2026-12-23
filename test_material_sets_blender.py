@@ -8,12 +8,13 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from io_cryengine_importer import constants, material_sets, materials
+from io_cryengine_importer import constants, material_sets, materials, unsplitter
 from io_cryengine_importer.sc_entities import TintEntry, TintPalette
 
 BODY = "Objects/mechs/atlas/body/atlas_body.mtl"
@@ -297,6 +298,22 @@ class TestOverrideSlots(unittest.TestCase):
         self.assertEqual("rock_preview_mtl_stone", self.rock.data.materials[0].name)
         self.assertEqual([{"mtl": "Objects/rock_preview.mtl", "index": 1, "name": "stone"}, {}],
                          [dict(s) for s in self.rock["cryengine_slots"]])
+
+    def test_an_overrides_split_textures_are_combined(self):
+        # The converter combines (-ut) only the textures of the model's own .mtl (Crysis 3's SCAR: the
+        # weapon .cdf's override names scar_cell_tp, split into .dds.0-.6 with no .dds)
+        with open(os.path.join(self.game, "Objects", "rock_preview.mtl"), "w", encoding="utf-8") as f:
+            f.write('<Material><SubMaterials><Material Name="moss" Shader="Illum"/><Material Name="stone" Shader="Illum">'
+                    '<Textures><Texture Map="Diffuse" File="Objects/stone_diff.tif"/></Textures></Material>'
+                    '</SubMaterials></Material>')
+        for piece in (".0", ".1"):
+            with open(os.path.join(self.game, "Objects", "stone_diff.dds" + piece), "wb") as f:
+                f.write(bytes(10))
+        override = os.path.join(self.game, "Objects", "rock_preview.mtl")
+        with mock.patch.object(materials, "unsplitter_command", return_value=["unsplitter"]), \
+                mock.patch.object(unsplitter, "run", return_value=[]) as run:
+            materials.apply_mtl_override(self.usda, [self.rock], override, ".dds")
+        run.assert_called_once_with(["unsplitter"], [os.path.join(self.game, "Objects", "stone_diff.dds")])
 
     def test_an_override_fills_the_slots_of_a_model_whose_own_mtl_is_missing(self):
         # MWO's rivercity_blocks_nuclearplant_01 names a .mtl that isn't there, so the converter wrote

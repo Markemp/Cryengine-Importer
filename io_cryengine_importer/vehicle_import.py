@@ -28,9 +28,10 @@ WHEEL_RADIUS = 0.5  # Metres, for a wheel with no mesh height and no rimRadius
 
 
 def catalogue(basedir):
-    """(vehicle scripts by class, entity archetype properties) of the game, for placing vehicle entities."""
+    """(vehicle scripts by class, entity archetype properties) of the game, for placing vehicle and
+    archetype entities."""
     scripts = vehicles.vehicle_scripts(basedir)
-    archetypes = vehicles.archetype_properties(os.path.join(basedir, "Libs", "EntityArchetypes")) if scripts else {}
+    archetypes = vehicles.archetype_properties(os.path.join(basedir, "Libs", "EntityArchetypes"))
     return scripts, archetypes
 
 

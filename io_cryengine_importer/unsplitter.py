@@ -19,7 +19,10 @@ def find(preferred="", which=shutil.which):
 
 
 def needs_fixing(path):
-    """Whether the texture at path is split (its first mip file is bigger than it) or SNORM."""
+    """Whether the texture at path is split (its first mip file is bigger than it, or it's missing
+    and its header is in path.0: Crysis 3's) or SNORM."""
+    if not os.path.isfile(path):
+        return os.path.isfile(path + ".0") and os.path.isfile(path + ".1")
     try:
         with open(path, "rb") as f:
             header = f.read(148)

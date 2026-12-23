@@ -209,6 +209,33 @@ class TestNestedPrefabImport(BlenderTestCase):
             self.assertEqual('ARMATURE', guard.type)
             self.assertEqual((2, 10, 0), guard.matrix_world.translation.to_tuple(4))  # Under the reference at (0, 10, 0)
 
+    def test_an_archetype_entity_comes_in_as_its_character(self):
+        # Crysis 3's soldiers: no model of their own, the archetype's Properties name it
+        os.makedirs(os.path.join(self.folder.name, "objects", "man"))
+        self.write("objects/man/man.cdf", '<CharacterDefinition><Model File="objects/man/man.chr"/><AttachmentList>'
+                   '<Attachment Type="CA_BONE" AName="weapon" BoneName="Hips" Position="0,0,1" Rotation="1,0,0,0"/>'
+                   '</AttachmentList></CharacterDefinition>')
+        self.write("objects/man/man.chr", "chr")
+        self.write("objects/man/man.chr.usda", skeleton_usda("man", BODY_JOINTS))
+        self.write("Libs/EntityArchetypes/Characters.xml", '<EntityPrototypeLibrary Name="Characters">'
+                   '<EntityPrototype Name="CELL\\Trooper" Class="Human"><Properties fileModel="objects/man/man.cdf" '
+                   'equip_EquipmentPack="CELL_Trooper"/></EntityPrototype></EntityPrototypeLibrary>')
+        # Its weapon: the pack's primary item, whose script names its third-person model
+        os.makedirs(os.path.join(self.folder.name, "Libs", "EquipmentPacks"))
+        os.makedirs(os.path.join(self.folder.name, "Scripts", "Entities", "Items"))
+        self.write("Libs/EquipmentPacks/CELL_Trooper.xml", '<EquipPack name="CELL_Trooper" primary="Rifle"/>')
+        self.write("Scripts/Entities/Items/Rifle.xml", '<item name="Rifle"><geometry>'
+                   '<thirdperson name="objects/crate.cgf"/></geometry></item>')
+        self.write("Prefabs/pads.xml", PADS_LIBRARY.replace(
+            "</Objects>", '<Object Type="Entity" Name="grunt" Id="{m}" EntityClass="Human" Archetype="Characters.CELL\\Trooper" '
+                          'Pos="2,0,0"/></Objects>'))
+        self.run_import()
+        grunt = bpy.data.objects["grunt"]
+        self.assertEqual(('ARMATURE', (2, 10, 0)), (grunt.type, grunt.matrix_world.translation.to_tuple(4)))
+        weapon = bpy.data.objects["weapon"]
+        self.assertEqual((grunt, "Hips"), (weapon.parent, weapon.parent_bone))
+        self.assertEqual((2, 10, 1), weapon.matrix_world.translation.to_tuple(4))
+
     def test_a_vehicle_entity_is_built_from_its_script(self):
         from test_vehicles_blender import write_vehicle
         write_vehicle(self.folder.name)

@@ -63,17 +63,17 @@ def add_character(path, basedir, report, converter=None, facial_poses=True, mate
     return armature
 
 
-def cdf_sources(game_path, basedir):
+def cdf_sources(game_path, basedir, bindings=None):
     """The game paths of the models the .cdf at game_path is built from (nested characters'
-    included), for converting; [] if it can't be read."""
-    character, _ = characters.load_character(game_path, lambda path: _read_xml(basedir, path))
+    included; bindings as characters.load_character's), for converting; [] if it can't be read."""
+    character, _ = characters.load_character(game_path, lambda path: _read_xml(basedir, path), bindings)
     return _sources(character) if character else []
 
 
-def import_cdf(game_path, name, collection, basedir, report):
+def import_cdf(game_path, name, collection, basedir, report, bindings=None):
     """The objects of the .cdf at game_path (an item: no facial poses), its armature named name,
-    in collection; None, after reporting why, if it can't be built."""
-    character, problems = characters.load_character(game_path, lambda path: _read_xml(basedir, path))
+    in collection (bindings as characters.load_character's); None, after reporting why, if it can't be built."""
+    character, problems = characters.load_character(game_path, lambda path: _read_xml(basedir, path), bindings)
     for problem in problems:
         report.add_warning(problem)
     armature = _build(character, name, collection, basedir, report, facial_poses=False) if character else None

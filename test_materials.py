@@ -62,6 +62,10 @@ class TestReadMaterial(unittest.TestCase):
         self.assertEqual(((0.5, 0.25, 0.125), 0.9, 0.5, 2.0, 0.3), info.dirt)
         self.assertEqual(((1.0, 1.0, 1.0), 1.0, 1.0, 1.0, 1.0), self.read('<Material Shader="Illum"/>').dirt)  # The shader's defaults
 
+    def test_opacity(self):
+        self.assertEqual(0.85, self.read('<Material Shader="Illum" Opacity="0.85"/>').opacity)
+        self.assertEqual(1.0, self.read('<Material Shader="Illum"/>').opacity)
+
     def test_shader_name_is_lowercased(self):
         for name in ("MechCockpit", "Mechcockpit", "mechcockpit"):
             self.assertEqual(self.read(f'<Material Shader="{name}"/>').shader, "mechcockpit")

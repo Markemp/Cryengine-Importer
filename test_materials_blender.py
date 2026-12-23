@@ -223,6 +223,44 @@ class TestDirtLayer(unittest.TestCase):
         self.assertIsNone(self.dirt(self.build(car(flags="%GLOSS_MAP"))))
 
 
+class TestOpacity(unittest.TestCase):
+    """An Illum material with Opacity below 1 is alpha-blended in the game, alpha = diffuse alpha ×
+    Opacity (CommonZPass.cfi): glass, decals, signs. Where the diffuse alpha is gloss, Opacity alone."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        with open(os.path.join(self.folder.name, "objects", "decal.dds"), "w") as f:
+            f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def build(self, opacity="0.85", flags="", shader="Illum"):
+        xml = ET.fromstring(f'<Material Name="glass" Shader="{shader}" StringGenMask="{flags}" Opacity="{opacity}"><Textures>'
+                            '<Texture Map="Diffuse" File="objects/decal.tif"/></Textures></Material>')
+        material = bpy.data.materials.new("glass")
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/car.mtl", ".dds"))
+        return material, next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+
+    def test_blended_by_diffuse_alpha_times_opacity(self):
+        material, bsdf = self.build()
+        self.assertEqual('BLENDED', material.surface_render_method)
+        times = bsdf.inputs["Alpha"].links[0].from_node
+        self.assertEqual("MULTIPLY", times.operation)
+        self.assertEqual(("Alpha", 0.85), (times.inputs[0].links[0].from_socket.name, round(times.inputs[1].default_value, 3)))
+
+    def test_opacity_alone_where_the_diffuse_alpha_is_gloss(self):
+        material, bsdf = self.build(flags="%GLOSS_DIFFUSEALPHA")
+        self.assertEqual((False, 0.85), (bsdf.inputs["Alpha"].is_linked, round(bsdf.inputs["Alpha"].default_value, 3)))
+
+    def test_opaque_at_1(self):
+        material, bsdf = self.build(opacity="1")
+        self.assertEqual((False, 1.0), (bsdf.inputs["Alpha"].is_linked, bsdf.inputs["Alpha"].default_value))
+        self.assertNotEqual('BLENDED', material.surface_render_method)
+
+
 class TestClothing(unittest.TestCase):
     """A KCD2 clothing-system piece: regions numbered by vertex colour or its _id map, each an atlas material."""
 

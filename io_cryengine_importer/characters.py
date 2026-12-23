@@ -18,6 +18,9 @@ _GROUPS = {"CA_SKIN": "skin", "CA_VCLOTH": "skin", "CA_BONE": "bone",
            "CA_PROX": "physics", "CA_PROW": "physics", "CA_CLOTH": "physics", "CA_CLOTH_COLLISION": "physics"}
 
 
+HIDE_FLAG = 1  # CryEngine's FLAGS_ATTACH_HIDE_ATTACHMENT
+
+
 @dataclass(frozen=True)
 class Attachment:
     name: str
@@ -28,6 +31,7 @@ class Attachment:
     position: tuple = None      # Character space
     rotation: tuple = None      # Quaternion w, x, y, z
     child: "Character" = None   # The nested character when binding is a .cdf
+    hidden: bool = False        # Hidden until the game shows it (Flags bit 0: extended magazines, destroyed parts)
 
     @property
     def group(self):
@@ -91,7 +95,8 @@ def _attachment(element):
     get = element.attrib.get
     return Attachment(name=get("AName", ""), kind=get("Type", ""), binding=_path(element, "Binding") or "",
                       material=_path(element, "Material"), bone=get("BoneName") or None,
-                      position=_floats(get("Position")), rotation=_floats(get("Rotation")))
+                      position=_floats(get("Position")), rotation=_floats(get("Rotation")),
+                      hidden=bool(int(get("Flags") or 0) & HIDE_FLAG))
 
 
 def _path(element, name):

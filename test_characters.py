@@ -56,6 +56,14 @@ class TestParseCdf(unittest.TestCase):
         self.assertEqual(helmet.rotation, (0.5, 0.5, 0.5, 0.5))  # w, x, y, z
         self.assertEqual((face.kind, face.binding), ("CA_FACE", ""))
 
+    def test_flags_lowest_bit_hides_an_attachment_at_start(self):
+        # Crysis 3's extended magazines, destroyed parts; MWO's 6 (physicalized) and KCD2's 32 don't hide
+        for flags, hidden in (("1", True), ("458753", True), ("6", False), ("0", False), (None, False)):
+            extra = f' Flags="{flags}"' if flags else ""
+            character = parse_cdf(element(f'<CharacterDefinition><AttachmentList><Attachment Type="CA_SKIN" AName="a"{extra}/>'
+                                          '</AttachmentList></CharacterDefinition>'))
+            self.assertEqual(hidden, character.attachments[0].hidden, flags)
+
     def test_backslashes_become_slashes(self):
         character = parse_cdf(element(r"""<CharacterDefinition><Model File="objects\a\b.chr"/>
             <AttachmentList><Attachment Type="CA_SKIN" AName="s" Binding="objects\a\s.skin"/></AttachmentList>

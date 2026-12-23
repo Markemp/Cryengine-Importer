@@ -221,6 +221,7 @@ def _build(character, name, root, basedir, report, facial_poses=True):
     armature[CHR_PROPERTY] = os.path.normpath(os.path.join(basedir, character.model))  # For its animations
 
     for attachment in character.attachments:
+        before = set(bpy.data.objects) if attachment.hidden else None
         if attachment.group == "skin":
             for mesh in _add_skin(attachment, armature, root, basedir, report):
                 mesh[SLOT_PROPERTY] = attachment.name  # So it can be taken off (an NPC's own shirt, for an outfit)
@@ -230,6 +231,10 @@ def _build(character, name, root, basedir, report, facial_poses=True):
             _add_bone_attachment(attachment, armature, _physics_collection(root), root, basedir, report, facial_poses)
         elif attachment.kind == "CA_FACE" and attachment.binding:
             report.add_skipped(attachment.name, "CA_FACE (pinned to the skin's surface) isn't supported")
+        for obj in set(bpy.data.objects) - before if before is not None else ():
+            if obj.name in bpy.context.view_layer.objects:  # Not physics proxies, in their excluded collection
+                obj.hide_set(True)  # Kept, so it can be shown, as the game does later
+            obj.hide_render = True
     for attachment in character.attachments if facial_poses else ():
         if attachment.group == "skin":
             poses = _read_xml(basedir, os.path.splitext(attachment.binding)[0] + POSES_SUFFIX)

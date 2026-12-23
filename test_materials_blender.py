@@ -237,8 +237,9 @@ class TestOpacity(unittest.TestCase):
     def tearDown(self):
         self.folder.cleanup()
 
-    def build(self, opacity="0.85", flags="", shader="Illum"):
-        xml = ET.fromstring(f'<Material Name="glass" Shader="{shader}" StringGenMask="{flags}" Opacity="{opacity}"><Textures>'
+    def build(self, opacity="0.85", flags="", shader="Illum", alpha_test="0"):
+        xml = ET.fromstring(f'<Material Name="glass" Shader="{shader}" StringGenMask="{flags}" Opacity="{opacity}" '
+                            f'AlphaTest="{alpha_test}"><Textures>'
                             '<Texture Map="Diffuse" File="objects/decal.tif"/></Textures></Material>')
         material = bpy.data.materials.new("glass")
         self.assertTrue(materials._build_from_mtl(material, xml, "objects/car.mtl", ".dds"))
@@ -259,6 +260,32 @@ class TestOpacity(unittest.TestCase):
         material, bsdf = self.build(opacity="1")
         self.assertEqual((False, 1.0), (bsdf.inputs["Alpha"].is_linked, bsdf.inputs["Alpha"].default_value))
         self.assertNotEqual('BLENDED', material.surface_render_method)
+
+
+class TestAlphaTest(TestOpacity):
+    """Illum's AlphaTest throws away pixels whose diffuse alpha is below it (shadeLib.cfi:
+    clip(alpha - AlphaTest)): fences, grates, wires stay opaque where they're kept."""
+    def cut(self, socket):
+        node = socket.links[0].from_node
+        self.assertEqual("GREATER_THAN", node.operation)
+        return node.inputs[0].links[0].from_socket.name, round(node.inputs[1].default_value, 3)
+
+    def test_cut_by_diffuse_alpha(self):
+        material, bsdf = self.build(opacity="1", alpha_test="0.3")
+        self.assertEqual(("Alpha", 0.3), self.cut(bsdf.inputs["Alpha"]))
+        self.assertNotEqual('BLENDED', material.surface_render_method)
+
+    def test_cut_even_where_the_diffuse_alpha_is_gloss(self):
+        material, bsdf = self.build(opacity="1", alpha_test="0.3", flags="%GLOSS_DIFFUSEALPHA")
+        self.assertEqual(("Alpha", 0.3), self.cut(bsdf.inputs["Alpha"]))
+
+    def test_cut_then_blended_by_opacity(self):
+        material, bsdf = self.build(opacity="0.85", alpha_test="0.3")
+        self.assertEqual('BLENDED', material.surface_render_method)
+        times = bsdf.inputs["Alpha"].links[0].from_node
+        self.assertEqual("MULTIPLY", times.operation)
+        self.assertEqual(("Alpha", 0.3), self.cut(times.inputs[0]))
+        self.assertEqual("MULTIPLY", times.inputs[1].links[0].from_node.operation)
 
 
 class TestClothing(unittest.TestCase):

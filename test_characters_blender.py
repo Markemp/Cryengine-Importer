@@ -253,6 +253,12 @@ class TestAttachments(CharacterTestCase):
         self.assertEqual((helmet.parent.name, helmet.parent_type, helmet.parent_bone), ("man", 'BONE', "Head"))
         self.assertAlmostEqual((helmet.matrix_world.translation - bpy.data.objects["man"].data.bones["Head"].head_local).length, 0, places=4)
 
+    def test_one_hidden_at_start_comes_in_hidden(self):
+        self.run_import(bone_cdf(self.helmet('Flags="1"'), skins=("body",)))
+        helmet = bpy.data.objects["helmet"]
+        self.assertEqual((True, True), (helmet.hide_get(), helmet.hide_render))
+        self.assertFalse(bpy.data.objects["body"].hide_render)
+
     def test_a_given_transform_is_character_space(self):
         self.run_import(bone_cdf(self.helmet('Position="0.5,0,1.7" Rotation="1,0,0,0"')))
         self.assertAlmostEqual((bpy.data.objects["helmet"].matrix_world.translation - Vector((0.5, 0, 1.7))).length, 0, places=4)

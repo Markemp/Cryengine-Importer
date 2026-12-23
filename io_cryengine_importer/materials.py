@@ -14,7 +14,7 @@ DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
 SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
 
 # blend: an Illum blend layer's BlendFactor, BlendFalloff and BlendLayer2Tiling
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt')
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity')
 
 
 def _color(text):
@@ -48,7 +48,8 @@ def read_material(material_xml, mtl=None):
                         tuple(float(params.get(p, 1)) for p in ("BlendFactor", "BlendFalloff", "BlendLayer2Tiling")),
                         (_color(params.get("DirtTint", "1,1,1"))[:3],
                          *(float(params.get(p, 1)) for p in ("DirtStrength", "DirtMapAlphaInfluence", "DirtTiling",
-                                                             "DirtGlossFactor"))))
+                                                             "DirtGlossFactor"))),
+                        float(attrib.get("Opacity", 1)))
 
 def _from_mtl(file, mtl):
     """file with a leading ./ (KCD2: most of its .mtls) put in mtl's folder."""
@@ -462,6 +463,12 @@ def build_material(material, info, file_extension, paint=None):
         bsdf.inputs['Base Color'].default_value = base
     else:
         tree.links.new(base, bsdf.inputs['Base Color'])
+    if info.shader == "illum" and info.opacity < 1:  # Alpha-blended in the game: glass, decals, signs
+        material.surface_render_method = 'BLENDED'
+        if "Diffuse" in textures and "GLOSS_DIFFUSEALPHA" not in flags:
+            tree.links.new(_math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.opacity), bsdf.inputs['Alpha'])
+        else:
+            bsdf.inputs['Alpha'].default_value = info.opacity
     if "Specular" in textures:
         spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
         gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
@@ -1215,6 +1222,8 @@ def load_texture(path):
 
 def create_image_texture_node(tree_nodes, file, file_extension):
     texturefile = utilities.get_filename(file, file_extension)
+    if not os.path.isfile(texturefile) and os.path.isfile(texturefile + ".0") and not os.path.isfile(texturefile + ".1"):
+        texturefile += ".0"  # A split texture small enough for its first piece to hold it all (Crysis 3's defaults)
     texture_image = load_texture(texturefile if os.path.isfile(texturefile) else default_texture_file)
     texture_node = tree_nodes.nodes.new('ShaderNodeTexImage')
     texture_node.image = texture_image

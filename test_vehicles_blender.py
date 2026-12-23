@@ -477,6 +477,38 @@ class TestVehicleClips(BlenderTestCase):
         self.assertEqual((0.2, 2, 1.3), corner.to_tuple(3))  # A quarter turn about the hatch's z
 
 
+
+PINGER_SCRIPT = """<Vehicle name="PingerMP">
+ <Parts>
+  <Part name="Char3P" class="AnimatedChar"><Animated filename="objects/man/man.cdf" /></Part>
+ </Parts>
+</Vehicle>"""
+
+
+class TestCharacterVehicle(BlenderTestCase):
+    """A vehicle whose body is a character (PingerMP: an AnimatedChar part naming a .cdf): the
+    character's armature is the vehicle (Geoff's choice)."""
+
+    def setUp(self):
+        super().setUp()
+        from test_characters_blender import BODY_JOINTS, cdf, skeleton_usda
+        os.makedirs(os.path.join(self.folder.name, "objects", "man"))
+        for name, text in (("man.chr", "chr"), ("man.usda", skeleton_usda("man", BODY_JOINTS, weighted="Root/Hips")),
+                           ("body.skin", "skin"), ("body.usda", skeleton_usda("body", BODY_JOINTS, weighted="Root/Hips")),
+                           ("man.cdf", cdf(skins=("body",)))):
+            self.write(os.path.join("objects", "man", name), text)
+        self.script = self.write("Pinger.xml", PINGER_SCRIPT)
+
+    def test_the_characters_armature_is_the_vehicle(self):
+        root = import_vehicle(self.script, "Pinger", self.collection, self.folder.name, ImportReport())
+        self.assertEqual(("Pinger", "ARMATURE", "Pinger.xml"), (root.name, root.type, root[vehicle_import.VEHICLE_PROPERTY]))
+        self.assertEqual(["body"], [o.name for o in root.children if o.type == 'MESH'])
+        self.assertEqual(root, vehicle_import.vehicle_of(root.children[0]))
+
+    def test_its_sources_are_the_characters_models(self):
+        self.assertEqual(["body.skin", "man.chr"], sorted(os.path.basename(s) for s in vehicle_sources(self.script, self.folder.name)))
+
+
 if __name__ == "__main__":
     result = unittest.main(argv=[sys.argv[0]], exit=False).result
     sys.exit(0 if result.wasSuccessful() else 1)

@@ -216,6 +216,7 @@ What the importer relies on from the converter's USD output. Change both sides t
 - Facial poses (`<head>_poses.xml`) are SSDR joint deltas, bone-local, `DeltaR` as XYZ Euler; they become shape keys with the `FA_POSE_` prefix dropped.
 - `CA_FACE` attachments are skipped and reported (legacy, Crysis only). Physics proxies (`CA_PROX`/`PROW`/`CLOTH*`) go to an excluded `<name> Physics` collection.
 - A `.cdf` may assign a placeholder material (KCD2's knight uses `preview.mtl`): that's what **Material Overrides** off is for.
+- `.cdf` `Material=` values mostly leave out `.mtl` (18,239 of 18,511 across Crysis 3, MWO and KCD2): `characters.py` adds it, as `prefabs.override_mtl_path` does. Before that, attachment overrides failed silently (the pinger's armour plates kept placeholder materials).
 - The armature stores its `.chr` path in the `cryengine_chr` custom property; the animation operator finds the `.chrparams` beside it. `.chrparams` `$TracksDatabase` entries may be wildcards (`Animations\humans\male\*.dba`); KCD2's male lists 269 databases plus `facials.dba`.
 
 ### KCD2 prefabs

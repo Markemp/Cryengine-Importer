@@ -55,7 +55,7 @@ class Character:
 def parse_cdf(root):
     """A Character from a .cdf's root element (nested .cdf files not loaded)."""
     model = root.find("Model")
-    return Character(model=_path(model, "File"), material=_path(model, "Material"),
+    return Character(model=_path(model, "File"), material=_mtl_path(model),
                      attachments=tuple(_attachment(a) for a in root.iter("Attachment")))
 
 
@@ -94,7 +94,7 @@ def _load(path, read, loading, problems):
 def _attachment(element):
     get = element.attrib.get
     return Attachment(name=get("AName", ""), kind=get("Type", ""), binding=_path(element, "Binding") or "",
-                      material=_path(element, "Material"), bone=get("BoneName") or None,
+                      material=_mtl_path(element), bone=get("BoneName") or None,
                       position=_floats(get("Position")), rotation=_floats(get("Rotation")),
                       hidden=bool(int(get("Flags") or 0) & HIDE_FLAG))
 
@@ -102,6 +102,12 @@ def _attachment(element):
 def _path(element, name):
     value = element.attrib.get(name) if element is not None else None
     return value.replace("\\", "/") if value else None
+
+
+def _mtl_path(element):
+    """Material= as a .mtl path: .cdf files mostly leave the extension out."""
+    path = _path(element, "Material")
+    return path if not path or path.lower().endswith(".mtl") else path + ".mtl"
 
 
 def _floats(text):

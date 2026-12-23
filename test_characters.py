@@ -64,6 +64,15 @@ class TestParseCdf(unittest.TestCase):
                                           '</AttachmentList></CharacterDefinition>'))
             self.assertEqual(hidden, character.attachments[0].hidden, flags)
 
+    def test_materials_without_extension_get_mtl(self):
+        # 18,239 of 18,511 .cdf Material= values (Crysis 3, MWO, KCD2) leave it out
+        character = parse_cdf(element('<CharacterDefinition><Model File="a.chr" Material="objects/a/Pinger"/>'
+                                      '<AttachmentList><Attachment Type="CA_SKIN" AName="s" Material="objects/a/plate"/>'
+                                      '<Attachment Type="CA_SKIN" AName="t" Material="objects/a/b.MTL"/>'
+                                      '</AttachmentList></CharacterDefinition>'))
+        self.assertEqual(character.material, "objects/a/Pinger.mtl")
+        self.assertEqual([a.material for a in character.attachments], ["objects/a/plate.mtl", "objects/a/b.MTL"])
+
     def test_backslashes_become_slashes(self):
         character = parse_cdf(element(r"""<CharacterDefinition><Model File="objects\a\b.chr"/>
             <AttachmentList><Attachment Type="CA_SKIN" AName="s" Binding="objects\a\s.skin"/></AttachmentList>

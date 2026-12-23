@@ -75,6 +75,33 @@ class TestTextureAlpha(unittest.TestCase):
         self.assertEqual("CHANNEL_PACKED", node.image.alpha_mode)
 
 
+class TestWholeFirstPiece(unittest.TestCase):
+    """Crysis 3's engine defaults (textures/defaults/black.dds) are so small that the split file's
+    first piece (black.dds.0) holds all of it, and no .dds exists."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "textures", "defaults"))
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def load(self, *pieces):
+        for piece in pieces:
+            with open(os.path.join(self.folder.name, "textures", "defaults", piece), "w") as f:
+                f.write("dds")
+        tree = bpy.data.materials.new("glass").node_tree
+        return os.path.basename(materials.create_image_texture_node(tree, "textures/defaults/black.dds", ".dds").image.filepath)
+
+    def test_a_lone_first_piece_is_the_texture(self):
+        self.assertEqual("black.dds.0", self.load("black.dds.0"))
+
+    def test_not_when_the_texture_is_split_over_more(self):
+        # The mips are elsewhere: the converter combines those (-ut)
+        self.assertNotEqual("black.dds.0", self.load("black.dds.0", "black.dds.1"))
+
+
 class TestBlendLayer(unittest.TestCase):
     def setUp(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)

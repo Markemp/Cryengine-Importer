@@ -1215,6 +1215,8 @@ def load_texture(path):
 
 def create_image_texture_node(tree_nodes, file, file_extension):
     texturefile = utilities.get_filename(file, file_extension)
+    if not os.path.isfile(texturefile) and os.path.isfile(texturefile + ".0") and not os.path.isfile(texturefile + ".1"):
+        texturefile += ".0"  # A split texture small enough for its first piece to hold it all (Crysis 3's defaults)
     texture_image = load_texture(texturefile if os.path.isfile(texturefile) else default_texture_file)
     texture_node = tree_nodes.nodes.new('ShaderNodeTexImage')
     texture_node.image = texture_image

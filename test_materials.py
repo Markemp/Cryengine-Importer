@@ -68,6 +68,10 @@ class TestReadMaterial(unittest.TestCase):
         # materials are meant unseen (shadow proxies, MWO's cc_car_invisible.mtl, Civ_Car's taxi decals)
         self.assertEqual(0.0, self.read('<Material Shader="Illum"/>').opacity)
 
+    def test_alpha_test(self):
+        self.assertEqual(0.3, self.read('<Material Shader="Illum" AlphaTest="0.3"/>').alpha_test)
+        self.assertEqual(0.0, self.read('<Material Shader="Illum"/>').alpha_test)
+
     def test_shader_name_is_lowercased(self):
         for name in ("MechCockpit", "Mechcockpit", "mechcockpit"):
             self.assertEqual(self.read(f'<Material Shader="{name}"/>').shader, "mechcockpit")

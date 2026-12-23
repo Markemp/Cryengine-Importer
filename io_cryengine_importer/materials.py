@@ -14,7 +14,7 @@ DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
 SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
 
 # blend: an Illum blend layer's BlendFactor, BlendFalloff and BlendLayer2Tiling
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity')
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test')
 
 
 def _color(text):
@@ -49,7 +49,7 @@ def read_material(material_xml, mtl=None):
                         (_color(params.get("DirtTint", "1,1,1"))[:3],
                          *(float(params.get(p, 1)) for p in ("DirtStrength", "DirtMapAlphaInfluence", "DirtTiling",
                                                              "DirtGlossFactor"))),
-                        float(attrib.get("Opacity", 0)))
+                        float(attrib.get("Opacity", 0)), float(attrib.get("AlphaTest", 0)))
 
 def _from_mtl(file, mtl):
     """file with a leading ./ (KCD2: most of its .mtls) put in mtl's folder."""
@@ -463,12 +463,20 @@ def build_material(material, info, file_extension, paint=None):
         bsdf.inputs['Base Color'].default_value = base
     else:
         tree.links.new(base, bsdf.inputs['Base Color'])
-    if info.shader == "illum" and info.opacity < 1:  # Alpha-blended in the game: glass, decals, signs
-        material.surface_render_method = 'BLENDED'
-        if "Diffuse" in textures and "GLOSS_DIFFUSEALPHA" not in flags:
-            tree.links.new(_math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.opacity), bsdf.inputs['Alpha'])
-        else:
-            bsdf.inputs['Alpha'].default_value = info.opacity
+    if info.shader == "illum":
+        alpha = None
+        if info.alpha_test > 0 and "Diffuse" in textures:  # Cut-outs: pixels below it are thrown away
+            alpha = _math(tree, 'GREATER_THAN', diffuse.outputs['Alpha'], info.alpha_test)
+        if info.opacity < 1:  # Alpha-blended in the game: glass, decals, signs
+            material.surface_render_method = 'BLENDED'
+            blend = info.opacity
+            if "Diffuse" in textures and "GLOSS_DIFFUSEALPHA" not in flags:
+                blend = _math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.opacity)
+            alpha = blend if alpha is None else _math(tree, 'MULTIPLY', alpha, blend)
+        if isinstance(alpha, float):
+            bsdf.inputs['Alpha'].default_value = alpha
+        elif alpha is not None:
+            tree.links.new(alpha, bsdf.inputs['Alpha'])
     if "Specular" in textures:
         spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
         gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5

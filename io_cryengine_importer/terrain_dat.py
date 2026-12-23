@@ -108,7 +108,7 @@ class TerrainLeaf:
     size: int             # Samples per side (2, 3, 5, 9, 17 or 33)
     samples: bytes        # size * size little-endian uint16, [x][y] (x slow): height << 4 | surface index
     surface_types: tuple  # Surface type ids the samples' low 4 bits index; 15 = hole
-    packed: bool = True   # False (Crysis 3, v25): samples are whole heights, offset + sample * range, no holes
+    packed: bool = True   # False (Crysis 3, v25): samples are whole heights, offset + sample * range; 15 still a hole
 
 
 def skip_terrain(data, offset, header):

@@ -58,12 +58,20 @@ class TestLeafHeights(unittest.TestCase):
 
 
     def test_whole_samples_are_offset_plus_sample_times_range(self):
-        samples = struct.pack("<4H", 0, 65535, 15, 32768)  # 15: no longer a hole
+        samples = struct.pack("<4H", 0, 65534, 14, 32768)
         plain = TerrainLeaf(bounds=(0, 0, 0, 64, 64, 100), offset=12.5, range=300 / 65535, size=2,
                             samples=samples, surface_types=(0,), packed=False)
         heights, holes = leaf_heights(plain)
-        np.testing.assert_allclose(heights, [[12.5, 312.5], [12.5 + 15 * 300 / 65535, 12.5 + 32768 * 300 / 65535]], atol=1e-3)
+        np.testing.assert_allclose(heights, [[12.5, 12.5 + 65534 * 300 / 65535],
+                                             [12.5 + 14 * 300 / 65535, 12.5 + 32768 * 300 / 65535]], atol=1e-3)
         self.assertFalse(holes.any())
+
+    def test_whole_samples_whose_low_4_bits_are_15_are_holes(self):
+        # As in packed samples: Crysis 3's sectors flagged all-holes hold only such samples
+        samples = struct.pack("<4H", 15, 0x1230, 0xFFFF, 0x123F)
+        plain = TerrainLeaf(bounds=(0, 0, 0, 64, 64, 100), offset=0, range=1 / 65535, size=2,
+                            samples=samples, surface_types=(0,), packed=False)
+        self.assertEqual([[True, False], [True, True]], leaf_heights(plain)[1].tolist())
 
 
 class TestHeightGrid(unittest.TestCase):

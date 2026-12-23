@@ -80,8 +80,28 @@ def import_vehicle_script(path, basedir, report, converter=None, minimum=cry_con
 def vehicle_sources(script, basedir, modification=None):
     """The source paths of the models the vehicle is built from, for converting."""
     vehicle = vehicles.read_vehicle(script, modification)
+    if _is_character(vehicle.body):
+        return sorted(instancing.character_sources(vehicle.body, basedir))
     paths = ([vehicle.body] if vehicle.body else []) + [part.model for part in vehicle.parts]
     return sorted({_source(basedir, path) for path in paths})
+
+
+def _is_character(body):
+    return bool(body) and body.lower().endswith(".cdf")
+
+
+def _import_character(vehicle, script, name, collection, basedir, report):
+    """A vehicle whose body is a character (PingerMP's .cdf): the character's armature is the
+    vehicle, its lights on it; None, after reporting why, if it can't be built."""
+    from . import character_import  # It imports much of the add-on
+    objects = character_import.import_cdf(vehicle.body.replace("\\", "/"), name, collection, basedir, report)
+    if objects is None:
+        return None
+    root = objects[0]
+    root[VEHICLE_PROPERTY] = os.path.relpath(script, basedir).replace("\\", "/")
+    for light in vehicle.lights:
+        _make_light(light, name, root, collection)
+    return root
 
 
 def import_vehicle(script, name, collection, basedir, report, modification=None, paint=None):
@@ -89,6 +109,8 @@ def import_vehicle(script, name, collection, basedir, report, modification=None,
     name in collection with the vehicle's objects under it, its paints as material sets (the
     named one applied); None, after reporting why, if its body can't be read."""
     vehicle = vehicles.read_vehicle(script, modification, vehicles.light_defaults(basedir))
+    if _is_character(vehicle.body):
+        return _import_character(vehicle, script, name, collection, basedir, report)
     nodes, parents = {}, {}
     body = _import(basedir, vehicle.body, nodes, parents) if vehicle.body else None
     if body is None:

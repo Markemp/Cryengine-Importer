@@ -135,11 +135,14 @@ def is_hidden_material(material_xml):
 
 def override_targets(slot_sources, override_root, override_mtl):
     """For each slot's MaterialSource (or None): (Blender material name, .mtl
-    <Material>) from the override .mtl, or None to keep the slot."""
+    <Material>) from the override .mtl, or None to keep the slot. A name the override lacks
+    takes the submaterial at its index, as the game applies overrides."""
     stem = os.path.splitext(os.path.basename(override_mtl.replace("\\", "/")))[0]
     targets = []
     for source in slot_sources:
         submaterial = find_submaterial(override_root, source.index, source.name) if source else None
+        if submaterial is None and source is not None:
+            submaterial = find_submaterial(override_root, source.index, None)
         targets.append(None if submaterial is None else
                        (blender_material_name(override_mtl, submaterial.get("Name") or stem), submaterial))
     return targets
@@ -904,6 +907,11 @@ def _assign_from_mtl(objects, sources, root, mtl, file_extension):
             name, material_xml = target
             material = bpy.data.materials.get(name)
             if material is None:
+                # The converter combined only the model's own .mtl's split textures, not these
+                files = {os.path.normpath(utilities.get_filename(t, file_extension))
+                         for t in read_material(material_xml, mtl).textures.values()}
+                if any(unsplitter.needs_fixing(f) for f in files):
+                    _fix_textures(files, unsplitter_command())
                 material = bpy.data.materials.new(name)
                 if not _build_from_mtl(material, material_xml, mtl, file_extension):
                     bpy.data.materials.remove(material)
@@ -1096,6 +1104,13 @@ def _clothing_textures(info, regions, basedir):
     files += [os.path.join(basedir, f) for tint in regions.values() for kind, _ in ATLAS_MAPS
               if (f := clothing_materials.atlas_file(basedir, kind, tint.texture_id))]
     return {os.path.normpath(f) for f in files}
+
+
+def unsplitter_command():
+    """[DDS-Unsplitter] from the add-on's preference or PATH, or None."""
+    addon = bpy.context.preferences.addons.get(__package__)
+    found = unsplitter.find(addon.preferences.unsplitter_path if addon else "")
+    return [found] if found else None
 
 
 def _fix_textures(files, command):

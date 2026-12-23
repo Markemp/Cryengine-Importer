@@ -43,7 +43,7 @@ from . import bones
 from . import sc_animations, sc_lights, sc_parts, vehicle_import
 from . import material_sets
 from . import cast, cutscenes, human_rig
-from . import unsplitter
+from . import materials, unsplitter
 from .import_report import ImportReport
 
 # Handoff state for the modal animation import operator
@@ -1317,9 +1317,7 @@ class CastRebuild(bpy.types.Operator):
 
 def _unsplitter_command(context):
     """[DDS-Unsplitter] from the preference or PATH, or None."""
-    addon = context.preferences.addons.get(__package__)
-    found = unsplitter.find(addon.preferences.unsplitter_path if addon else "")
-    return [found] if found else None
+    return materials.unsplitter_command()
 
 
 _wearable_items = {}  # Character name -> enum items: Blender keeps no references to returned strings

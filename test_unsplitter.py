@@ -67,6 +67,14 @@ class TestNeeds(UnsplitterTestCase):
         self.assertFalse(unsplitter.needs_fixing(self.write("d_diff.dds", dds(dxgi=78))))  # BC3 sRGB
         self.assertFalse(unsplitter.needs_fixing(self.write("old.dds", dds())))
 
+    def test_a_split_texture_with_its_header_in_its_first_piece(self):
+        # Crysis 3's: no .dds at all, the header in .dds.0; a lone .dds.0 is a whole small texture
+        self.write("scar_tp.dds.0", dds(size=148))
+        self.write("scar_tp.dds.1", bytes(1000))
+        self.write("black.dds.0", dds(size=148))
+        self.assertTrue(unsplitter.needs_fixing(os.path.join(self.folder.name, "scar_tp.dds")))
+        self.assertFalse(unsplitter.needs_fixing(os.path.join(self.folder.name, "black.dds")))
+
     def test_a_missing_texture_needs_nothing(self):
         self.assertFalse(unsplitter.needs_fixing(os.path.join(self.folder.name, "gone.dds")))
 

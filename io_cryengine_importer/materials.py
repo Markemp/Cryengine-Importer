@@ -14,7 +14,7 @@ DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
 SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
 
 # blend: an Illum blend layer's BlendFactor, BlendFalloff and BlendLayer2Tiling
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend')
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt')
 
 
 def _color(text):
@@ -45,7 +45,10 @@ def read_material(material_xml, mtl=None):
     return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
                         _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
                         float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")),
-                        tuple(float(params.get(p, 1)) for p in ("BlendFactor", "BlendFalloff", "BlendLayer2Tiling")))
+                        tuple(float(params.get(p, 1)) for p in ("BlendFactor", "BlendFalloff", "BlendLayer2Tiling")),
+                        (_color(params.get("DirtTint", "1,1,1"))[:3],
+                         *(float(params.get(p, 1)) for p in ("DirtStrength", "DirtMapAlphaInfluence", "DirtTiling",
+                                                             "DirtGlossFactor"))))
 
 def _from_mtl(file, mtl):
     """file with a leading ./ (KCD2: most of its .mtls) put in mtl's folder."""
@@ -429,6 +432,7 @@ def build_material(material, info, file_extension, paint=None):
     _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(600, 300))
     textures, flags = info.textures, info.flags
     base = info.diffuse + (1.0,)
+    dirt = None
     if "Diffuse" in textures:
         if utilities.ui_element_name(textures["Diffuse"]):
             diffuse = _screen_image(tree, textures["Diffuse"], file_extension)
@@ -440,7 +444,9 @@ def build_material(material, info, file_extension, paint=None):
             tree.links.new(base, bsdf.inputs['Emission Color'])
             bsdf.inputs['Emission Strength'].default_value = 1.0
         else:
-            base = _multiply(tree, diffuse.outputs['Color'], info.diffuse, (-550, 600))
+            dirt = _dirt_layer(tree, info, diffuse.outputs['Color'], file_extension)
+            color = dirt.outputs["Color"] if dirt is not None else diffuse.outputs['Color']
+            base = _multiply(tree, color, info.diffuse, (-550, 600))  # The game tints after the dirt layer
         if "ALPHAGLOW" in flags and info.glow:
             tree.links.new(base, bsdf.inputs['Emission Color'])
             tree.links.new(_math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.glow), bsdf.inputs['Emission Strength'])
@@ -459,7 +465,11 @@ def build_material(material, info, file_extension, paint=None):
     if "Specular" in textures:
         spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
         gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
-        group = _node(tree, 'ShaderNodeGroup', {0: _multiply(tree, spec.outputs['Color'], info.specular, (-550, 250)), 1: gloss},
+        color = _multiply(tree, spec.outputs['Color'], info.specular, (-550, 250))
+        if dirt is not None:
+            color = _node(tree, 'ShaderNodeVectorMath', {0: color, 'Scale': dirt.outputs["Specular Scale"]},
+                          operation='SCALE', location=(-400, 250)).outputs[0]
+        group = _node(tree, 'ShaderNodeGroup', {0: color, 1: gloss},
                       node_tree=specular_group(), location=(-250, 250))
         for output, target in (("IOR", "IOR"), ("Tint", "Specular Tint"), ("Roughness", "Roughness")):
             tree.links.new(group.outputs[output], bsdf.inputs[target])
@@ -499,6 +509,46 @@ def _blend_layer(tree, info, file_extension):
                                            "Along Z": 1.0 if "BLENDLAYER_BLENDALONGZ" in info.flags else 0.0},
                   node_tree=blend_layer_group(), location=(-550, 1300))
     return BlendLayer(group.outputs[0], diffuse.outputs['Color'], normal)
+
+
+def _dirt_layer(tree, info, base, file_extension):
+    """Illum's dirt layer (%DIRTLAYER), or None: the shared "CryEngine Dirt Layer" group over base,
+    its map (Custom) tiled by DirtTiling. Crysis 3 paints its cars with it: Custom is the
+    diffuse again, DirtTint the paint's colour, vertex alpha 0 where the paint goes."""
+    if info.shader != "illum" or "DIRTLAYER" not in info.flags or "Custom" not in info.textures:
+        return None
+    tint, strength, alpha_influence, tiling, gloss_factor = info.dirt
+    uv = _node(tree, 'ShaderNodeMapping', {'Vector': _node(tree, 'ShaderNodeTexCoord').outputs['UV'],
+                                           'Scale': (tiling,) * 3}, location=(-1300, 1000)).outputs[0]
+    dirt = _image(tree, info.textures["Custom"], file_extension, 'sRGB', (-900, 1100))
+    tree.links.new(uv, dirt.inputs['Vector'])
+    mask = _node(tree, 'ShaderNodeAttribute', attribute_name=BLEND_MASK, location=(-900, 1400)).outputs['Fac']
+    return _node(tree, 'ShaderNodeGroup', {"Base": base, "Dirt": dirt.outputs['Color'], "Dirt Alpha": dirt.outputs['Alpha'],
+                                          "Mask": mask, "Tint": tint + (1.0,), "Strength": strength,
+                                          "Alpha Influence": alpha_influence, "Gloss Factor": gloss_factor},
+                 node_tree=dirt_layer_group(), location=(-120, 900))
+
+
+def dirt_layer_group():
+    """Illum's dirt layer, as the game's shader (CommonZPass.cfi) has it: blend = Strength ×
+    lerp(1, Dirt Alpha, Alpha Influence) × (1 − Mask); Color = lerp(Base, Dirt × Tint, blend);
+    the specular colour scaled by lerp(1, Gloss Factor, blend) (Specular Scale)."""
+    def build(tree, given, result):
+        opacity = _math(tree, 'ADD', 1.0, _math(tree, 'MULTIPLY', given["Alpha Influence"],
+                                                _math(tree, 'SUBTRACT', given["Dirt Alpha"], 1.0)))
+        blend = _math(tree, 'MULTIPLY', _math(tree, 'MULTIPLY', given["Strength"], opacity),
+                      _math(tree, 'SUBTRACT', 1.0, given["Mask"]), clamp=True)
+        tinted = _node(tree, 'ShaderNodeMix', {0: 1.0, 6: given["Dirt"], 7: given["Tint"]}, data_type='RGBA',
+                       blend_type='MULTIPLY').outputs[2]
+        mixed = _node(tree, 'ShaderNodeMix', {0: blend, 6: given["Base"], 7: tinted}, data_type='RGBA').outputs[2]
+        tree.links.new(mixed, result["Color"])
+        scale = _math(tree, 'ADD', 1.0, _math(tree, 'MULTIPLY', blend, _math(tree, 'SUBTRACT', given["Gloss Factor"], 1.0)))
+        tree.links.new(scale, result["Specular Scale"])
+    return _group("CryEngine Dirt Layer", [("Base", 'NodeSocketColor'), ("Dirt", 'NodeSocketColor'),
+                                           ("Dirt Alpha", 'NodeSocketFloat'), ("Mask", 'NodeSocketFloat'),
+                                           ("Tint", 'NodeSocketColor'), ("Strength", 'NodeSocketFloat'),
+                                           ("Alpha Influence", 'NodeSocketFloat'), ("Gloss Factor", 'NodeSocketFloat')],
+                  [("Color", 'NodeSocketColor'), ("Specular Scale", 'NodeSocketFloat')], build)
 
 
 def blend_layer_group():

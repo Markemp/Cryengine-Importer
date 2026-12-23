@@ -134,6 +134,68 @@ WOOL = clothing_materials.Tint(31, 245.0, 0.1, 1.5, (0.09, 0.09, 0.09), 1.0, (30
 LEATHER = clothing_materials.Tint(1, 348.0, 1.54, 0.75, (0.04, 0.04, 0.04), 0.5, (10.0, 10.0), 0.0, (0.0, 0.0))
 
 
+def car(flags="%DIRTLAYER%GLOSS_MAP", shader="Illum"):
+    """civil_car_a_red's body: its paint is the dirt layer, Custom being the diffuse again, DirtTint the colour."""
+    return ET.fromstring(f"""<Material Name="body" Shader="{shader}" StringGenMask="{flags}" Diffuse="0.5,0.5,0.5"><Textures>
+  <Texture Map="Diffuse" File="objects/car/car_diff.tif"/>
+  <Texture Map="Specular" File="objects/car/car_spec.tif"/>
+  <Texture Map="Custom" File="objects/car/car_diff.tif"/>
+ </Textures><PublicParams DirtTint="0.16,0.1,0.1" DirtStrength="1" DirtMapAlphaInfluence="0" DirtTiling="2"
+  DirtGlossFactor="0.5"/></Material>""")
+
+
+class TestDirtLayer(unittest.TestCase):
+    """Illum's dirt layer (%DIRTLAYER; Crysis 3 paints its cars with it), the game's own maths
+    (CommonZPass.cfi): diffuse = lerp(diffuse map, Custom × DirtTint, blend) × Diffuse, specular colour ×
+    lerp(1, DirtGlossFactor, blend), blend = DirtStrength × lerp(1, Custom alpha, DirtMapAlphaInfluence) × (1 − vertex alpha)."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "objects", "car"))
+        for name in ("car_diff", "car_spec"):
+            with open(os.path.join(self.folder.name, "objects", "car", name + ".dds"), "w") as f:
+                f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def build(self, xml):
+        material = bpy.data.materials.new("car")
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/car/car_red.mtl", ".dds"))
+        return material
+
+    def dirt(self, material):
+        return next((n for n in material.node_tree.nodes if n.type == 'GROUP' and n.node_tree.name == "CryEngine Dirt Layer"),
+                    None)
+
+    def test_one_shared_group_with_the_mtls_settings_masked_by_vertex_alpha(self):
+        group = self.dirt(self.build(car()))
+        self.assertEqual("displayOpacity", group.inputs["Mask"].links[0].from_node.attribute_name)
+        self.assertEqual((0.16, 0.1, 0.1), tuple(round(v, 3) for v in group.inputs["Tint"].default_value[:3]))
+        self.assertEqual((1.0, 0.0, 0.5), tuple(round(group.inputs[k].default_value, 3)
+                                                for k in ("Strength", "Alpha Influence", "Gloss Factor")))
+
+    def test_it_colours_the_diffuse_map_before_the_diffuse_tint_and_scales_the_specular(self):
+        material = self.build(car())
+        group = self.dirt(material)
+        bsdf = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        tint = bsdf.inputs["Base Color"].links[0].from_node
+        self.assertEqual(("MULTIPLY", group), (tint.blend_type, tint.inputs[6].links[0].from_node))
+        self.assertEqual((0.5, 0.5, 0.5), tuple(tint.inputs[7].default_value[:3]))
+        specular = next(n for n in material.node_tree.nodes if n.type == 'GROUP' and n.node_tree.name == materials.specular_group().name)
+        scale = specular.inputs[0].links[0].from_node
+        self.assertEqual((group, "Specular Scale"), (scale.inputs["Scale"].links[0].from_node, scale.inputs["Scale"].links[0].from_socket.name))
+
+    def test_the_dirt_map_is_tiled(self):
+        image = group_input = self.dirt(self.build(car())).inputs["Dirt"].links[0].from_node
+        mapping = image.inputs["Vector"].links[0].from_node
+        self.assertEqual((2.0, 2.0, 2.0), tuple(mapping.inputs["Scale"].default_value))
+
+    def test_only_illum_with_the_flag(self):
+        self.assertIsNone(self.dirt(self.build(car(flags="%GLOSS_MAP"))))
+
+
 class TestClothing(unittest.TestCase):
     """A KCD2 clothing-system piece: regions numbered by vertex colour or its _id map, each an atlas material."""
 

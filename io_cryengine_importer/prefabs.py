@@ -19,9 +19,9 @@ from typing import Optional
 
 import bpy
 
-from . import (collections, constants, conversion, converter as cry_converter, instancing, mission, sc_entities, utilities,
+from . import (collections, constants, conversion, converter as cry_converter, instancing, mission, sc_entities, utilities, weapons,
                vehicle_import)
-from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances
+from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances, with_archetype_characters
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 
@@ -314,11 +314,12 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
         parsed_prefabs, lost = resolve_archetypes(parsed_prefabs, classes, model_for)
         for name in lost:
             report.add_skipped(name, "entity archetype not found")
-    flattened = [(prefab, *flatten(prefab.objects)) for prefab in parsed_prefabs]
+    scripts, archetypes = vehicle_import.catalogue(basedir)  # Crysis 3's AI take their character from archetypes
+    flattened = [(prefab, *flatten(with_archetype_characters(prefab.objects, archetypes))) for prefab in parsed_prefabs]
+    items = weapons.item_models(basedir) if any(p.equipment for _, placements, _ in flattened for p in placements) else {}
     sources = sorted({s for _, placements, _ in flattened for p in placements for s in (
-        instancing.character_sources(p.mesh.replace("\\", "/"), basedir) if instancing.is_character(p)
-        else [_model_path(basedir, p.mesh)])})
-    scripts, archetypes = vehicle_import.catalogue(basedir)
+        instancing.character_sources(p.mesh.replace("\\", "/"), basedir, instancing.character_bindings(p, basedir, items))
+        if instancing.is_character(p) else [_model_path(basedir, p.mesh)])})
     vehicle_sources = vehicle_import.entity_sources([parsed for _, _, others in flattened for parsed, _, _ in others
                                                      if vehicle_import.is_vehicle(parsed, scripts)], scripts, archetypes, basedir)
     sources += vehicle_sources
@@ -385,7 +386,7 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
                                  (_hidden_collection(prefab.name) if hidden else None, hidden)):
             characters, kind = ([p for p in kind if instancing.is_character(p)],
                                 [p for p in kind if not instancing.is_character(p)])
-            placed, lost = instancing.place_characters(characters, collection, basedir, report)
+            placed, lost = instancing.place_characters(characters, collection, basedir, report, items)
             for placement, obj in placed:
                 _place(obj, placement.matrix, placement.groups, group_objects)
                 report.add_imported(placement.name)

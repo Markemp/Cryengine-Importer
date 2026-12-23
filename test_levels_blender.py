@@ -495,6 +495,47 @@ class TestCharacters(LevelTestCase):
         self.assertEqual(["objects/man/body.skin"], todo)
 
 
+class TestArchetypeSoldier(LevelTestCase):
+    """Crysis 3's AI: an archetype entity with no model of its own; the archetype names its .cdf and
+    its equipment pack, whose primary weapon goes in the .cdf's empty "weapon" attachment."""
+    def setUp(self):
+        super().setUp()
+        for folder in ("objects/man", "objects/rifle", "Libs/EntityArchetypes", "Libs/EquipmentPacks", "Scripts/Entities/Items"):
+            os.makedirs(os.path.join(self.game, folder))
+        self.write("objects/man/man.cdf", '<CharacterDefinition><Model File="objects/man/man.chr"/><AttachmentList>'
+                   '<Attachment Type="CA_BONE" AName="weapon" BoneName="Hips" Position="0.4,0,1" Rotation="1,0,0,0"/>'
+                   '</AttachmentList></CharacterDefinition>')
+        self.write("objects/man/man.chr", "source")
+        self.write("objects/man/man.chr.usda", stamped(skeleton_usda("man", BODY_JOINTS)))
+        self.write("objects/rifle/rifle.cgf", "source")
+        self.write("objects/rifle/rifle.usda", stamped(usda(("rifle", (0, 0, 0)))))
+        self.write("Libs/EntityArchetypes/Characters.xml", '<EntityPrototypeLibrary Name="Characters">'
+                   '<EntityPrototype Name="CELL\\Trooper.SCAR" Class="Human"><Properties fileModel="objects/man/man.cdf" '
+                   'equip_EquipmentPack="CELL_Trooper"/></EntityPrototype></EntityPrototypeLibrary>')
+        self.write("Libs/EquipmentPacks/CELL_Trooper.xml", '<EquipPack name="CELL_Trooper" primary="Rifle"/>')
+        self.write("Scripts/Entities/Items/Rifle.xml",
+                   '<item name="Rifle"><geometry><thirdperson name="objects/rifle/rifle.cgf"/></geometry></item>')
+        self.level_pak(self.terrain, mission=b"""<Mission><Objects>
+          <Entity Name="grunt" Archetype="Characters.CELL\\Trooper.SCAR" EntityClass="Human" EntityId="1" Layer="Main"
+            Pos="5,0,0"><Properties2 bAlarmed="0"/></Entity></Objects></Mission>""")
+
+    def test_it_comes_in_as_its_character_holding_its_weapon(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=None)
+        grunt = bpy.data.objects["grunt"]
+        self.assertEqual(('ARMATURE', (5, 0, 0)), (grunt.type, grunt.matrix_world.translation.to_tuple(4)))
+        weapon = bpy.data.objects["weapon"]
+        self.assertEqual((grunt, "Hips", (5.4, 0, 1)),
+                         (weapon.parent, weapon.parent_bone, weapon.matrix_world.translation.to_tuple(4)))
+
+    def test_its_weapon_is_converted_with_it(self):
+        from io_cryengine_importer import conversion
+        os.remove(os.path.join(self.game, "objects", "rifle", "rifle.usda"))
+        with mock.patch.object(conversion, "convert_models") as convert:
+            self.run_import(mode='OBJECTS', converter=["converter"], terrain_spacing=None)
+        todo = [os.path.relpath(p, self.game).replace("\\", "/") for p in convert.call_args[0][0]]
+        self.assertEqual(["objects/rifle/rifle.cgf"], todo)
+
+
 class TestConvertModels(LevelTestCase):
     """A level whose models need converting: one with no .usda, one only in the pak,
     one whose .usda an older converter made, and one the converter fails on."""

@@ -10,7 +10,7 @@ import re
 import bpy
 import mathutils
 
-from . import constants, materials, utilities
+from . import constants, materials, utilities, weapons
 
 HELPER_PREFIXES = ("_occlusion", "shadowproxy")  # Meshes the converter exports that the game never draws
 PROTOTYPE_SUFFIX = " (prototype)"   # Keeps the plain names free for the placed objects
@@ -149,15 +149,16 @@ def is_character(placement):
     return (placement.mesh or "").lower().endswith(".cdf")
 
 
-def place_characters(placements, collection, basedir, report):
+def place_characters(placements, collection, basedir, report, items=None):
     """One character per placement in collection, built from its .cdf (the game path placement.mesh)
     by character_import: an armature named after the placement, its skins bound to it, at the
-    placement's matrix. Returns ([(placement, armature)], [placements that couldn't be built])."""
+    placement's matrix, its equipment pack's weapon in hand (items: weapons.item_models).
+    Returns ([(placement, armature)], [placements that couldn't be built])."""
     from . import character_import  # It imports much of the add-on
     placed, missing = [], []
     for placement in placements:
         objects = character_import.import_cdf(placement.mesh.replace("\\", "/"), placement.name, collection,
-                                              basedir, report)
+                                              basedir, report, character_bindings(placement, basedir, items or {}))
         if objects is None:
             missing.append(placement)
             continue
@@ -166,10 +167,18 @@ def place_characters(placements, collection, basedir, report):
     return placed, missing
 
 
-def character_sources(game_path, basedir):
-    """The source files (full paths) to convert for a .cdf: the models it's built from."""
+def character_sources(game_path, basedir, bindings=None):
+    """The source files (full paths) to convert for a .cdf: the models it's built from (bindings:
+    character_bindings)."""
     from . import character_import
-    return [os.path.normpath(os.path.join(basedir, p)) for p in character_import.cdf_sources(game_path, basedir)]
+    return [os.path.normpath(os.path.join(basedir, p)) for p in character_import.cdf_sources(game_path, basedir, bindings)]
+
+
+def character_bindings(placement, basedir, items):
+    """The attachments the game fills at run time for a placed character: its equipment pack's
+    weapon in hand (Crysis 3), as characters.load_character's bindings."""
+    weapon = weapons.primary_weapon(placement.equipment, basedir, items)
+    return {weapons.HAND: weapon} if weapon else {}
 
 
 NODE_GROUP = "CryEngine Instances"

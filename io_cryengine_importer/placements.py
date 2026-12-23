@@ -7,7 +7,7 @@ Blender objects or Geometry Nodes instances. Matrices are row-major 3x4 tuples
 
 import math
 import posixpath
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from .terrain_dat import BrushRecord
@@ -59,6 +59,27 @@ class Placement:
     groups: tuple = ()              # Ids of the enclosing prefab Groups, outermost first
     bounds: Optional[tuple] = None  # World AABB (min xyz, max xyz) when the source gives one (terrain.dat)
     hidden: bool = False            # An editor helper the game never shows (mission HiddenInGame)
+    equipment: Optional[str] = None # Equipment pack the entity carries (Crysis 3's soldiers: their weapon)
+
+
+MODEL_PROPERTIES = ("objModel", "object_Model", "fileModel")  # Where entity classes keep their model, after Geometry= (fileModel: Crysis 3's InteractiveEntity)
+EQUIPMENT_PROPERTY = "equip_EquipmentPack"
+
+
+def with_archetype_characters(objects, archetypes):
+    """The objects with each entity that has no model of its own taking its archetype's
+    character: Crysis 3's AI are archetype entities whose .cdf and equipment pack are in the
+    archetype's Properties (archetypes: vehicles.archetype_properties), its own properties winning."""
+    result = []
+    for obj in objects:
+        found = archetypes.get((obj.archetype or "").lower()) if not obj.geometry_path else None
+        model = next((found[k] for k in MODEL_PROPERTIES if found.get(k)), None) if found else None
+        if model and model.lower().endswith(".cdf"):  # Props from archetypes aren't placed yet
+            obj = replace(obj, geometry_path=model, properties={**found, **obj.properties})
+        if obj.children:
+            obj = replace(obj, children=with_archetype_characters(obj.children, archetypes))
+        result.append(obj)
+    return result
 
 
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
@@ -156,7 +177,7 @@ def flatten(objects):
             placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
                                         kind="brush" if obj.type == "Brush" else "entity",
                                         name=obj.name, layer=obj.layer, material=obj.material, groups=groups,
-                                        hidden=hidden))
+                                        hidden=hidden, equipment=obj.properties.get(EQUIPMENT_PROPERTY) or None))
             if obj.destroyed_path:
                 placements.append(Placement(mesh=obj.destroyed_path, matrix=matrix, kind="destroyed",
                                             name=f"{obj.name} destroyed", layer=obj.layer, material=obj.material,

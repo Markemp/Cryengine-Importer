@@ -123,6 +123,19 @@ class TestLoadCharacter(unittest.TestCase):
         self.assertIsNone(arm.child)
         self.assertEqual(problems, [])
 
+    def test_bindings_fill_named_attachments(self):
+        # Crysis 3's soldier: the game puts its weapon in the empty "weapon" attachment
+        files = {"man.cdf": """<CharacterDefinition><Model File="man.chr"/><AttachmentList>
+                    <Attachment Type="CA_BONE" AName="Weapon" BoneName="weapon_bone"/>
+                    <Attachment Type="CA_BONE" AName="left_weapon" BoneName="Lweapon_bone"/></AttachmentList></CharacterDefinition>""",
+                 "rifle.cdf": "<CharacterDefinition><Model File=\"rifle.chr\"/></CharacterDefinition>"}
+        for binding, material, child in (("rifle.cdf", None, "rifle.chr"), ("gun.cgf", "gun_cell.mtl", None)):
+            character, _ = load_character("man.cdf", self.reader(files), bindings={"weapon": (binding, material)})
+            weapon, left = character.attachments
+            self.assertEqual((binding, material), (weapon.binding, weapon.material))
+            self.assertEqual(child, weapon.child.model if weapon.child else None)
+            self.assertEqual("", left.binding)
+
     def test_case_insensitive_cdf_extension(self):
         files = {"a.cdf": """<CharacterDefinition><AttachmentList>
                     <Attachment Type="CA_BONE" AName="b" BoneName="x" Binding="B.CDF"/></AttachmentList></CharacterDefinition>""",

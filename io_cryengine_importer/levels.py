@@ -25,10 +25,11 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat,
+from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat, weapons,
                vehicle_import)
 from .collections import _find_layer_collection
-from .placements import Placement, flatten, in_region, placements_from_terrain, region_square, use_instances
+from .placements import (Placement, flatten, in_region, placements_from_terrain, region_square, use_instances,
+                         with_archetype_characters)
 from .prefabs import _make_light, override_mtl_path
 
 LEVEL_PREFIX = "%level%/"
@@ -67,8 +68,10 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         square = region_square(region_centre, region_radius, header)
         grids = _terrain_grids(data, tables, header, terrain_spacing, square) if terrain_spacing else None
         others = []
+        scripts, archetypes = {}, {}
         if entities:
-            entity_placements, others = flatten(mission.parse_mission(files.mission))
+            scripts, archetypes = vehicle_import.catalogue(basedir)  # Crysis 3's AI take their character from archetypes
+            entity_placements, others = flatten(with_archetype_characters(mission.parse_mission(files.mission), archetypes))
             placements += entity_placements
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]
@@ -89,12 +92,12 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     def usd_path(placement):
         return cry_converter.existing_usda(model_path(placement))
 
-    scripts, archetypes = vehicle_import.catalogue(basedir) if others else ({}, {})
     vehicles = [other for other in others if vehicle_import.is_vehicle(other[0], scripts)]
     others = [other for other in others if not vehicle_import.is_vehicle(other[0], scripts)]
     vehicle_sources = vehicle_import.entity_sources([v[0] for v in vehicles], scripts, archetypes, basedir)
+    items = weapons.item_models(basedir) if any(p.equipment for p in placements) else {}
     _convert_models(placements + [p for p, _ in cover], model_path, level_pak_path, level_dir, basedir, converter, report,
-                    extra=vehicle_sources)
+                    extra=vehicle_sources, items=items)
     vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
 
     root = _new_collection(level, bpy.context.scene.collection)
@@ -143,7 +146,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     # Characters first: each is a USD import, which slows with every object already in the scene (6 s vs 0.2 s)
     for collection, kind_placements in targets.values():
         missing += instancing.place_characters([p for p in kind_placements if instancing.is_character(p)],
-                                               collection, basedir, report)[1]
+                                               collection, basedir, report, items)[1]
     for collection, kind_placements in targets.values():
         models = [p for p in kind_placements if not instancing.is_character(p)]
         if models:
@@ -181,14 +184,15 @@ def _ground_cover(level_pak_path, tables, square):
     return cover
 
 
-def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report, extra=()):
+def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report, extra=(), items=None):
     """Convert the placed models whose .usda is missing or outdated, in one converter
     run, first unpacking the level's own models from the pak (see
     conversion.convert_models). Failures import with their old .usda, or as boxes."""
     sources = {}
     for placement in placements:
         if instancing.is_character(placement):  # Converted as the models it's built from
-            for path in instancing.character_sources(placement.mesh.replace("\\", "/"), basedir):
+            for path in instancing.character_sources(placement.mesh.replace("\\", "/"), basedir,
+                                                     instancing.character_bindings(placement, basedir, items or {})):
                 sources.setdefault(path, os.path.relpath(path, basedir).replace("\\", "/"))
         else:
             sources.setdefault(model_path(placement), placement.mesh.replace("\\", "/"))

@@ -59,17 +59,18 @@ def parse_cdf(root):
                      attachments=tuple(_attachment(a) for a in root.iter("Attachment")))
 
 
-def load_character(path, read):
+def load_character(path, read, bindings=None):
     """(Character, problems) for the .cdf at the game-relative path, with nested .cdf
-    attachments loaded as their child. read(path) returns a file's root element or
+    attachments loaded as their child. bindings ({attachment name: (model, material or None)},
+    names in lower case) fill its own attachments of those names (the weapon Crysis 3 hands a soldier). read(path) returns a file's root element or
     None. A missing or unreadable top-level file gives (None, problems); a missing,
     unreadable or recursive nested one leaves that child None and adds a problem."""
     problems = []
-    character = _load(path, read, set(), problems)
+    character = _load(path, read, set(), problems, bindings or {})
     return character, problems
 
 
-def _load(path, read, loading, problems):
+def _load(path, read, loading, problems, bindings=None):
     try:
         root = read(path)
     except (OSError, SyntaxError, ValueError) as e:  # ET.ParseError is a SyntaxError
@@ -82,6 +83,9 @@ def _load(path, read, loading, problems):
     character = parse_cdf(root)
     attachments = []
     for attachment in character.attachments:
+        if attachment.name.lower() in (bindings or {}):
+            binding, material = bindings[attachment.name.lower()]
+            attachment = replace(attachment, binding=binding.replace("\\", "/"), material=material)
         if attachment.is_character:
             if attachment.binding.lower() in loading:
                 problems.append(f"{attachment.binding}: includes itself")

@@ -6,9 +6,7 @@ members terrain.dat already holds, and decals aren't imported yet.
 
 import xml.etree.ElementTree as ET
 
-from .placements import ParsedObject, _parse_properties, _parse_vec
-
-MODEL_PROPERTIES = ("objModel", "object_Model", "fileModel")  # Where entity classes keep their model, after Geometry= (fileModel: Crysis 3's InteractiveEntity)
+from .placements import MODEL_PROPERTIES, ParsedObject, _parse_properties, _parse_vec
 
 
 def parse_mission(xml):

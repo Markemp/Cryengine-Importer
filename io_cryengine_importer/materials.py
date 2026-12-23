@@ -49,7 +49,7 @@ def read_material(material_xml, mtl=None):
                         (_color(params.get("DirtTint", "1,1,1"))[:3],
                          *(float(params.get(p, 1)) for p in ("DirtStrength", "DirtMapAlphaInfluence", "DirtTiling",
                                                              "DirtGlossFactor"))),
-                        float(attrib.get("Opacity", 1)))
+                        float(attrib.get("Opacity", 0)))
 
 def _from_mtl(file, mtl):
     """file with a leading ./ (KCD2: most of its .mtls) put in mtl's folder."""

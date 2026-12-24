@@ -29,7 +29,7 @@ from . import (conversion, converter as cry_converter, instancing, level_pak, me
                vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, placements_from_terrain, region_square, use_instances,
-                         with_archetype_characters)
+                         with_archetype_models)
 from .prefabs import _make_light, override_mtl_path
 
 LEVEL_PREFIX = "%level%/"
@@ -73,7 +73,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         scripts, archetypes = {}, {}
         if entities:
             scripts, archetypes = vehicle_import.catalogue(basedir)  # Crysis 3's AI take their character from archetypes
-            entity_placements, others = flatten(with_archetype_characters(mission.parse_mission(files.mission), archetypes))
+            entity_placements, others = flatten(with_archetype_models(mission.parse_mission(files.mission), archetypes))
             placements += entity_placements
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]

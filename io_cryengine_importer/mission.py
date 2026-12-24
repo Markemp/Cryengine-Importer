@@ -6,7 +6,7 @@ members terrain.dat already holds, and decals aren't imported yet.
 
 import xml.etree.ElementTree as ET
 
-from .placements import MODEL_PROPERTIES, ParsedObject, _parse_properties, _parse_vec
+from .placements import MODEL_PROPERTIES, ParsedObject, _parse_properties, _parse_vec, destroyed_model
 
 
 def parse_mission(xml):
@@ -38,7 +38,7 @@ def _parse_entity(elem):
         scale=_parse_vec(elem.get("Scale")),
         properties=properties,
         layer=elem.get("Layer"),
-        destroyed_path=properties.get("objModelDestroyed") or None,
+        destroyed_path=destroyed_model(properties),
         hidden_in_game=elem.get("HiddenInGame") == "1",
         archetype=elem.get("Archetype"),
     )

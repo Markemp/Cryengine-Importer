@@ -21,7 +21,7 @@ import bpy
 
 from . import (collections, constants, conversion, converter as cry_converter, instancing, mission, sc_entities, utilities, weapons,
                vehicle_import)
-from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances, with_archetype_characters
+from .placements import ParsedObject, _parse_properties, _parse_vec, flatten, use_instances, with_archetype_models
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 
@@ -315,7 +315,7 @@ def import_prefab_library(xml_path, basedir, report, converter=None, minimum=cry
         for name in lost:
             report.add_skipped(name, "entity archetype not found")
     scripts, archetypes = vehicle_import.catalogue(basedir)  # Crysis 3's AI take their character from archetypes
-    flattened = [(prefab, *flatten(with_archetype_characters(prefab.objects, archetypes))) for prefab in parsed_prefabs]
+    flattened = [(prefab, *flatten(with_archetype_models(prefab.objects, archetypes))) for prefab in parsed_prefabs]
     items = weapons.item_models(basedir) if any(p.equipment for _, placements, _ in flattened for p in placements) else {}
     sources = sorted({s for _, placements, _ in flattened for p in placements for s in (
         instancing.character_sources(p.mesh.replace("\\", "/"), basedir, instancing.character_bindings(p, basedir, items))

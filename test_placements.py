@@ -23,7 +23,7 @@ from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, fl
                                               region_square, trs_matrix, use_instances)
 from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord, read_header
 from terrain_fixtures import header_bytes
-from io_cryengine_importer.placements import ParsedObject, with_archetype_characters
+from io_cryengine_importer.placements import ParsedObject, with_archetype_models
 
 IDENTITY = (1.0, 0.0, 0.0, 0.0,
             0.0, 1.0, 0.0, 0.0,
@@ -200,39 +200,53 @@ BOUNDS = (90.0, 190.0, 20.0, 110.0, 210.0, 40.0)
 BRUSH_MATRIX = (0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 200.0, 0.0, 0.0, 1.0, 30.0)
 
 
-class TestArchetypeCharacters(unittest.TestCase):
-    """Crysis 3's AI (soldiers, Ceph, animals) are archetype entities with no model of their own:
-    the archetype's Properties give the .cdf (fileModel) and the weapon (equip_EquipmentPack)."""
+class TestArchetypeModels(unittest.TestCase):
+    """Crysis 3's AI (soldiers, Ceph, animals) and props (crates, barrels, mines) are archetype
+    entities with no model of their own: the archetype's Properties give the model, the weapon
+    (equip_EquipmentPack) and the destroyed model."""
     ARCHETYPES = {"characters.cell\\trooper.scar_cqc": {"fileModel": "objects/trooper.cdf", "equip_EquipmentPack": "CELL_SCAR"},
-                  "props.crates.crate": {"objModel": "objects/crate.cgf"}}
+                  "props.crates.crate": {"objModel": "objects/crate.cgf"},
+                  "props.barrels.explosive": {"object_Model": "objects/barrel.cgf",
+                                              "object_ModelDestroyed": "objects/barrel_destroyed.cgf"},
+                  "props.ammo.crate": {"object_BoxModel": "objects/ammo_box.cgf"}}
 
     def entity(self, archetype, **kw):
         return ParsedObject(id="1", name="grunt", type="Entity", entity_class="Human", archetype=archetype, **kw)
 
     def test_character_model_and_equipment_from_the_archetype(self):
-        [obj] = with_archetype_characters([self.entity("Characters.CELL\\Trooper.SCAR_CQC")], self.ARCHETYPES)
+        [obj] = with_archetype_models([self.entity("Characters.CELL\\Trooper.SCAR_CQC")], self.ARCHETYPES)
         self.assertEqual("objects/trooper.cdf", obj.geometry_path)
         [placement], _ = flatten([obj])
         self.assertEqual("CELL_SCAR", placement.equipment)
 
     def test_own_properties_win(self):
         own = self.entity("Characters.CELL\\Trooper.SCAR_CQC", properties={"equip_EquipmentPack": "Mine"})
-        [placement], _ = flatten(with_archetype_characters([own], self.ARCHETYPES))
+        [placement], _ = flatten(with_archetype_models([own], self.ARCHETYPES))
         self.assertEqual("Mine", placement.equipment)
 
-    def test_only_characters(self):  # Props from archetypes aren't placed yet
-        [obj] = with_archetype_characters([self.entity("Props.crates.crate")], self.ARCHETYPES)
-        self.assertIsNone(obj.geometry_path)
+    def test_props(self):
+        [obj] = with_archetype_models([self.entity("Props.crates.crate")], self.ARCHETYPES)
+        self.assertEqual("objects/crate.cgf", obj.geometry_path)
+
+    def test_ammo_crates_keep_theirs_in_their_box_model(self):
+        [obj] = with_archetype_models([self.entity("Props.ammo.crate")], self.ARCHETYPES)
+        self.assertEqual("objects/ammo_box.cgf", obj.geometry_path)
+
+    def test_destroyed_model_from_the_archetype(self):
+        [obj] = with_archetype_models([self.entity("Props.barrels.explosive")], self.ARCHETYPES)
+        intact, destroyed = flatten([obj])[0]
+        self.assertEqual(("objects/barrel.cgf", "objects/barrel_destroyed.cgf", "destroyed"),
+                         (intact.mesh, destroyed.mesh, destroyed.kind))
 
     def test_own_model_and_unknown_archetypes_left_alone(self):
         own = self.entity("Characters.CELL\\Trooper.SCAR_CQC", geometry_path="objects/other.cdf")
         unknown = self.entity("Characters.Gone")
         self.assertEqual(["objects/other.cdf", None],
-                         [o.geometry_path for o in with_archetype_characters([own, unknown], self.ARCHETYPES)])
+                         [o.geometry_path for o in with_archetype_models([own, unknown], self.ARCHETYPES)])
 
     def test_group_members(self):
         group = ParsedObject(id="g", name="g", type="Group", children=[self.entity("Characters.CELL\\Trooper.SCAR_CQC")])
-        [result] = with_archetype_characters([group], self.ARCHETYPES)
+        [result] = with_archetype_models([group], self.ARCHETYPES)
         self.assertEqual("objects/trooper.cdf", result.children[0].geometry_path)
 
     def test_no_equipment_for_other_placements(self):

@@ -545,6 +545,28 @@ class TestArchetypeSoldier(LevelTestCase):
         self.assertEqual(["objects/rifle/rifle.cgf"], todo)
 
 
+class TestArchetypeProps(LevelTestCase):
+    """Crysis 3's props: archetype entities whose archetype names a .cgf, here with a destroyed model."""
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.game, "Libs", "EntityArchetypes"))
+        self.write("objects/barrel.usda", stamped(usda(("barrel", (0, 0, 0)))))
+        self.write("objects/barrel_destroyed.usda", stamped(usda(("barrel_destroyed", (0, 0, 0)))))
+        self.write("Libs/EntityArchetypes/Props.xml", '<EntityPrototypeLibrary Name="Props">'
+                   '<EntityPrototype Name="barrels.explosive" Class="DestroyableObject"><Properties '
+                   'object_Model="objects/barrel.cgf" object_ModelDestroyed="objects/barrel_destroyed.cgf"/>'
+                   '</EntityPrototype></EntityPrototypeLibrary>')
+        self.level_pak(self.terrain, mission=b"""<Mission><Objects>
+          <Entity Name="barrel_1" Archetype="Props.barrels.explosive" EntityClass="DestroyableObject" EntityId="1"
+            Layer="Main" Pos="5,0,0"/></Objects></Mission>""")
+
+    def test_it_comes_in_with_its_destroyed_model_hidden(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=None)
+        barrel = bpy.data.objects["barrel_1"]
+        self.assertEqual((5, 0, 0), barrel.matrix_world.translation.to_tuple(4))
+        self.assertEqual(["barrel_1 destroyed"], [o.name for o in bpy.data.collections["Destroyed"].objects])
+
+
 class TestConvertModels(LevelTestCase):
     """A level whose models need converting: one with no .usda, one only in the pak,
     one whose .usda an older converter made, and one the converter fails on."""

@@ -279,6 +279,11 @@ class TestNestedLayers(LevelTestCase):
         ab3 = self.layer("Entities").children["AB3"]
         self.assertEqual(["crate"], [o.name for o in ab3.children["AB3_Art"].collection.objects])
 
+    def test_layer_list_counts_entities_and_brushes(self):
+        from io_cryengine_importer.levels import layer_list
+        # Brushes: one on AB3_Art, one on Cine_10, one on no layer (not listed)
+        self.assertEqual([("AB3", 0, 2), ("AB3_Art", 1, 2), ("Cinematics", 0, 1), ("Cine_10", 1, 1)], layer_list(self.pak))
+
     def test_brushes_on_a_layer_not_picked_are_left_out(self):
         self.run_import(mode='OBJECTS', terrain_spacing=None, layers=["AB3", "AB3_Art"])
         # Unlayered brushes always come in
@@ -671,6 +676,29 @@ class TestLevelOperator(LevelTestCase):
         self.assertNotIn("Vegetation", bpy.data.collections)
         self.assertNotIn("Entities", bpy.data.collections)
         self.assertEqual(len(bpy.data.collections["Terrain"].objects["Terrain"].data.vertices), 9)
+
+    def test_layers_from_a_script(self):
+        # Separated by ";": no dialog, for scripts and the MCP
+        result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', terrain='NONE',
+                                                      layers="incursion", auto_save_file=False)
+        self.assertEqual(result, {'FINISHED'})
+        self.assertEqual(["incursion"], [c.name for c in bpy.data.collections["Entities"].children])
+
+    def test_without_a_window_or_layers_only_main(self):
+        # A script that names no layers gets the dialog's default
+        bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', terrain='NONE', auto_save_file=False)
+        self.assertEqual(["Main"], [c.name for c in bpy.data.collections["Entities"].children])
+
+    def test_ticking_a_layer_in_the_picker_ticks_its_children(self):
+        items = bpy.context.window_manager.cryengine_level_layers
+        items.clear()
+        for name, depth in (("AB3", 0), ("AB3_Art", 1), ("AB3_Game", 1), ("Lighting", 0)):
+            item = items.add()
+            item.name, item.depth = name, depth
+        items[0].chosen = True
+        self.assertEqual([True, True, True, False], [item.chosen for item in items])
+        items[1].chosen = False
+        self.assertEqual([True, False, True, False], [item.chosen for item in items])
 
     def test_region_fields(self):
         self.level_pak(region_level_terrain())

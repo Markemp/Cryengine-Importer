@@ -45,6 +45,7 @@ from . import material_sets
 from . import cast, cutscenes, human_rig
 from . import materials, unsplitter
 from .import_report import ImportReport
+from .placements import descendants
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
@@ -435,13 +436,8 @@ class CryengineImporterPreferences(bpy.types.AddonPreferences):
         layout.operator(InstallConverter.bl_idname, icon='IMPORT')
 
 
-class LevelImporter(bpy.types.Operator, ImportHelper):
-    """Import a CryEngine level's brushes, vegetation and entities from its level.pak"""
-    bl_idname = "import_scene.cryengine_level"
-    bl_label = "Import Cryengine Level"
-    bl_options = {'PRESET', 'UNDO'}
-    filename_ext = ".pak"
-    filter_glob: StringProperty(default="*.pak", options={'HIDDEN'})  # A bare name never matches in the browser
+class LevelOptions:
+    """Options both level operators take: the file browser's, passed on to the layer picker."""
     texture_type: EnumProperty(
         name="Texture Type",
         description="Identify the type of texture file imported into the Texture nodes.",
@@ -488,7 +484,7 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         default=True)
     entities: BoolProperty(
         name="Entities",
-        description="Import the mission's entities: models and lights, by layer (only main shown by default)",
+        description="Import the mission's entities: models and lights, in the layers picked next",
         default=True)
     characters: BoolProperty(
         name="Characters",
@@ -500,23 +496,21 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         description="Save the .blend next to level.pak",
         default=True)
 
-    def invoke(self, context, event):
-        self.region_x, self.region_y = context.scene.cursor.location[:2]
-        return ImportHelper.invoke(self, context, event)
-
-    def execute(self, context):
-        if not _selected_file_ok(self):
-            return {'CANCELLED'}
+    def import_level(self, context, layers):
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_level(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
             mode=self.mode, vegetation=self.vegetation, ground_cover=self.ground_cover, entities=self.entities,
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
-            convert_models=self.convert_models, characters=self.characters,
-            path=self.properties.filepath)
+            convert_models=self.convert_models, characters=self.characters, layers=layers,
+            path=self.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
+
+    def level_options(self):
+        """The options, to pass on to the layer picker."""
+        return {name: getattr(self, name) for name in LevelOptions.__annotations__}
 
     def draw(self, context):
         layout = self.layout
@@ -540,6 +534,95 @@ class LevelImporter(bpy.types.Operator, ImportHelper):
         row.enabled = self.entities
         row.prop(self, "characters")
         layout.prop(self, "auto_save_file")
+
+
+class LevelImporter(LevelOptions, bpy.types.Operator, ImportHelper):
+    """Import a CryEngine level's brushes, vegetation and entities from its level.pak: pick the
+    level.pak, then the layers to import"""
+    bl_idname = "import_scene.cryengine_level"
+    bl_label = "Import Cryengine Level"
+    bl_options = {'PRESET', 'UNDO'}
+    filename_ext = ".pak"
+    filter_glob: StringProperty(default="*.pak", options={'HIDDEN'})  # A bare name never matches in the browser
+    layers: StringProperty(
+        name="Layers",
+        description="The layers to import, separated by ';' (for scripts: the dialog asks otherwise)",
+        options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        self.region_x, self.region_y = context.scene.cursor.location[:2]
+        return ImportHelper.invoke(self, context, event)
+
+    def execute(self, context):
+        if not _selected_file_ok(self):
+            return {'CANCELLED'}
+        if not self.entities:  # Nothing to pick: brushes on every layer
+            return self.import_level(context, None)
+        if self.layers:
+            return self.import_level(context, [name for name in self.layers.split(";") if name])
+        if bpy.app.background:  # A script naming no layers: the dialog's default
+            return self.import_level(context, [MAIN_LAYER])
+        return bpy.ops.import_scene.cryengine_level_layers('INVOKE_DEFAULT', filepath=self.filepath,
+                                                           **self.level_options())
+
+
+MAIN_LAYER = "main"  # Ticked by default: MWO's base map (its other layers are game modes)
+
+
+def _tick_children(self, context):
+    """Ticking a layer in the picker ticks (or unticks) the layers under it."""
+    items = context.window_manager.cryengine_level_layers
+    index = next(i for i, item in enumerate(items) if item.as_pointer() == self.as_pointer())
+    for i in descendants([item.depth for item in items], index):
+        if items[i].chosen != self.chosen:
+            items[i].chosen = self.chosen
+
+
+class CryengineLevelLayer(bpy.types.PropertyGroup):
+    """One of a level's layers in the picker (name), how deep it's nested and what it places (count)"""
+    chosen: BoolProperty(name="Import", default=False, update=_tick_children)
+    depth: IntProperty(default=0)
+    count: IntProperty(default=0)
+
+
+class CRYENGINE_UL_level_layers(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row()
+        row.separator(factor=2.0 * item.depth)
+        row.prop(item, "chosen", text=f"{item.name} ({item.count})")
+
+
+class LevelLayerPicker(LevelOptions, bpy.types.Operator):
+    """Pick the level's layers to import"""
+    bl_idname = "import_scene.cryengine_level_layers"
+    bl_label = "Import Cryengine Level: Layers"
+    bl_options = {'UNDO', 'INTERNAL'}
+    filepath: StringProperty(options={'HIDDEN'})
+    active_layer: IntProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        items = context.window_manager.cryengine_level_layers
+        items.clear()
+        for name, depth, count in Cryengine_Importer.levels.layer_list(self.filepath):
+            item = items.add()
+            item.name, item.depth, item.count = name, depth, count
+            item.chosen = name.lower() == MAIN_LAYER
+        return context.window_manager.invoke_props_dialog(self, width=450)
+
+    def draw(self, context):
+        layout = self.layout
+        items = context.window_manager.cryengine_level_layers
+        layout.label(text="Tick the layers whose entities and brushes to import (number: what each places)")
+        if not any(item.name.lower() == MAIN_LAYER for item in items):
+            layout.label(text="This level has no main layer: tick at least one layer to import its entities",
+                         icon='INFO')
+        layout.template_list("CRYENGINE_UL_level_layers", "", context.window_manager, "cryengine_level_layers",
+                             self, "active_layer", rows=15)
+
+    def execute(self, context):
+        return self.import_level(context, [item.name for item in context.window_manager.cryengine_level_layers
+                                           if item.chosen])
+
 
 class CharacterImporter(bpy.types.Operator, ImportHelper):
     """Import a CryEngine character (.cdf), or a lone .skin or .chr, onto one armature"""
@@ -1644,6 +1727,9 @@ classes = (
      MechImporter,
      PrefabImporter,
      LevelImporter,
+     CryengineLevelLayer,
+     CRYENGINE_UL_level_layers,
+     LevelLayerPicker,
      CharacterImporter,
      SCShipImporter,
      SCShipPicker,
@@ -1689,6 +1775,8 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.cryengine_cutscene = PointerProperty(type=CastCutscene)
+    # The level layer picker's list (a window manager's, so ticking a layer can tick its children)
+    bpy.types.WindowManager.cryengine_level_layers = CollectionProperty(type=CryengineLevelLayer)
     # A UI setting, not the ship's: the Star Citizen Ship panel's part search, filtering as you type
     bpy.types.WindowManager.cryengine_part_search = StringProperty(
         name="Search Parts", description="Show only the parts whose name holds every word typed", options={'TEXTEDIT_UPDATE'})
@@ -1713,6 +1801,7 @@ def unregister():
     del bpy.types.Scene.cryengine_cutscene
     del bpy.types.Object.cryengine_light_brightness
     del bpy.types.WindowManager.cryengine_part_search
+    del bpy.types.WindowManager.cryengine_level_layers
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

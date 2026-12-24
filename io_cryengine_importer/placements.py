@@ -124,6 +124,17 @@ def layer_rows(parents, counts):
     return rows
 
 
+def descendants(depths, index):
+    """The rows under row index in layer_rows order (depths: each row's depth): its children's,
+    and theirs, up to the next row as shallow as it."""
+    result = []
+    for i in range(index + 1, len(depths)):
+        if depths[i] <= depths[index]:
+            break
+        result.append(i)
+    return result
+
+
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
 EDITOR_CLASSES = {"GhostDummy"}  # Entities only the editor draws (KCD2's NPC pose mannequins)
 

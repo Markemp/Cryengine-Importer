@@ -23,7 +23,7 @@ from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, fl
                                               region_square, trs_matrix, use_instances)
 from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord, read_header
 from terrain_fixtures import header_bytes
-from io_cryengine_importer.placements import ParsedObject, layer_rows, with_archetype_models
+from io_cryengine_importer.placements import ParsedObject, descendants, layer_rows, with_archetype_models
 
 IDENTITY = (1.0, 0.0, 0.0, 0.0,
             0.0, 1.0, 0.0, 0.0,
@@ -264,6 +264,14 @@ class TestLayerRows(unittest.TestCase):
 
     def test_layers_placing_nothing_are_left_out(self):
         self.assertEqual([("main", 0, 3)], layer_rows({"main": None, "empty": None}, {"main": 3}))
+
+    def test_descendants_follow_a_row_until_one_as_shallow(self):
+        # Ticking a layer in the dialog ticks its children
+        depths = [0, 1, 2, 1, 0, 1]
+        self.assertEqual([1, 2, 3], descendants(depths, 0))
+        self.assertEqual([2], descendants(depths, 1))
+        self.assertEqual([], descendants(depths, 2))
+        self.assertEqual([5], descendants(depths, 4))
 
     def test_layers_leveldata_lacks_are_roots(self):
         # MWO's game-mode layers share id 0 and come only from the mission; names match in any case

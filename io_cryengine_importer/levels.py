@@ -28,9 +28,10 @@ import numpy as np
 from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat, weapons,
                vehicle_import)
 from .collections import _find_layer_collection
-from .placements import (Placement, flatten, in_region, placements_from_terrain, region_square, use_instances,
+from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
 from .prefabs import _make_light, override_mtl_path
+from .terrain_dat import BrushRecord
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
@@ -65,9 +66,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             report.fail(f"{level}: no terrain/terrain.dat in level.pak or terrain.pak")
             return None
         data = files.terrain
-        header = terrain_dat.read_header(data)
-        tables = terrain_dat.read_tables(data)
-        records = terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header), header.version)
+        header, tables, records = _terrain_objects(data)
         placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
         square = region_square(region_centre, region_radius, header)
         grids = _terrain_grids(data, tables, header, terrain_spacing, square) if terrain_spacing else None
@@ -301,6 +300,36 @@ def _grid_mesh(name, heights, holes, spacing, corner):
     mesh.polygons.foreach_set("loop_start", np.arange(0, loops.size, 4, dtype=np.int32))
     mesh.update(calc_edges=True)
     return mesh
+
+
+def _terrain_objects(data):
+    """terrain.dat's header, tables and object records."""
+    header = terrain_dat.read_header(data)
+    tables = terrain_dat.read_tables(data)
+    return header, tables, terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header), header.version)
+
+
+def layer_list(level_pak_path):
+    """The level dialog's layers: layer_rows over what the mission's entities and terrain.dat's
+    brushes place on each (a terrain.dat this can't read counts no brushes)."""
+    files = level_pak.open_level(level_pak_path)
+    counts = collections.Counter()
+
+    def count(objects):
+        for obj in objects:
+            if obj.layer:
+                counts[obj.layer] += 1
+            count(obj.children)
+
+    count(mission.parse_mission(files.mission) if files.mission else [])
+    if files.terrain is not None:
+        names = level_pak.layer_names(files.leveldata)
+        try:
+            records = _terrain_objects(files.terrain)[2]
+        except ValueError:
+            records = []
+        counts.update(names[r.layer] for r in records if isinstance(r, BrushRecord) and r.layer in names)
+    return layer_rows(level_pak.layer_parents(files.leveldata), counts)
 
 
 def _hidden_in_game(placement, prototype_for, proxies):

@@ -1,0 +1,389 @@
+"""Import a CryEngine level (level.pak + terrain.dat + mission) into Blender.
+
+Reads the level straight from its pak (level_pak.py), turns terrain.dat's
+brushes and vegetation and the mission's entities into placements
+(terrain_dat.py, mission.py, placements.py) and places them through the
+shared instancing backend (instancing.py).
+
+<level>
+  <level> Prototypes  (excluded)
+  Terrain             (the heightmap as a grid mesh, a 2 m "Terrain detail" mesh over the import
+                       region, and an Ocean plane if any terrain is below it)
+  Brushes
+  Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
+  Vegetation          (excluded)
+  Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
+  Entities
+    <layer>           (all but "main" excluded; lights go in their layer too)
+  Destroyed           (excluded: destructibles' destroyed models)
+  <level> Missing     (boxes for models with no .usda)
+"""
+
+import collections
+import os
+
+import bpy
+import numpy as np
+
+from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat, weapons,
+               vehicle_import)
+from .collections import _find_layer_collection
+from .placements import (Placement, flatten, in_region, placements_from_terrain, region_square, use_instances,
+                         with_archetype_models)
+from .prefabs import _make_light, override_mtl_path
+
+LEVEL_PREFIX = "%level%/"
+COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
+NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
+MAIN_LAYER = "main"                  # The base map; other layers are game modes
+NO_LAYER = "No Layer"
+PLACEHOLDER_MESH = "CryEngine placeholder"
+
+
+DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for an 8 km level
+
+
+def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, ground_cover=True, entities=True,
+                 terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None,
+                 characters=True):
+    """Import a level's terrain, terrain.dat brushes and vegetation and its mission
+    entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
+    'INSTANCES'; terrain_spacing in metres, or None for no terrain. A region_radius
+    above 0 imports only what lies in the square around region_centre (x, y), snapped
+    out to whole sectors, and adds full-resolution terrain there. characters False leaves
+    out the characters (.cdf) entities place. converter (a
+    command list) first converts the models whose .usda is missing or outdated,
+    unpacking the level's own brush/N.cgf from the pak. Returns the level name, or
+    None after report.fail()."""
+    level_dir = os.path.dirname(level_pak_path)
+    level = os.path.basename(level_dir)
+    try:
+        files = level_pak.open_level(level_pak_path)
+        if files.terrain is None:
+            report.fail(f"{level}: no terrain/terrain.dat in level.pak or terrain.pak")
+            return None
+        data = files.terrain
+        header = terrain_dat.read_header(data)
+        tables = terrain_dat.read_tables(data)
+        records = terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header), header.version)
+        placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
+        square = region_square(region_centre, region_radius, header)
+        grids = _terrain_grids(data, tables, header, terrain_spacing, square) if terrain_spacing else None
+        others = []
+        scripts, archetypes = {}, {}
+        if entities:
+            scripts, archetypes = vehicle_import.catalogue(basedir)  # Crysis 3's AI take their character from archetypes
+            entity_placements, others = flatten(with_archetype_models(mission.parse_mission(files.mission), archetypes))
+            placements += entity_placements
+        placements = [p for p in placements if in_region(p.matrix, square)]
+        others = [other for other in others if in_region(other[1], square)]
+        cover = _ground_cover(level_pak_path, tables, square) if ground_cover else []
+    except ValueError as e:
+        report.fail(f"{level}: {e}")
+        return None
+    if not vegetation:
+        placements = [p for p in placements if p.kind != "vegetation"]
+    if not characters:
+        placements = [p for p in placements if not instancing.is_character(p)]
+
+    def model_path(placement):
+        """The model's source path on disk (.cgf/.cga): the level's own under its folder."""
+        mesh = placement.mesh.replace("\\", "/")
+        if mesh.lower().startswith(LEVEL_PREFIX):
+            return os.path.normpath(os.path.join(level_dir, mesh[len(LEVEL_PREFIX):]))
+        return cry_converter.model_file(os.path.normpath(os.path.join(basedir, mesh)))
+
+    def usd_path(placement):
+        return cry_converter.existing_usda(model_path(placement))
+
+    vehicles = [other for other in others if vehicle_import.is_vehicle(other[0], scripts)]
+    others = [other for other in others if not vehicle_import.is_vehicle(other[0], scripts)]
+    vehicle_sources = vehicle_import.entity_sources([v[0] for v in vehicles], scripts, archetypes, basedir)
+    items = weapons.item_models(basedir) if any(p.equipment for p in placements) else {}
+    _convert_models(placements + [p for p, _ in cover], model_path, level_pak_path, level_dir, basedir, converter, report,
+                    extra=vehicle_sources, items=items)
+    vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
+
+    root = _new_collection(level, bpy.context.scene.collection)
+    prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
+    if grids is not None:
+        _add_terrain(*grids, header.ocean_level, root)
+    cache = {}
+
+    def prototype_for(placement):
+        if instancing.is_character(placement):
+            return None
+        return instancing.load_prototype(usd_path(placement), prototypes, cache,
+                                         override=override_mtl_path(placement.material), report=report)
+
+    place = instancing.place_instances if use_instances(mode, len(placements)) else instancing.place_objects
+    targets = {}  # collection -> placements, in creation order
+
+    def target(name, parent=root, exclude=False):
+        if name not in targets:
+            targets[name] = (_new_collection(name, parent, exclude=exclude), [])
+        return targets[name]
+
+    target("Brushes")
+    proxies = {}  # prototype -> is a collision proxy: one check per model, not per placement
+    for placement in placements:
+        if placement.kind == "vegetation":
+            target("Vegetation", exclude=True)[1].append(placement)
+        elif _hidden_in_game(placement, prototype_for, proxies):
+            target("Hidden In Game", exclude=True)[1].append(placement)
+        elif placement.kind == "brush":
+            target("Brushes")[1].append(placement)
+        elif placement.kind == "destroyed":
+            target("Destroyed", exclude=True)[1].append(placement)
+        else:
+            _layer_collection(target, placement.layer)[1].append(placement)
+    if others:
+        _add_lights_and_report_others(others, target, report)
+
+    # Vehicles and characters first: each is a USD import, which slows with every object already in the scene
+    for parsed, matrix, _ in vehicles:
+        root_object = vehicle_import.place_vehicle(parsed, matrix, scripts, archetypes,
+                                                   _layer_collection(target, parsed.layer)[0], basedir, report)
+        if root_object is not None:
+            report.add_imported(parsed.name)
+    missing = []
+    # Characters first: each is a USD import, which slows with every object already in the scene (6 s vs 0.2 s)
+    for collection, kind_placements in targets.values():
+        missing += instancing.place_characters([p for p in kind_placements if instancing.is_character(p)],
+                                               collection, basedir, report, items)[1]
+    for collection, kind_placements in targets.values():
+        models = [p for p in kind_placements if not instancing.is_character(p)]
+        if models:
+            missing += place(models, collection, prototype_for)[1]
+    if cover:
+        collection = _new_collection("Ground Cover", root, exclude=True)
+        for placement, (positions, matrices) in cover:
+            prototype = prototype_for(placement)
+            if prototype is None:
+                report.add_skipped(placement.name, f"ground cover model not found: {usd_path(placement)}")
+            else:
+                instancing.place_matrices(placement.name, positions, matrices, collection, prototype)
+                report.add_imported(placement.name)
+    skipped = set(map(id, missing))
+    for _, kind_placements in targets.values():
+        for placement in kind_placements:
+            if id(placement) not in skipped:
+                report.add_imported(placement.name)
+    _add_placeholders(missing, root, level, usd_path, report)
+    return level
+
+
+def _ground_cover(level_pak_path, tables, square):
+    """[(placement naming the model, (positions, matrices))] per vegetation type of the
+    level's merged mesh sectors (Crysis 3's grass), only what lies in square."""
+    sectors = level_pak.read_matching(level_pak_path, lambda name: name.startswith(merged_meshes.FOLDER + "sector_"))
+    cover = []
+    for index, arrays in sorted(merged_meshes.read_sectors(sectors.values(), square).items()):
+        if index >= len(tables.vegetation):
+            raise ValueError(f"ground cover vegetation {index} is past its table ({len(tables.vegetation)} entries)")
+        mesh = tables.vegetation[index]
+        name = os.path.splitext(os.path.basename(mesh.replace("\\", "/")))[0]
+        cover.append((Placement(mesh=mesh, matrix=(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0), kind="ground cover", name=name),
+                      arrays))
+    return cover
+
+
+def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report, extra=(), items=None):
+    """Convert the placed models whose .usda is missing or outdated, in one converter
+    run, first unpacking the level's own models from the pak (see
+    conversion.convert_models). Failures import with their old .usda, or as boxes."""
+    sources = {}
+    for placement in placements:
+        if instancing.is_character(placement):  # Converted as the models it's built from
+            for path in instancing.character_sources(placement.mesh.replace("\\", "/"), basedir,
+                                                     instancing.character_bindings(placement, basedir, items or {})):
+                sources.setdefault(path, os.path.relpath(path, basedir).replace("\\", "/"))
+        else:
+            sources.setdefault(model_path(placement), placement.mesh.replace("\\", "/"))
+    for path in extra:
+        sources.setdefault(path, os.path.relpath(path, basedir).replace("\\", "/"))
+    if converter:
+        level_only = [os.path.relpath(path, level_dir) for path, mesh in sources.items()
+                      if mesh.lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path)]
+        level_pak.extract_entries(level_pak_path, level_only, level_dir)
+    def needs_converting(path):
+        usda = cry_converter.usda_path(path)
+        if sources[path].lower().startswith(LEVEL_PREFIX) and not os.path.isfile(path):
+            return not os.path.isfile(usda)  # Still in the pak (only unpacked with a converter)
+        return cry_converter.conversion_reason(path, usda) is not None
+
+    conversion.convert_models([path for path in sources if needs_converting(path)], basedir, converter, report)
+
+
+def _terrain_grids(data, tables, header, spacing, square):
+    """([(name, heights, holes, spacing, corner)], (heights, holes, spacing)): the
+    terrain meshes' grids, and the whole level's (before any cut) for the ocean check.
+    The meshes are the level at spacing and, with an import region coarser than the
+    heightmap, the region at the heightmap's own resolution, cut out of the first."""
+    leaves = terrain_dat.read_leaves(data, tables.end, header)
+    heights, holes = terrain.height_grid(leaves, header, spacing)
+    whole = (heights, holes, spacing)
+    if square is None or spacing <= header.unit_size:
+        return [("Terrain", heights, holes, spacing, (0, 0))], whole
+    fine = header.unit_size
+    detail, detail_holes = terrain.height_grid(leaves, header, fine, area=square)
+    _follow_coarse_border(detail, int(round(spacing / fine)))
+    x0, y0, x1, y1 = (int(round(v / spacing)) for v in square)
+    cut = holes.copy()
+    cut[x0 + 1:x1, y0 + 1:y1] = True  # Every coarse quad inside the region touches one of these
+    return [("Terrain", heights, cut, spacing, (0, 0)), ("Terrain detail", detail, detail_holes, fine, square[:2])], whole
+
+
+def _follow_coarse_border(heights, ratio):
+    """Make the detail grid's border a straight line between every ratio-th point, as
+    the coarse mesh's edges are, so the two meshes meet without cracks."""
+    for edge in (heights[0, :], heights[-1, :], heights[:, 0], heights[:, -1]):
+        steps = np.arange(len(edge))
+        edge[:] = np.interp(steps, steps[::ratio], edge[::ratio])
+
+
+def _add_terrain(grids, whole, ocean_level, root):
+    """A Terrain collection with each grid as a mesh (quads touching a hole dropped)
+    and, if some terrain is below the ocean level, a flat Ocean plane over the whole
+    level. Nothing if the terrain is all holes."""
+    meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
+              for name, heights, holes, spacing, corner in grids]
+    meshes = [(name, mesh) for name, mesh in meshes if mesh is not None]
+    if not meshes:
+        return
+    collection = _new_collection("Terrain", root)
+    for name, mesh in meshes:
+        collection.objects.link(bpy.data.objects.new(name, mesh))
+
+    heights, holes, spacing = whole
+    if (heights[~holes] < ocean_level).any():
+        extent = (heights.shape[0] - 1) * spacing
+        water = bpy.data.meshes.new("Ocean")
+        water.from_pydata([(0, 0, 0), (extent, 0, 0), (extent, extent, 0), (0, extent, 0)], [], [(0, 1, 2, 3)])
+        ocean = bpy.data.objects.new("Ocean", water)
+        ocean.location.z = ocean_level
+        collection.objects.link(ocean)
+
+
+def _grid_mesh(name, heights, holes, spacing, corner):
+    """The grid as a quad mesh from corner (x, y), written with foreach_set; quads
+    touching a hole are dropped. None if none are left."""
+    ny = heights.shape[1]
+    quad_holes = holes[:-1, :-1] | holes[1:, :-1] | holes[1:, 1:] | holes[:-1, 1:]
+    i, j = np.nonzero(~quad_holes)
+    if not len(i):
+        return None
+    # Each quad (i, j)-(i+1, j)-(i+1, j+1)-(i, j+1): counter-clockwise seen from above
+    quads = np.stack([i * ny + j, (i + 1) * ny + j, (i + 1) * ny + j + 1, i * ny + j + 1], axis=1)
+    used, loops = np.unique(quads, return_inverse=True)
+    x, y = np.divmod(used, ny)
+    co = np.stack([corner[0] + x * spacing, corner[1] + y * spacing, heights.ravel()[used]], axis=1)
+
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(used))
+    mesh.vertices.foreach_set("co", co.astype(np.float32).ravel())
+    mesh.loops.add(loops.size)
+    mesh.loops.foreach_set("vertex_index", loops.astype(np.int32).ravel())
+    mesh.polygons.add(len(quads))
+    mesh.polygons.foreach_set("loop_start", np.arange(0, loops.size, 4, dtype=np.int32))
+    mesh.update(calc_edges=True)
+    return mesh
+
+
+def _layer_collection(target, layer):
+    entities = target("Entities")[0]
+    name = layer or NO_LAYER
+    return target(name, entities, exclude=name.lower() != MAIN_LAYER)
+
+
+def _hidden_in_game(placement, prototype_for, proxies):
+    """Editor helpers and invisible volumes: HiddenInGame entities, models drawn with
+    the editor's nodraw material, and collision proxies (proxies caches them by prototype)."""
+    if placement.hidden:
+        return True
+    material = (placement.material or "").replace("\\", "/")
+    if material.rsplit("/", 1)[-1].lower() == NODRAW:
+        return True
+    if placement.kind == "vegetation":
+        return False
+    prototype = prototype_for(placement)
+    if prototype not in proxies:
+        proxies[prototype] = _is_collision_proxy(prototype)
+    return proxies[prototype]
+
+
+def _add_lights_and_report_others(others, target, report):
+    """Lights (not ambient ones) into their layer's collection; one report line per
+    class of entity without a model."""
+    skipped = collections.Counter()
+    ambient = 0
+    for obj, world, _ in others:
+        if obj.type != "Entity":
+            continue
+        if obj.entity_class != "Light" or obj.hidden_in_game:
+            skipped[obj.entity_class] += 1
+            continue
+        options = obj.properties.get("Options")
+        if isinstance(options, dict) and options.get("bAmbientLight") == "1":
+            ambient += 1
+            continue
+        light = _make_light(obj, _layer_collection(target, obj.layer)[0], report)
+        light.matrix_world = instancing.to_matrix(world)
+    if ambient:
+        report.add_skipped("Light", f"{ambient} ambient light{'s' if ambient != 1 else ''} (bAmbientLight) "
+                                    f"not imported: CryEngine's stand-in for bounce lighting")
+    for entity_class, count in sorted(skipped.items(), key=lambda item: str(item[0])):
+        report.add_skipped(entity_class, f"{count} entit{'ies' if count != 1 else 'y'} without a model")
+
+
+def _is_collision_proxy(prototype):
+    """True if every material the converter tagged on the prototype's meshes comes
+    from a collision_proxy .mtl: invisible in game, so imported hidden."""
+    if prototype is None:
+        return False
+    meshes = [o for o in (prototype, *prototype.children_recursive) if o.type == 'MESH']
+    mtls = [slot.get("mtl", "") for o in meshes for slot in o.get("cryengine_slots", ())]
+    return bool(mtls) and all(COLLISION_PROXY in mtl.lower() for mtl in mtls)
+
+
+def _add_placeholders(missing, root, level, usd_path, report):
+    """A wireframe box per placement whose model has no .usda (from its world AABB),
+    and one report line per model."""
+    if not missing:
+        return
+    collection = _new_collection(f"{level} Missing", root)
+    mesh = bpy.data.meshes.get(PLACEHOLDER_MESH) or _unit_cube()
+    for placement in missing:
+        if placement.bounds is None:
+            continue
+        low, high = placement.bounds[:3], placement.bounds[3:]
+        box = bpy.data.objects.new(placement.name, mesh)
+        box.display_type = 'WIRE'
+        box.location = [(a + b) / 2 for a, b in zip(low, high)]
+        box.scale = [max(b - a, 0.01) for a, b in zip(low, high)]
+        collection.objects.link(box)
+    by_mesh = collections.defaultdict(list)
+    for placement in missing:
+        by_mesh[placement.mesh].append(placement)
+    for mesh_path, group in by_mesh.items():
+        count = len(group)
+        report.add_skipped(group[0].name, f"no .usda for {mesh_path} ({usd_path(group[0])}); "
+                                          f"{count} placement{'s' if count != 1 else ''} shown as boxes")
+
+
+def _unit_cube():
+    mesh = bpy.data.meshes.new(PLACEHOLDER_MESH)
+    corners = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    mesh.from_pydata(corners, [], faces)
+    return mesh
+
+
+def _new_collection(name, parent, exclude=False):
+    collection = bpy.data.collections.new(name)
+    parent.children.link(collection)
+    if exclude:
+        layer = _find_layer_collection(bpy.context.view_layer.layer_collection, collection.name)
+        if layer is not None:
+            layer.exclude = True
+    return collection

@@ -1,0 +1,502 @@
+"""Blender-side tests for Illum materials (materials.py): blend layers and KCD2 clothing. Run inside Blender:
+    blender -b --factory-startup --python-exit-code 1 --python test_materials_blender.py
+Fixtures: an MWO-like snow wall .mtl in a temp game folder; no game data needed.
+"""
+
+import math
+import os
+import struct
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+import bpy
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from io_cryengine_importer import clothing_materials, constants, materials, wardrobe
+from io_cryengine_importer.import_report import ImportReport
+
+
+def wall(shader="Illum", flags="%BLENDLAYER%BLENDLAYER_BLENDALONGZ"):
+    """militarizedzone_wall_a_snow's concrete: a second (snow) layer in Custom, its normals in [1] Custom."""
+    return ET.fromstring(f"""<Material Name="concrete" Shader="{shader}" StringGenMask="{flags}"><Textures>
+  <Texture Map="Diffuse" File="objects/wall/concrete_dff.tif"/>
+  <Texture Map="Bumpmap" File="objects/wall/concrete_ddn.tif"/>
+  <Texture Map="Custom" File="objects/ice/snow_sdf.tif"/>
+  <Texture Map="[1] Custom" File="objects/ice/snow_ddn.tif"/>
+ </Textures><PublicParams BlendFactor="8" BlendFalloff="32" BlendLayer2Tiling="2"/></Material>""")
+
+
+class TestMonitor(unittest.TestCase):
+    """Monitor (Crysis 3 screens, MWO neon signs): the diffuse image as is, lit from within."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        path = os.path.join(self.folder.name, "objects/props/chair_display.dds")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_the_screen_shows_its_image_with_emission_strength_one(self):
+        xml = ET.fromstring("""<Material Name="display" Shader="Monitor" Diffuse="0.46,0.46,0.46" GlowAmount="2">
+ <Textures><Texture Map="Diffuse" File="objects/props/chair_display.tif"/></Textures></Material>""")
+        material = bpy.data.materials.new("display")
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/props/chair.mtl", ".dds"))
+        bsdf = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        image = bsdf.inputs['Emission Color'].links[0].from_node
+        self.assertEqual("chair_display.dds", os.path.basename(image.image.filepath))
+        self.assertEqual(image, bsdf.inputs['Base Color'].links[0].from_node)
+        self.assertEqual(1.0, bsdf.inputs['Emission Strength'].default_value)
+
+
+class TestTextureAlpha(unittest.TestCase):
+    """Cryengine textures' alpha is data (gloss, glow, a cut-out), never colour coverage: Blender's default
+    premultiplies it, and the old Marauder's diffuse (alpha 0 everywhere) rendered black, paint and camos too."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        with open(os.path.join(self.folder.name, "objects", "body_dif.dds"), "w") as f:
+            f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_textures_are_channel_packed(self):
+        tree = bpy.data.materials.new("body").node_tree
+        node = materials.create_image_texture_node(tree, os.path.join(self.folder.name, "objects", "body_dif.tif"), ".dds")
+        self.assertEqual("CHANNEL_PACKED", node.image.alpha_mode)
+
+
+class TestWholeFirstPiece(unittest.TestCase):
+    """Crysis 3's engine defaults (textures/defaults/black.dds) are so small that the split file's
+    first piece (black.dds.0) holds all of it, and no .dds exists."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "textures", "defaults"))
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def load(self, *pieces):
+        for piece in pieces:
+            with open(os.path.join(self.folder.name, "textures", "defaults", piece), "w") as f:
+                f.write("dds")
+        tree = bpy.data.materials.new("glass").node_tree
+        return os.path.basename(materials.create_image_texture_node(tree, "textures/defaults/black.dds", ".dds").image.filepath)
+
+    def test_a_lone_first_piece_is_the_texture(self):
+        self.assertEqual("black.dds.0", self.load("black.dds.0"))
+
+    def test_not_when_the_texture_is_split_over_more(self):
+        # The mips are elsewhere: the converter combines those (-ut)
+        self.assertNotEqual("black.dds.0", self.load("black.dds.0", "black.dds.1"))
+
+
+class TestBlendLayer(unittest.TestCase):
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        for name in ("objects/wall/concrete_dff", "objects/wall/concrete_ddn", "objects/ice/snow_sdf", "objects/ice/snow_ddn"):
+            path = os.path.join(self.folder.name, name + ".dds")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def build(self, xml):
+        material = bpy.data.materials.new("wall")
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/wall/wall_snow.mtl", ".dds"))
+        return material
+
+    def images(self, material):
+        return sorted(os.path.basename(n.image.filepath) for n in material.node_tree.nodes if n.type == 'TEX_IMAGE')
+
+    def blend(self, material):
+        return next((n for n in material.node_tree.nodes if n.type == 'GROUP' and n.node_tree.name == "CryEngine Blend Layer"),
+                    None)
+
+    def test_the_second_layers_maps_are_used(self):
+        self.assertEqual(["concrete_ddn.dds", "concrete_dff.dds", "snow_ddn.dds", "snow_sdf.dds"], self.images(self.build(wall())))
+
+    def test_one_shared_group_blends_by_vertex_alpha_with_the_mtls_settings(self):
+        group = self.blend(self.build(wall()))
+        self.assertEqual("displayOpacity", group.inputs["Mask"].links[0].from_node.attribute_name)
+        self.assertEqual((8.0, 32.0, 1.0), tuple(group.inputs[k].default_value for k in ("Factor", "Falloff", "Along Z")))
+
+    def test_without_blend_along_z_the_surfaces_facing_doesnt_count(self):
+        self.assertEqual(0.0, self.blend(self.build(wall(flags="%BLENDLAYER"))).inputs["Along Z"].default_value)
+
+    def test_the_second_layer_is_tiled(self):
+        mapping = [n for n in self.build(wall()).node_tree.nodes if n.type == 'MAPPING']
+        self.assertEqual([(2.0, 2.0, 2.0)], [tuple(m.inputs["Scale"].default_value) for m in mapping])
+
+    def test_a_mechs_blend_layer_is_left_out(self):
+        # The Mech shader's is a runtime damage/dirt layer, not a second surface
+        material = self.build(wall(shader="Mech", flags="%BLENDLAYER"))
+        self.assertIsNone(self.blend(material))
+        self.assertNotIn("snow_sdf.dds", self.images(material))
+
+
+ATLAS = "EngineAssets/Textures/MaterialAtlas/"
+CLOTHING_MTL = """<Material Shader="Illum" StringGenMask="%CLOTHING_SYSTEM%NORMAL_MAP%SPECULAR_MAP"><Textures>
+  <Texture Map="Diffuse" File="objects/coat/coat_diff.tif"/>
+  <Texture Map="Bumpmap" File="objects/coat/coat_ddna.tif"/>
+  <Texture Map="Detail" File="objects/coat/coat_id.tif"/>
+ </Textures><PublicParams MacroDiffuseScale="1.47" MacroBumpScale="1.6"/>
+ <FeatureSlots Slot02="BeltBase" Slot05="CoatBase" Slot07="Missing"/></Material>"""
+WOOL = clothing_materials.Tint(31, 245.0, 0.1, 1.5, (0.09, 0.09, 0.09), 1.0, (30.0, 22.5), 90.0, (0.25, 0.0))
+LEATHER = clothing_materials.Tint(1, 348.0, 1.54, 0.75, (0.04, 0.04, 0.04), 0.5, (10.0, 10.0), 0.0, (0.0, 0.0))
+
+
+def car(flags="%DIRTLAYER%GLOSS_MAP", shader="Illum"):
+    """civil_car_a_red's body: its paint is the dirt layer, Custom being the diffuse again, DirtTint the colour."""
+    return ET.fromstring(f"""<Material Name="body" Shader="{shader}" StringGenMask="{flags}" Diffuse="0.5,0.5,0.5"><Textures>
+  <Texture Map="Diffuse" File="objects/car/car_diff.tif"/>
+  <Texture Map="Specular" File="objects/car/car_spec.tif"/>
+  <Texture Map="Custom" File="objects/car/car_diff.tif"/>
+ </Textures><PublicParams DirtTint="0.16,0.1,0.1" DirtStrength="1" DirtMapAlphaInfluence="0" DirtTiling="2"
+  DirtGlossFactor="0.5"/></Material>""")
+
+
+class TestDirtLayer(unittest.TestCase):
+    """Illum's dirt layer (%DIRTLAYER; Crysis 3 paints its cars with it), the game's own maths
+    (CommonZPass.cfi): diffuse = lerp(diffuse map, Custom × DirtTint, blend) × Diffuse, specular colour ×
+    lerp(1, DirtGlossFactor, blend), blend = DirtStrength × lerp(1, Custom alpha, DirtMapAlphaInfluence) × (1 − vertex alpha)."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "objects", "car"))
+        for name in ("car_diff", "car_spec"):
+            with open(os.path.join(self.folder.name, "objects", "car", name + ".dds"), "w") as f:
+                f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def build(self, xml):
+        material = bpy.data.materials.new("car")
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/car/car_red.mtl", ".dds"))
+        return material
+
+    def dirt(self, material):
+        return next((n for n in material.node_tree.nodes if n.type == 'GROUP' and n.node_tree.name == "CryEngine Dirt Layer"),
+                    None)
+
+    def test_one_shared_group_with_the_mtls_settings_masked_by_vertex_alpha(self):
+        group = self.dirt(self.build(car()))
+        self.assertEqual("displayOpacity", group.inputs["Mask"].links[0].from_node.attribute_name)
+        self.assertEqual((0.16, 0.1, 0.1), tuple(round(v, 3) for v in group.inputs["Tint"].default_value[:3]))
+        self.assertEqual((1.0, 0.0, 0.5), tuple(round(group.inputs[k].default_value, 3)
+                                                for k in ("Strength", "Alpha Influence", "Gloss Factor")))
+
+    def test_it_colours_the_diffuse_map_before_the_diffuse_tint_and_scales_the_specular(self):
+        material = self.build(car())
+        group = self.dirt(material)
+        bsdf = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        tint = bsdf.inputs["Base Color"].links[0].from_node
+        self.assertEqual(("MULTIPLY", group), (tint.blend_type, tint.inputs[6].links[0].from_node))
+        self.assertEqual((0.5, 0.5, 0.5), tuple(tint.inputs[7].default_value[:3]))
+        specular = next(n for n in material.node_tree.nodes if n.type == 'GROUP' and n.node_tree.name == materials.specular_group().name)
+        scale = specular.inputs[0].links[0].from_node
+        self.assertEqual((group, "Specular Scale"), (scale.inputs["Scale"].links[0].from_node, scale.inputs["Scale"].links[0].from_socket.name))
+
+    def test_the_dirt_map_is_tiled(self):
+        image = group_input = self.dirt(self.build(car())).inputs["Dirt"].links[0].from_node
+        mapping = image.inputs["Vector"].links[0].from_node
+        self.assertEqual((2.0, 2.0, 2.0), tuple(mapping.inputs["Scale"].default_value))
+
+    def test_only_illum_with_the_flag(self):
+        self.assertIsNone(self.dirt(self.build(car(flags="%GLOSS_MAP"))))
+
+
+class TestOpacity(unittest.TestCase):
+    """An Illum material with Opacity below 1 is alpha-blended in the game, alpha = diffuse alpha ×
+    Opacity (CommonZPass.cfi): glass, decals, signs. Where the diffuse alpha is gloss, Opacity alone."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        os.makedirs(os.path.join(self.folder.name, "objects"))
+        with open(os.path.join(self.folder.name, "objects", "decal.dds"), "w") as f:
+            f.write("dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def build(self, opacity="0.85", flags="", shader="Illum", alpha_test="0"):
+        xml = ET.fromstring(f'<Material Name="glass" Shader="{shader}" StringGenMask="{flags}" Opacity="{opacity}" '
+                            f'AlphaTest="{alpha_test}"><Textures>'
+                            '<Texture Map="Diffuse" File="objects/decal.tif"/></Textures></Material>')
+        material = bpy.data.materials.new("glass")
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/car.mtl", ".dds"))
+        return material, next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+
+    def test_blended_by_diffuse_alpha_times_opacity(self):
+        material, bsdf = self.build()
+        self.assertEqual('BLENDED', material.surface_render_method)
+        times = bsdf.inputs["Alpha"].links[0].from_node
+        self.assertEqual("MULTIPLY", times.operation)
+        self.assertEqual(("Alpha", 0.85), (times.inputs[0].links[0].from_socket.name, round(times.inputs[1].default_value, 3)))
+
+    def test_opacity_alone_where_the_diffuse_alpha_is_gloss(self):
+        material, bsdf = self.build(flags="%GLOSS_DIFFUSEALPHA")
+        self.assertEqual((False, 0.85), (bsdf.inputs["Alpha"].is_linked, round(bsdf.inputs["Alpha"].default_value, 3)))
+
+    def test_opaque_at_1(self):
+        material, bsdf = self.build(opacity="1")
+        self.assertEqual((False, 1.0), (bsdf.inputs["Alpha"].is_linked, bsdf.inputs["Alpha"].default_value))
+        self.assertNotEqual('BLENDED', material.surface_render_method)
+
+
+class TestAlphaTest(TestOpacity):
+    """Illum's AlphaTest throws away pixels whose diffuse alpha is below it (shadeLib.cfi:
+    clip(alpha - AlphaTest)): fences, grates, wires stay opaque where they're kept."""
+    def cut(self, socket):
+        node = socket.links[0].from_node
+        self.assertEqual("GREATER_THAN", node.operation)
+        return node.inputs[0].links[0].from_socket.name, round(node.inputs[1].default_value, 3)
+
+    def test_cut_by_diffuse_alpha(self):
+        material, bsdf = self.build(opacity="1", alpha_test="0.3")
+        self.assertEqual(("Alpha", 0.3), self.cut(bsdf.inputs["Alpha"]))
+        self.assertNotEqual('BLENDED', material.surface_render_method)
+
+    def test_cut_even_where_the_diffuse_alpha_is_gloss(self):
+        material, bsdf = self.build(opacity="1", alpha_test="0.3", flags="%GLOSS_DIFFUSEALPHA")
+        self.assertEqual(("Alpha", 0.3), self.cut(bsdf.inputs["Alpha"]))
+
+    def test_cut_then_blended_by_opacity(self):
+        material, bsdf = self.build(opacity="0.85", alpha_test="0.3")
+        self.assertEqual('BLENDED', material.surface_render_method)
+        times = bsdf.inputs["Alpha"].links[0].from_node
+        self.assertEqual("MULTIPLY", times.operation)
+        self.assertEqual(("Alpha", 0.3), self.cut(times.inputs[0]))
+        self.assertEqual("MULTIPLY", times.inputs[1].links[0].from_node.operation)
+
+
+class TestClothing(unittest.TestCase):
+    """A KCD2 clothing-system piece: regions numbered by vertex colour or its _id map, each an atlas material."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        for name in ("objects/coat/coat_diff", "objects/coat/coat_ddna", "objects/coat/coat_ddna_gloss", "objects/coat/coat_id"):
+            self.write(name + ".dds")
+        for kind, suffix in (("Diffuse", "diff"), ("Normal", "ddna"), ("Specular", "spec")):
+            for layer in ("031_wool", "001_leather"):
+                self.write(f"{ATLAS}{kind}/{layer}_{suffix}.dds")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def write(self, name):
+        path = os.path.join(self.folder.name, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("dds")
+
+    def build(self, regions=None):
+        material = bpy.data.materials.new("coat")
+        xml = ET.fromstring(CLOTHING_MTL)
+        materials.build_clothing(material, materials.read_material(xml, "objects/coat/coat.mtl"),
+                                 clothing_materials.clothing_mtl(xml), regions or {5: WOOL, 2: LEATHER},
+                                 self.folder.name, ".dds")
+        return material
+
+    def nodes(self, material, kind):
+        return [n for n in material.node_tree.nodes if n.type == kind]
+
+    def images(self, material):
+        return sorted(os.path.basename(n.image.filepath) for n in self.nodes(material, 'TEX_IMAGE'))
+
+    def test_each_region_uses_its_atlas_layer_and_the_pieces_own_maps(self):
+        self.assertEqual(["001_leather_ddna.dds", "001_leather_diff.dds", "001_leather_spec.dds",
+                          "031_wool_ddna.dds", "031_wool_diff.dds", "031_wool_spec.dds",
+                          "coat_ddna.dds", "coat_ddna_gloss.dds", "coat_diff.dds", "coat_id.dds"], self.images(self.build()))
+
+    def test_without_its_atlas_gloss_smoothness_is_the_features_times_an_assumed_one(self):
+        # DDS-Unsplitter before 1.3.0 drops the gloss attached to each atlas _ddna
+        values = {round(n.inputs[3].default_value, 4) for n in self.nodes(self.build({5: WOOL}), 'MIX') if n.data_type == 'FLOAT'}
+        self.assertIn(round(WOOL.smoothness * materials.ATLAS_SMOOTHNESS, 4), values)
+
+    def test_smoothness_is_the_features_times_its_atlas_gloss(self):
+        self.write(f"{ATLAS}Normal/031_wool_ddna_gloss.dds")
+        material = self.build({5: WOOL})
+        gloss = next(n for n in self.nodes(material, 'TEX_IMAGE') if n.image.filepath.endswith("031_wool_ddna_gloss.dds"))
+        self.assertEqual('Non-Color', gloss.image.colorspace_settings.name)
+        scaled = next(link.to_node for link in material.node_tree.links if link.from_node == gloss)
+        self.assertEqual(('MATH', 'MULTIPLY'), (scaled.type, scaled.operation))
+        self.assertAlmostEqual(WOOL.smoothness, scaled.inputs[1].default_value, places=5)
+        self.assertEqual(gloss.inputs['Vector'].links[0].from_node.type, 'MAPPING')  # tiled like the region's other maps
+
+    def test_a_regions_atlas_is_tiled_rotated_and_offset(self):
+        mappings = {tuple(round(v, 3) for v in m.inputs["Scale"].default_value): m for m in self.nodes(self.build(), 'MAPPING')}
+        wool = mappings[(30.0, 22.5, 1.0)]
+        self.assertAlmostEqual(math.radians(90), wool.inputs["Rotation"].default_value[2], places=5)
+        self.assertEqual((0.25, 0.0), tuple(wool.inputs["Location"].default_value)[:2])
+        self.assertIn((10.0, 10.0, 1.0), mappings)
+
+    def test_its_colour_is_the_games_hsv_matrix(self):
+        rows = {tuple(round(v, 4) for v in n.inputs[1].default_value) for n in self.nodes(self.build(), 'VECT_MATH')
+                if n.operation == 'DOT_PRODUCT'}
+        for row in clothing_materials.hsv_matrix(245.0, 0.1, 1.5) + clothing_materials.hsv_matrix(348.0, 1.54, 0.75):
+            self.assertIn(tuple(round(v, 4) for v in row), rows)
+
+    def alpha(self, material):
+        bsdf = self.nodes(material, 'BSDF_PRINCIPLED')[0]
+        return bsdf.inputs['Alpha']
+
+    def test_without_alpha_tests_alpha_is_left_alone(self):
+        self.assertFalse(self.alpha(self.build()).is_linked)
+
+    def test_a_feature_alpha_test_of_one_or_more_hides_its_region(self):
+        material = self.build({5: WOOL, 2: LEATHER._replace(alpha_test=2.0)})
+        self.assertTrue(self.alpha(material).is_linked)
+        self.assertIn(0.0, [n.inputs[3].default_value for n in self.nodes(material, 'MIX') if n.data_type == 'FLOAT'
+                            and n.inputs[0].is_linked and not n.inputs[3].is_linked])
+
+    def test_a_feature_alpha_test_below_one_cuts_out_its_atlas_alpha(self):
+        material = self.build({5: WOOL._replace(alpha_test=0.35)})
+        diffuse = next(n for n in self.nodes(material, 'TEX_IMAGE') if n.image.filepath.endswith("031_wool_diff.dds"))
+        cut = next(link.to_node for link in material.node_tree.links if link.from_socket == diffuse.outputs['Alpha'])
+        self.assertEqual(('MATH', 'GREATER_THAN'), (cut.type, cut.operation))
+        self.assertAlmostEqual(0.35, cut.inputs[1].default_value, places=5)
+        self.assertTrue(self.alpha(material).is_linked)
+
+    def test_regions_are_picked_by_number(self):
+        compared = sorted(n.inputs[1].default_value for n in self.nodes(self.build(), 'MATH') if n.operation == 'COMPARE')
+        self.assertEqual([2.0, 5.0], compared)  # One mask per region, for all its maps
+
+    def test_the_region_number_comes_from_vertex_colour_and_the_id_map(self):
+        material = self.build()
+        self.assertEqual(["displayColor"], [n.attribute_name for n in self.nodes(material, 'ATTRIBUTE')])
+        self.assertEqual('Closest', next(n for n in self.nodes(material, 'TEX_IMAGE') if "coat_id" in n.image.filepath).interpolation)
+
+    def test_without_an_id_map_only_vertex_colour_counts(self):
+        material = bpy.data.materials.new("plain")
+        xml = ET.fromstring(CLOTHING_MTL.replace('<Texture Map="Detail" File="objects/coat/coat_id.tif"/>', ""))
+        materials.build_clothing(material, materials.read_material(xml, "objects/coat/coat.mtl"),
+                                 clothing_materials.clothing_mtl(xml), {5: WOOL}, self.folder.name, ".dds")
+        self.assertNotIn("coat_id.dds", self.images(material))
+
+
+SNORM_FIXER = """import struct, sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(128)
+    f.write(struct.pack("<I", 83))
+"""
+
+
+class TestDress(TestClothing):
+    """A worn piece's clothing-system slots get its regions' materials."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.folder.name, "objects/coat/coat.mtl"), "w") as f:
+            f.write(CLOTHING_MTL)
+        self.mesh = bpy.data.objects.new("coat", bpy.data.meshes.new("coat"))
+        own = bpy.data.materials.new("coat_mtl_coat")
+        own["cryengine_mtl"] = "objects/coat/coat.mtl"
+        self.mesh.data.materials.append(own)
+        self.features = {"CoatBase": wardrobe.Feature("Wool", (2.0, 2.0), (0.0, 0.0), 0.0),
+                         "BeltBase": wardrobe.Feature("Gone", (1.0, 1.0), (0.0, 0.0), 0.0)}
+        self.report = ImportReport()
+
+    def dress(self, command=None):
+        materials.dress([self.mesh], "Coat_m01", self.features, {"Wool": WOOL}, self.folder.name, command, self.report)
+
+    def test_slots_get_the_pieces_material(self):
+        self.dress()
+        material = self.mesh.data.materials[0]
+        self.assertEqual("coat_mtl_coat (Coat_m01)", material.name)
+        self.assertEqual("objects/coat/coat.mtl", material["cryengine_mtl"])
+        self.assertIn("031_wool_diff.dds", self.images(material))
+
+    def test_features_without_a_known_material_are_reported(self):
+        self.dress()
+        self.assertTrue(any("BeltBase" in w and "Missing" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_textures_blender_cant_read_go_through_dds_unsplitter(self):
+        snorm = os.path.join(self.folder.name, ATLAS + "Normal/031_wool_ddna.dds")
+        with open(snorm, "wb") as f:
+            f.write(b"DDS " + bytes(80) + b"DX10" + bytes(40) + struct.pack("<I", 84) + bytes(16))
+        fixer = os.path.join(self.folder.name, "fixer.py")
+        with open(fixer, "w") as f:
+            f.write(SNORM_FIXER)
+        self.dress([sys.executable, fixer])
+        with open(snorm, "rb") as f:
+            self.assertEqual(83, struct.unpack("<I", f.read()[128:132])[0])
+
+    def test_without_dds_unsplitter_the_report_says_where_to_get_it(self):
+        snorm = os.path.join(self.folder.name, ATLAS + "Normal/031_wool_ddna.dds")
+        with open(snorm, "wb") as f:
+            f.write(b"DDS " + bytes(80) + b"DX10" + bytes(40) + struct.pack("<I", 84) + bytes(16))
+        self.dress(None)
+        self.assertTrue(any("github.com/Markemp/DDS-Unsplitter" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_other_mtls_are_left_alone(self):
+        with open(os.path.join(self.folder.name, "objects/coat/coat.mtl"), "w") as f:
+            f.write('<Material Shader="Illum" StringGenMask="%NORMAL_MAP"/>')
+        self.dress()
+        self.assertEqual("coat_mtl_coat", self.mesh.data.materials[0].name)
+
+
+class TestTint(unittest.TestCase):
+    """A hair colour: a copy of each material, its base colour multiplied by the colour."""
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.material = bpy.data.materials.new("hair_mtl_haircap")
+        self.material.use_nodes = True
+        tree = self.material.node_tree
+        self.image = tree.nodes.new('ShaderNodeTexImage')
+        tree.links.new(self.image.outputs['Color'], self.bsdf(self.material).inputs['Base Color'])
+        self.meshes = []
+        for name in ("hair", "other_hair"):
+            mesh = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+            mesh.data.materials.append(self.material)
+            self.meshes.append(mesh)
+
+    @staticmethod
+    def bsdf(material):
+        return next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+
+    def test_the_meshes_get_a_tinted_copy(self):
+        materials.tint(self.meshes, "#14100C")
+        copy = self.meshes[0].material_slots[0].material
+        self.assertEqual("hair_mtl_haircap (#14100C)", copy.name)
+        self.assertIs(copy, self.meshes[1].material_slots[0].material)
+        mix = self.bsdf(copy).inputs['Base Color'].links[0].from_node
+        self.assertEqual(('MIX', 'MULTIPLY'), (mix.type, mix.blend_type))
+        self.assertEqual('TEX_IMAGE', mix.inputs[6].links[0].from_node.type)
+        expected = [materials._srgb_to_linear(v / 255) for v in (0x14, 0x10, 0x0C)]
+        for a, b in zip(mix.inputs[7].default_value[:3], expected):
+            self.assertAlmostEqual(a, b, places=5)
+
+    def test_the_original_is_left_alone(self):
+        materials.tint(self.meshes, "#14100C")
+        self.assertEqual('TEX_IMAGE', self.bsdf(self.material).inputs['Base Color'].links[0].from_node.type)
+
+    def test_tinting_again_reuses_the_copy(self):
+        materials.tint(self.meshes[:1], "#14100C")
+        materials.tint(self.meshes[1:], "#14100C")
+        self.assertEqual(2, len(bpy.data.materials))
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]])

@@ -1,0 +1,99 @@
+"""Byte builders for synthetic terrain.dat files, shared by test_terrain_dat.py and the
+Blender-side level tests. No bpy and no mocks, so Blender tests can import it."""
+import struct
+
+MATRIX = (1.0, 0.0, 0.0, 100.0, 0.0, 1.0, 0.0, 200.0, 0.0, 0.0, 1.0, 30.0)
+
+
+BOX = (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+
+
+def header_bytes(version=24, chunk_size=12_200_000, ocean=16.0, sectors_per_side=128):
+    """A 32-byte terrain.dat header as an MWO level writes it (unit size an int)."""
+    return struct.pack("<4b5i2f", version, 0, 2, 0, chunk_size, 32 * sectors_per_side, 2, 64, sectors_per_side, 0.5, ocean)
+
+
+def kcd2_header_bytes():
+    """Version 29 (KCD2) stores the unit size as a float."""
+    return struct.pack("<4b2if2i2f", 29, 0, 6, 1, 67_151_924, 2048, 1.0, 64, 32, 0.0038, 0.0)
+
+
+def name_field(name, size=256, junk=b""):
+    """A fixed-size NUL-terminated name, optionally with leftover bytes after the NUL."""
+    raw = name.encode("latin1") + b"\0" + junk
+    return raw + b"\0" * (size - len(raw))
+
+
+def tables_bytes(vegetation=(), brushes=(), materials=(), version=24):
+    data = struct.pack("<i", len(vegetation))
+    parameters = 96 if version == 25 else 80  # Group parameters after each vegetation name
+    data += b"".join(name_field(n) + b"\x01" * parameters for n in vegetation)
+    data += struct.pack("<i", len(brushes)) + b"".join(name_field(n) for n in brushes)
+    data += struct.pack("<i", len(materials)) + b"".join(name_field(n) for n in materials)
+    return data
+
+
+def node_bytes(size=0, surface_types=b"", version=7, bounds=(0, 0, 0, 64, 64, 10), offset=1.0, height_range=5.0,
+               samples=None):
+    """One quadtree node: 44-byte header, size x size uint16 samples ([x][y], x slow)
+    padded to 4 bytes, 5 LOD error floats, surface type ids padded to 4 bytes."""
+    head = struct.pack("<2h6f2f2i", version, 0, *bounds, offset, height_range, size, len(surface_types))
+    samples = struct.pack(f"<{size * size}H", *(range(size * size) if samples is None else samples))
+    samples += b"\0" * (-len(samples) % 4)
+    errors = struct.pack("<5f", 0.1, 0.2, 0.3, 0.4, 0.5)
+    surfaces = surface_types + b"\0" * (-len(surface_types) % 4)
+    return head + samples + errors + surfaces
+
+
+def record_head(kind, index, layer=3, bounds=BOX, version=24):
+    """The 44 bytes every object record starts with (40 in version 25, which drops the last int)."""
+    head = struct.pack("<i6fHBBIHBBi", kind, *bounds, layer, 0, 0, 0x40, index, 100, 50, 0)
+    return head[:40] if version == 25 else head
+
+
+def brush_bytes(index, material=-1, matrix=MATRIX, bounds=BOX, layer=3, version=24):
+    return record_head(1, index, layer, bounds, version) + struct.pack("<12f4i", *matrix, 0, material, 0, 0)[:60]
+
+
+def vegetation_bytes(index, position=(10.0, 20.0, 5.0), scale=1.5, angle=64, bounds=BOX, layer=3, version=24):
+    return record_head(2, index, layer, bounds, version) + struct.pack("<3ffBB2x", *position, scale, 200, angle)
+
+
+def road_bytes(vertices=2, version=24):
+    body = struct.pack("<i", vertices) + b"\0" * 24 + struct.pack(f"<{vertices * 3}f", *range(vertices * 3))
+    return record_head(11, 0, version=version) + body
+
+
+def water_bytes(n1=1, n2=2, version=24):
+    if version == 25:  # Counts at +124 and +136 of a 144-byte head
+        body = b"\0" * 84 + struct.pack("<i", n1) + b"\0" * 8 + struct.pack("<i", n2) + b"\0" * 4
+    else:
+        body = b"\0" * 64 + struct.pack("<i", n1) + b"\0" * 8 + struct.pack("<i", n2)
+    return record_head(9, 0, version=version) + body + b"\0" * 12 * (n1 + n2)
+
+
+def merged_mesh_bytes(pairs=2):
+    """Version 25: a count, a box and that many int pairs."""
+    return record_head(23, 0, version=25) + struct.pack("<i6f", pairs, *BOX) + b"\0" * 8 * pairs
+
+
+def octree_node(records, children=0, version=4):
+    block = b"".join(records)
+    return struct.pack("<2h6fi", version, children, *BOX, len(block)) + block
+
+
+def terrain_dat_bytes(vegetation=(), brushes=(), materials=(), records=(), terrain=None, ocean=16.0, sectors_per_side=1):
+    """A whole version 24 terrain.dat: 64 m sectors (default one: a single quadtree node
+    without samples; terrain gives the quadtree's bytes) and one octree node holding
+    the records."""
+    data = header_bytes(chunk_size=0, sectors_per_side=sectors_per_side, ocean=ocean)
+    data += tables_bytes(vegetation, brushes, materials)
+    data += (terrain or node_bytes()) + octree_node(records)
+    return data[:4] + struct.pack("<i", len(data)) + data[8:]
+
+
+def merged_sector_block(i, j, k, index, instances):
+    """A Crysis 3 merged mesh sector block: header, then each instance (x, y, z within the
+    16 m sector, 0-65535; scale and angle bytes)."""
+    data = struct.pack("<I3i2I", 0xCAFEBAB4, i, j, k, index, len(instances))
+    return data + b"".join(struct.pack("<4I", x, y, z, angle << 8 | scale) for x, y, z, scale, angle in instances)

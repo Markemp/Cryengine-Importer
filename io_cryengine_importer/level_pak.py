@@ -82,6 +82,13 @@ def layer_names(leveldata):
     return {i: n[0] for i, n in names.items() if i != 0 and len(n) == 1}
 
 
+def layer_parents(leveldata):
+    """Layer name -> its parent layer's name, or None, from leveldata.xml (Crysis 3 nests its layers)."""
+    if not leveldata:
+        return {}
+    return {layer.get("Name", ""): layer.get("Parent") or None for layer in ET.fromstring(leveldata).iter("Layer")}
+
+
 def read_matching(pak, wanted):
     """{name: bytes} of the pak's entries whose name (lower case, forward slashes) wanted accepts."""
     with zipfile.ZipFile(pak) as archive:

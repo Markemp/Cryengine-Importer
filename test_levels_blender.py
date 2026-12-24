@@ -121,13 +121,13 @@ class LevelTestCase(BlenderTestCase):
         self.pak = self.level_pak(self.terrain)
         self.report = ImportReport()
 
-    def level_pak(self, terrain, extra=None, mission=None):
+    def level_pak(self, terrain, extra=None, mission=None, leveldata=LEVELDATA):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("terrain/terrain.dat", terrain)
             for name, data in (extra or {}).items():
                 z.writestr(name, data)
-            z.writestr("leveldata.xml", LEVELDATA)
+            z.writestr("leveldata.xml", leveldata)
             z.writestr("mission_mission0.xml", mission or MISSION)
         path = os.path.join(self.level_dir, "level.pak")
         with open(path, "wb") as f:
@@ -184,15 +184,19 @@ class TestImportLevelEntities(LevelTestCase):
     def entities(self, layer):
         return {o.name: o for o in bpy.data.collections[layer].objects}
 
-    def test_entities_by_layer_with_only_main_shown(self):
+    def test_entities_by_layer(self):
         self.run_import(mode='OBJECTS')
         entities = self.layer("Entities")
         self.assertEqual(sorted(c.name for c in entities.children), ["Main", "incursion"])
-        self.assertFalse(entities.children["Main"].exclude)  # Case-insensitive: CapitolCity says "Main"
-        self.assertTrue(entities.children["incursion"].exclude)
+        self.assertFalse(any(c.exclude for c in entities.children))  # Imported because they were picked
         self.assertEqual(sorted(self.entities("Main")), ["crate", "lamp", "tower"])
         self.assertEqual(sorted(self.entities("incursion")), ["tree"])
         self.assertWorld(self.entities("Main")["crate"], trs_matrix((5, 0, 0), None, None))
+
+    def test_only_the_layers_picked(self):
+        self.run_import(mode='OBJECTS', layers=["main"])  # Case-insensitive: CapitolCity says "Main"
+        self.assertEqual(["Main"], [c.name for c in self.layer("Entities").children])
+        self.assertNotIn("tree", bpy.data.objects)
 
     def test_destroyed_models_are_placed_hidden(self):
         self.run_import(mode='OBJECTS')
@@ -248,12 +252,37 @@ class TestImportLevelInstances(LevelTestCase):
         hidden = {o.name: len(o.data.vertices) for o in bpy.data.collections["Hidden In Game"].objects}
         self.assertEqual(hidden["2 instances"], 2)
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        # 3 brushes + crate and tower on Main; vegetation, hidden, destroyed and incursion are excluded
-        self.assertEqual(sum(1 for i in depsgraph.object_instances if i.is_instance), 5)
+        # 3 brushes, crate and tower on Main, tree on incursion; vegetation, hidden and destroyed are excluded
+        self.assertEqual(sum(1 for i in depsgraph.object_instances if i.is_instance), 6)
 
     def test_auto_uses_objects_for_a_small_level(self):
         self.run_import()
         self.assertEqual(sorted(o.type for o in bpy.data.collections["Brushes"].objects), ['MESH'] * 3)
+
+
+class TestNestedLayers(LevelTestCase):
+    """Crysis 3 nests its layers (AB3 > AB3_Art); brushes are on layers too."""
+    def setUp(self):
+        super().setUp()
+        terrain = terrain_dat_bytes(brushes=["objects/rock.cgf", "objects/grass.cgf"],
+                                    records=[brush_bytes(0, matrix=ROCK_A, layer=1), brush_bytes(1, matrix=ROCK_B, layer=2),
+                                             brush_bytes(0, matrix=LEVEL_BRUSH, layer=0)],
+                                    terrain=terrain_leaf(HEIGHTS))
+        self.level_pak(terrain, leveldata=b"""<LevelData><Layers><Layer Name="AB3_Art" Parent="AB3" Id="1"/>
+            <Layer Name="AB3" Id="3"/><Layer Name="Cine_10" Parent="Cinematics" Id="2"/><Layer Name="Cinematics" Id="4"/>
+            </Layers></LevelData>""", mission=b"""<Mission><Objects>
+          <Entity Name="crate" EntityClass="GeomEntity" EntityId="1" Layer="AB3_Art" Pos="5,0,0" Geometry="objects/rock.cgf"/>
+          </Objects></Mission>""")
+
+    def test_entities_under_their_parent_layer(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=None)
+        ab3 = self.layer("Entities").children["AB3"]
+        self.assertEqual(["crate"], [o.name for o in ab3.children["AB3_Art"].collection.objects])
+
+    def test_brushes_on_a_layer_not_picked_are_left_out(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=None, layers=["AB3", "AB3_Art"])
+        # Unlayered brushes always come in
+        self.assertEqual(["rock", "rock.001"], sorted(o.name for o in bpy.data.collections["Brushes"].objects))
 
 
 class TestImportLevelFailures(LevelTestCase):

@@ -22,7 +22,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.level_pak import LevelFiles, extract_entries, level_game_dir, layer_names, open_level
+from io_cryengine_importer.level_pak import LevelFiles, extract_entries, level_game_dir, layer_names, layer_parents, open_level
 
 TERRAIN = b"\x18terrain bytes"
 MISSION = b"<Mission/>"
@@ -133,6 +133,20 @@ class TestLayerNames(unittest.TestCase):
 
     def test_none_is_empty(self):
         self.assertEqual(layer_names(None), {})
+
+
+class TestLayerParents(unittest.TestCase):
+    def test_each_layer_with_its_parent(self):
+        # Crysis 3 nests its layers: AB3 > AB3_Art; MWO's have no parent
+        xml = b"""<LevelData><Layers>
+            <Layer Name="AB3_Art" Parent="AB3" Id="1"/>
+            <Layer Name="AB3" Id="2"/>
+            <Layer Name="main" Parent="" Id="3"/>
+        </Layers></LevelData>"""
+        self.assertEqual(layer_parents(xml), {"AB3_Art": "AB3", "AB3": None, "main": None})
+
+    def test_none_is_empty(self):
+        self.assertEqual(layer_parents(None), {})
 
 
 class TestLevelGameDir(unittest.TestCase):

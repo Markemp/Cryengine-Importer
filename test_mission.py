@@ -38,6 +38,9 @@ MISSION = b"""<Mission>
             Material="Objects/editor/nodraw">
       <Properties object_Model="objects/default/primitive_cube.cgf"/>
     </Entity>
+    <Entity Name="barrel" EntityClass="DestroyableObject" EntityId="21" EntityGuid="{J}" Layer="main" Pos="0,0,0">
+      <Properties object_Model="objects/barrel.cgf" object_ModelDestroyed="objects/barrel_destroyed.cgf"/>
+    </Entity>
     <Entity Name="buggy" Archetype="c3_vehicles.Land_Vehicles.Assault_Buggy_unarmed" EntityClass="AssaultBuggy"
             EntityId="20" EntityGuid="{I}" Layer="main" Pos="1,2,3"/>
     <Entity Name="laptop" EntityClass="InteractiveEntity" EntityId="19" EntityGuid="{H}" Layer="main" Pos="0,0,0">
@@ -61,7 +64,7 @@ class TestParseMission(unittest.TestCase):
 
     def test_only_entities_are_parsed(self):
         # Mission Groups are empty shells (their members are in terrain.dat); decals come later
-        self.assertEqual(sorted(self.entities), ["buggy", "crate_1", "lamp", "laptop", "marker", "spawn", "tower", "tree_7", "wall"])
+        self.assertEqual(sorted(self.entities), ["barrel", "buggy", "crate_1", "lamp", "laptop", "marker", "spawn", "tower", "tree_7", "wall"])
 
     def test_geom_entity(self):
         self.assertEqual(self.entities["crate_1"], ParsedObject(
@@ -84,6 +87,7 @@ class TestParseMission(unittest.TestCase):
         tower = self.entities["tower"]
         self.assertEqual((tower.geometry_path, tower.destroyed_path), ("objects/tower.cgf", "objects/tower_dead.cgf"))
         self.assertIsNone(self.entities["tree_7"].destroyed_path)
+        self.assertEqual("objects/barrel_destroyed.cgf", self.entities["barrel"].destroyed_path)  # Crysis 3's name
 
     def test_parent_is_an_entity_id(self):
         self.assertEqual(self.entities["lamp"].parent_id, "12")

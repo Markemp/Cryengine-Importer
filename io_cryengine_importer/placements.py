@@ -62,22 +62,30 @@ class Placement:
     equipment: Optional[str] = None # Equipment pack the entity carries (Crysis 3's soldiers: their weapon)
 
 
-MODEL_PROPERTIES = ("objModel", "object_Model", "fileModel")  # Where entity classes keep their model, after Geometry= (fileModel: Crysis 3's InteractiveEntity)
+MODEL_PROPERTIES = ("objModel", "object_Model", "fileModel", "object_BoxModel")  # Where entity classes keep their model, after Geometry= (fileModel: Crysis 3's InteractiveEntity; object_BoxModel: its AmmoCrate archetypes)
+DESTROYED_PROPERTIES = ("objModelDestroyed", "object_ModelDestroyed")  # A destructible's destroyed model: MWO's, Crysis 3's
 EQUIPMENT_PROPERTY = "equip_EquipmentPack"
 
 
-def with_archetype_characters(objects, archetypes):
-    """The objects with each entity that has no model of its own taking its archetype's
-    character: Crysis 3's AI are archetype entities whose .cdf and equipment pack are in the
-    archetype's Properties (archetypes: vehicles.archetype_properties), its own properties winning."""
+def destroyed_model(properties):
+    """A destructible's destroyed model, or None."""
+    return next((properties[k] for k in DESTROYED_PROPERTIES if properties.get(k)), None)
+
+
+def with_archetype_models(objects, archetypes):
+    """The objects with each entity that has no model of its own taking its archetype's: Crysis 3's
+    AI and props are archetype entities whose model (a .cdf, .cgf or .chr), equipment pack and
+    destroyed model are in the archetype's Properties (archetypes: vehicles.archetype_properties),
+    its own properties winning."""
     result = []
     for obj in objects:
         found = archetypes.get((obj.archetype or "").lower()) if not obj.geometry_path else None
         model = next((found[k] for k in MODEL_PROPERTIES if found.get(k)), None) if found else None
-        if model and model.lower().endswith(".cdf"):  # Props from archetypes aren't placed yet
-            obj = replace(obj, geometry_path=model, properties={**found, **obj.properties})
+        if model:
+            properties = {**found, **obj.properties}
+            obj = replace(obj, geometry_path=model, properties=properties, destroyed_path=destroyed_model(properties))
         if obj.children:
-            obj = replace(obj, children=with_archetype_characters(obj.children, archetypes))
+            obj = replace(obj, children=with_archetype_models(obj.children, archetypes))
         result.append(obj)
     return result
 

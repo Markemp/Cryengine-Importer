@@ -148,6 +148,11 @@ class TestLayerParents(unittest.TestCase):
     def test_none_is_empty(self):
         self.assertEqual(layer_parents(None), {})
 
+    def test_malformed_leveldata_is_a_value_error(self):
+        for read in (layer_parents, layer_names):
+            with self.assertRaisesRegex(ValueError, "leveldata.xml"):
+                read(b"<LevelData>")
+
 
 class TestLevelGameDir(unittest.TestCase):
     def test_folder_above_levels(self):

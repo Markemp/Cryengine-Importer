@@ -562,8 +562,12 @@ class LevelImporter(LevelOptions, bpy.types.Operator, ImportHelper):
             return self.import_level(context, [name for name in self.layers.split(";") if name])
         if bpy.app.background:  # A script naming no layers: the dialog's default
             return self.import_level(context, [MAIN_LAYER])
-        return bpy.ops.import_scene.cryengine_level_layers('INVOKE_DEFAULT', filepath=self.filepath,
-                                                           **self.level_options())
+        try:
+            return bpy.ops.import_scene.cryengine_level_layers('INVOKE_DEFAULT', filepath=self.filepath,
+                                                               **self.level_options())
+        except RuntimeError as e:  # An operator called from Python raises its error reports: pass them on
+            self.report({'ERROR'}, str(e).removeprefix("Error: ").strip())
+            return {'CANCELLED'}
 
 
 MAIN_LAYER = "main"  # Ticked by default: MWO's base map (its other layers are game modes)
@@ -576,6 +580,17 @@ def _tick_children(self, context):
     for i in descendants([item.depth for item in items], index):
         if items[i].chosen != self.chosen:
             items[i].chosen = self.chosen
+
+
+def fill_layers(items, rows):
+    """The picker's list from levels.layer_list's rows, with the main layer and those under it ticked."""
+    items.clear()
+    for name, depth, count in rows:
+        item = items.add()
+        item.name, item.depth, item.count = name, depth, count
+    for item in items:  # Once every row is there: ticking one ticks its children
+        if item.name.lower() == MAIN_LAYER:
+            item.chosen = True
 
 
 class CryengineLevelLayer(bpy.types.PropertyGroup):
@@ -601,12 +616,14 @@ class LevelLayerPicker(LevelOptions, bpy.types.Operator):
     active_layer: IntProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
-        items = context.window_manager.cryengine_level_layers
-        items.clear()
-        for name, depth, count in Cryengine_Importer.levels.layer_list(self.filepath):
-            item = items.add()
-            item.name, item.depth, item.count = name, depth, count
-            item.chosen = name.lower() == MAIN_LAYER
+        try:
+            rows = Cryengine_Importer.levels.layer_list(self.filepath)
+        except ValueError as e:
+            self.report({'ERROR'}, f"{os.path.basename(os.path.dirname(self.filepath))}: {e}")
+            return {'CANCELLED'}
+        if not rows:  # Nothing to pick
+            return self.import_level(context, None)
+        fill_layers(context.window_manager.cryengine_level_layers, rows)
         return context.window_manager.invoke_props_dialog(self, width=450)
 
     def draw(self, context):
@@ -614,14 +631,20 @@ class LevelLayerPicker(LevelOptions, bpy.types.Operator):
         items = context.window_manager.cryengine_level_layers
         layout.label(text="Tick the layers whose entities and brushes to import (number: what each places)")
         if not any(item.name.lower() == MAIN_LAYER for item in items):
-            layout.label(text="This level has no main layer: tick at least one layer to import its entities",
+            layout.label(text="This level has no main layer: tick at least one layer to import its objects",
                          icon='INFO')
         layout.template_list("CRYENGINE_UL_level_layers", "", context.window_manager, "cryengine_level_layers",
                              self, "active_layer", rows=15)
 
     def execute(self, context):
-        return self.import_level(context, [item.name for item in context.window_manager.cryengine_level_layers
-                                           if item.chosen])
+        layers = [item.name for item in context.window_manager.cryengine_level_layers if item.chosen]
+        result = self.import_level(context, layers)
+        if not layers:
+            self.warn_nothing_ticked()  # After the import's own summary: the status bar shows the last report
+        return result
+
+    def warn_nothing_ticked(self):
+        self.report({'WARNING'}, "No layers were ticked: the level's brushes and entities were left out")
 
 
 class CharacterImporter(bpy.types.Operator, ImportHelper):

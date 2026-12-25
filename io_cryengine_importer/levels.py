@@ -9,12 +9,12 @@ shared instancing backend (instancing.py).
   <level> Prototypes  (excluded)
   Terrain             (the heightmap as a grid mesh, a 2 m "Terrain detail" mesh over the import
                        region, and an Ocean plane if any terrain is below it)
-  Brushes
   Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
   Vegetation          (excluded)
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
-  Entities
-    <layer>           (the layers picked, nested as Crysis 3 nests them; lights go in their layer too)
+  Layers
+    <layer>           (the layers picked, nested as Crysis 3 nests them: their brushes, entities and lights)
+    No Layer          (what is on none)
   Destroyed           (excluded: destructibles' destroyed models)
   <level> Missing     (boxes for models with no .usda)
 """
@@ -36,7 +36,6 @@ from .terrain_dat import BrushRecord
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
 NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
-MAIN_LAYER = "main"                  # The base map; other layers are game modes
 MAX_LAYER_DEPTH = 16                 # Layer nesting followed at most (guards against a parent loop)
 NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
@@ -123,28 +122,29 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                                          override=override_mtl_path(placement.material), report=report)
 
     place = instancing.place_instances if use_instances(mode, len(placements)) else instancing.place_objects
-    targets = {}  # collection -> placements, in creation order
+    targets = {}  # key -> (collection, placements), in creation order
 
-    def target(name, parent=root, exclude=False):
-        if name not in targets:
-            targets[name] = (_new_collection(name, parent, exclude=exclude), [])
-        return targets[name]
+    def target(name, parent=root, exclude=False, key=None):
+        key = key or name
+        if key not in targets:
+            targets[key] = (_new_collection(name, parent, exclude=exclude), [])
+        return targets[key]
 
     def layer_target(layer, depth=0):
-        """A layer's collection, under its parent layer's (Crysis 3 nests them) or Entities."""
+        """A layer's collection, under its parent layer's (Crysis 3 nests them) or Layers. Its key
+        ignores case (CapitolCity's "Main" is "main" in leveldata.xml) and keeps a layer named
+        "Vegetation" apart from our own collection."""
         name = layer or NO_LAYER
         parent = parents.get(name.lower()) if depth < MAX_LAYER_DEPTH else None
-        return target(name, layer_target(parent, depth + 1)[0] if parent else target("Entities")[0])
+        return target(name, layer_target(parent, depth + 1)[0] if parent else target("Layers")[0],
+                      key=("layer", name.lower()))
 
-    target("Brushes")
     proxies = {}  # prototype -> is a collision proxy: one check per model, not per placement
     for placement in placements:
         if placement.kind == "vegetation":
             target("Vegetation", exclude=True)[1].append(placement)
         elif _hidden_in_game(placement, prototype_for, proxies):
             target("Hidden In Game", exclude=True)[1].append(placement)
-        elif placement.kind == "brush":
-            target("Brushes")[1].append(placement)
         elif placement.kind == "destroyed":
             target("Destroyed", exclude=True)[1].append(placement)
         else:

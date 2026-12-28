@@ -470,7 +470,44 @@ class TestImportLevelTerrain(LevelTestCase):
         self.run_import(mode='OBJECTS', terrain_spacing=32)
         ocean = self.terrain_objects()["Ocean"]
         self.assertAlmostEqual(ocean.matrix_world.translation.z, 16.0)
-        self.assertEqual(tuple(round(d, 3) for d in ocean.dimensions[:2]), (64.0, 64.0))
+        xs = [(ocean.matrix_world @ v.co).x for v in ocean.data.vertices]
+        self.assertEqual([-50000, 50064], [round(min(xs)), round(max(xs))])  # To the horizon, as in the game
+
+    def water(self, params='NormalsScale="1" Tilling="20" ReflectionScale="0.8" FresnelBias="0.1"', texture=True):
+        """The Ocean's nodes, for a level whose mission names an ocean material."""
+        for folder in ("textures", "materials/ocean"):
+            os.makedirs(os.path.join(self.game, folder), exist_ok=True)
+        self.write("materials/ocean/pier.mtl", f"""<Material Shader="Water"><Textures>
+ <Texture Map="Bumpmap" File="textures/waves_ddn.dds"/></Textures><PublicParams {params}/></Material>""")
+        if texture:
+            self.write("textures/waves_ddn.dds", "dds")
+        self.level_pak(self.terrain, mission="""<Mission><Environment><Ocean Material="Materials/Ocean/pier"/></Environment>
+ <TimeOfDay TimeStart="12" TimeEnd="12"><Variable Name="Sky color"><Spline Keys="0:(1:1:1):36,"/></Variable>
+  <Variable Name="Ocean fog color"><Spline Keys="0:(0.1:0.2:0.3):36,"/></Variable></TimeOfDay><Objects/></Mission>""")
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        (material,) = self.terrain_objects()["Ocean"].data.materials
+        return material.node_tree.nodes
+
+    def test_the_ocean_is_water_in_the_levels_colour(self):
+        nodes = self.water()
+        depths = next(n for n in nodes if n.type == 'EMISSION').inputs['Color'].default_value
+        self.assertEqual([0.1, 0.2, 0.3], [round(c, 4) for c in depths[:3]])
+        mirror = next(n for n in nodes if n.type == 'BSDF_GLOSSY')
+        self.assertAlmostEqual(0.8 * 0.75 * 0.65, mirror.inputs['Color'].default_value[0], places=5)
+        self.assertTrue(mirror.inputs['Normal'].is_linked)
+        scales = sorted(round(n.inputs['Scale'].default_value[0], 4) for n in nodes if n.type == 'MAPPING')
+        self.assertEqual([0.025, 0.1, 0.5], scales)  # Waves of 40 m, 10 m and 2 m
+        facing = next(n for n in nodes if n.type == 'LAYER_WEIGHT')
+        flatter = mirror.inputs['Normal'].links[0].from_node  # The mirror sees flatter waves (ReflectionBumpScale)
+        self.assertNotEqual(facing.inputs['Normal'].links[0].from_node, flatter)
+
+    def test_an_ocean_without_its_wave_texture_is_smooth(self):
+        self.assertFalse(next(n for n in self.water(texture=False) if n.type == 'BSDF_GLOSSY').inputs['Normal'].is_linked)
+
+    def test_an_ocean_with_no_material_is_still_water(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        (material,) = self.terrain_objects()["Ocean"].data.materials
+        self.assertIn('BSDF_GLOSSY', [n.type for n in material.node_tree.nodes])
 
     def test_no_ocean_when_terrain_is_above_it(self):
         self.level_pak(terrain_dat_bytes(terrain=terrain_leaf(HEIGHTS), ocean=5.0))
@@ -529,7 +566,8 @@ class TestImportLevelTerrain(LevelTestCase):
             os.makedirs(os.path.join(self.game, "Materials"), exist_ok=True)
             with open(os.path.join(self.game, "Materials", name + ".mtl"), "w") as f:
                 f.write(xml)
-        os.makedirs(os.path.join(self.game, "textures"), exist_ok=True)
+        for folder in ("textures", "materials/ocean"):
+            os.makedirs(os.path.join(self.game, folder), exist_ok=True)
         for name in ("mud", "mud_ddn", "rock"):
             image = bpy.data.images.new(name, 4, 4)
             image.filepath_raw, image.file_format = os.path.join(self.game, "textures", name + ".dds"), 'PNG'

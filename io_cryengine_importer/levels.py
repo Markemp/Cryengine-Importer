@@ -26,7 +26,7 @@ import bpy
 import numpy as np
 
 from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
-               terrain_dat, terrain_material, time_of_day, weapons, vehicle_import)
+               terrain_dat, terrain_material, time_of_day, water, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
@@ -42,6 +42,7 @@ NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
+OCEAN_REACH = 50000  # Metres the ocean goes on past the level: the game's has no end
 CLIP_START, CLIP_END = 1, 100000  # Metres: MWO's mountain backdrops reach 80 km from the far corner
 DEFAULT_CLIP_STARTS = (0.01, 0.1)  # Blender's own: a 3D view's, a camera's
 DEFAULT_CLIP_ENDS = (100, 1000)    # The startup scene's camera; every other camera and view
@@ -126,7 +127,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
         _add_terrain(*grids, header.ocean_level, root,
-                     _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report))
+                     _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report),
+                     lambda: _ocean_material(level, tod, basedir, report))
     cache = {}
 
     def prototype_for(placement):
@@ -303,10 +305,18 @@ def _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, r
                                   coloured=header.version >= 29)
 
 
-def _add_terrain(grids, whole, ocean_level, root, material):
+def _ocean_material(level, tod, basedir, report):
+    """The ocean's water, in the colour the level's time of day gives it (black without one)."""
+    colour = tod.colour("Ocean fog color", tod.start) if tod is not None else None
+    exposure = tod.exposure(tod.start) if colour is not None else 1
+    return water.build(f"{level} Ocean", tod.ocean_material if tod is not None else None,
+                       [c * exposure for c in colour or (0, 0, 0)], basedir, report)
+
+
+def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
     """A Terrain collection with each grid as a mesh in material (quads touching a hole dropped)
-    and, if some terrain is below the ocean level, a flat Ocean plane over the whole
-    level. Nothing if the terrain is all holes."""
+    and, if some terrain is below the ocean level, a flat Ocean plane out to the horizon, in
+    ocean_material(). Nothing if the terrain is all holes."""
     meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
               for name, heights, holes, spacing, corner in grids]
     meshes = [(name, mesh) for name, mesh in meshes if mesh is not None]
@@ -320,9 +330,12 @@ def _add_terrain(grids, whole, ocean_level, root, material):
     heights, holes, spacing = whole
     if (heights[~holes] < ocean_level).any():
         extent = (heights.shape[0] - 1) * spacing
-        water = bpy.data.meshes.new("Ocean")
-        water.from_pydata([(0, 0, 0), (extent, 0, 0), (extent, extent, 0), (0, extent, 0)], [], [(0, 1, 2, 3)])
-        ocean = bpy.data.objects.new("Ocean", water)
+        near, far = -OCEAN_REACH, extent + OCEAN_REACH
+        plane = bpy.data.meshes.new("Ocean")
+        plane.from_pydata([(near, near, 0), (far, near, 0), (far, far, 0), (near, far, 0)], [], [(0, 1, 2, 3)])
+        plane.materials.append(ocean_material())
+        ocean = bpy.data.objects.new("Ocean", plane)
+        ocean.visible_shadow = False
         ocean.location.z = ocean_level
         collection.objects.link(ocean)
 

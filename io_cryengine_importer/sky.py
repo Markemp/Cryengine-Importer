@@ -90,7 +90,12 @@ def _make_world(name, tod):
     links.new(split.outputs['Z'], above.inputs[0])
     above.inputs[1].default_value = 0
     light = mix(above.outputs[0], ground, ambient)
-    links.new(mix(nodes.new('ShaderNodeLightPath').outputs['Is Camera Ray'], light, image.outputs['Color']),
+    path = nodes.new('ShaderNodeLightPath')
+    seen = nodes.new('ShaderNodeMath')
+    seen.operation = 'MAXIMUM'  # The camera and mirrors (water) see the sky itself
+    links.new(path.outputs['Is Camera Ray'], seen.inputs[0])
+    links.new(path.outputs['Is Glossy Ray'], seen.inputs[1])
+    links.new(mix(seen.outputs[0], light, image.outputs['Color']),
               background.inputs['Color'])
     return world
 

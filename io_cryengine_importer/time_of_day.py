@@ -41,6 +41,7 @@ class TimeOfDay:
     moon_longitude: float
     dawn: tuple        # Hours: the moon is out from the first, the sun full from the second
     dusk: tuple
+    ocean_material: Optional[str] = None  # Its .mtl's path, without the extension
     day: Optional[int] = None    # Of the year, if the level has a date: its sun is then the real one
 
     def value(self, name, hours):
@@ -188,14 +189,15 @@ def read(mission):
     first, last = number(node, "TimeStart", 12.0), number(node, "TimeEnd", 12.0)
     # The engine starts at TimeStart, which for a clock running all day is midnight: the hour it was saved at instead
     start = number(node, "Time", first) if last - first > 12 else first
-    lighting, moon = root.find("Environment/Lighting"), root.find("Environment/Moon")
+    lighting, moon, ocean = (root.find(f"Environment/{name}") for name in ("Lighting", "Moon", "Ocean"))
     minutes = lambda name, default: number(lighting, name, default) / 60
     dawn, dawn_half = minutes("DawnTime", 355.0), minutes("DawnDuration", 10.0) / 2
     dusk, dusk_half = 12 + minutes("DuskTime", 365.0), minutes("DuskDuration", 10.0) / 2
     return TimeOfDay(start=start, keys={v.get("Name"): _keys(v.find("Spline")) for v in node.findall("Variable")},
                      sun_rotation=number(lighting, "SunRotation", 240.0), sun_longitude=number(lighting, "Longitude", 90.0),
                      moon_latitude=number(moon, "Latitude", 240.0), moon_longitude=number(moon, "Longitude", 45.0),
-                     dawn=(dawn - dawn_half, dawn + dawn_half), dusk=(dusk - dusk_half, dusk + dusk_half), day=_day_of_year(node))
+                     dawn=(dawn - dawn_half, dawn + dawn_half), dusk=(dusk - dusk_half, dusk + dusk_half),
+                     ocean_material=ocean.get("Material") if ocean is not None else None, day=_day_of_year(node))
 
 
 def _day_of_year(node):

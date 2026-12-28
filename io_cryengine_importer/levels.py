@@ -9,7 +9,7 @@ shared instancing backend (instancing.py).
   <level> Prototypes  (excluded)
   Terrain             (the heightmap as a grid mesh, a 2 m "Terrain detail" mesh over the import
                        region, and an Ocean plane if any terrain is below it)
-  Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
+  Hidden In Game      (excluded: collision proxies, terrain shadow casters, HiddenInGame / nodraw entities)
   Vegetation          (excluded)
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
   Layers
@@ -35,13 +35,14 @@ from .terrain_dat import BrushRecord
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
+TERRAIN_SHADOW = "terrainshadow"      # MWO's rough terrain copies (ap_terrainshadow_a1.cgf): only cast shadows
 NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
 MAX_LAYER_DEPTH = 16                 # Layer nesting followed at most (guards against a parent loop)
 NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
-CLIP_START, CLIP_END = 1, 10000  # Metres: an 8 km level in view, without its distant surfaces flickering
+CLIP_START, CLIP_END = 1, 100000  # Metres: MWO's mountain backdrops reach 80 km from the far corner
 DEFAULT_CLIP_STARTS = (0.01, 0.1)  # Blender's own: a 3D view's, a camera's
 DEFAULT_CLIP_ENDS = (100, 1000)    # The startup scene's camera; every other camera and view
 
@@ -373,8 +374,9 @@ def layer_list(level_pak_path):
 
 def _hidden_in_game(placement, prototype_for, proxies):
     """Editor helpers and invisible volumes: HiddenInGame entities, models drawn with
-    the editor's nodraw material, and collision proxies (proxies caches them by prototype)."""
-    if placement.hidden:
+    the editor's nodraw material, terrain shadow casters, and collision proxies (proxies caches
+    them by prototype)."""
+    if placement.hidden or TERRAIN_SHADOW in placement.mesh.lower():
         return True
     material = (placement.material or "").replace("\\", "/")
     if material.rsplit("/", 1)[-1].lower() == NODRAW:

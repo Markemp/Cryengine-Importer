@@ -175,6 +175,17 @@ class TestImportLevelObjects(LevelTestCase):
         self.assertTrue(self.layer("Hidden In Game").exclude)
         self.assertNotIn("2", bpy.data.collections["main"].objects)
 
+    def test_terrain_shadow_casters_are_hidden_in_game(self):
+        # MWO's ap_terrainshadow_a1.cgf...: rough terrain copies drawn only into shadow maps, white shards if shown
+        path = "objects/skyboxes/ap_terrainshadow/ap_terrainshadow_a1"
+        os.makedirs(os.path.join(self.game, os.path.dirname(path)))
+        self.write(path + ".usda", usda(("ap_terrainshadow_a1", (0, 0, 0))))
+        self.pak = self.level_pak(terrain_dat_bytes(brushes=[path + ".cgf"], records=[brush_bytes(0, matrix=ROCK_A, layer=1)],
+                                                    terrain=terrain_leaf(HEIGHTS)))
+        self.run_import(mode='OBJECTS', entities=False)
+        self.assertIn("ap_terrainshadow_a1", bpy.data.collections["Hidden In Game"].objects)
+        self.assertTrue(self.layer("Hidden In Game").exclude)
+
     def test_editor_only_entities_are_hidden_in_game(self):
         # HiddenInGame="1", and models drawn with the editor's nodraw material
         self.run_import(mode='OBJECTS')
@@ -202,7 +213,7 @@ class TestViewDistances(LevelTestCase):
             with self.subTest(default_end):
                 self.camera.clip_start, self.camera.clip_end = 0.1, default_end
                 self.run_import(mode='OBJECTS')
-                self.assertEqual({(1, 10000)}, {(v.clip_start, v.clip_end) for v in self.views() + [self.camera]})
+                self.assertEqual({(1, 100000)}, {(v.clip_start, v.clip_end) for v in self.views() + [self.camera]})
 
     def test_distances_the_user_set_are_kept(self):
         self.camera.clip_start, self.camera.clip_end = 0.5, 2000

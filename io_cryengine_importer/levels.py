@@ -25,8 +25,8 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat, weapons,
-               vehicle_import)
+from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_cover, terrain_dat,
+               terrain_material, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
@@ -66,9 +66,14 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             return None
         data = files.terrain
         header, tables, records = _terrain_objects(data)
+        if header.version not in terrain_dat.OBJECT_VERSIONS:
+            report.add_warning(f"{level}: only the terrain comes in, as the objects of a terrain.dat version "
+                               f"{header.version} (Kingdom Come: Deliverance 2) aren't read yet")
         placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
         square = region_square(region_centre, region_radius, header)
-        grids = _terrain_grids(data, tables, header, terrain_spacing, square) if terrain_spacing else None
+        leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
+        grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
+        surfaces = level_pak.surface_types(files.leveldata)
         others = []
         scripts, archetypes = {}, {}
         if entities:
@@ -112,7 +117,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     root = _new_collection(level, bpy.context.scene.collection)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
-        _add_terrain(*grids, header.ocean_level, root)
+        _add_terrain(*grids, header.ocean_level, root,
+                     _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report))
     cache = {}
 
     def prototype_for(placement):
@@ -227,12 +233,11 @@ def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, 
     conversion.convert_models([path for path in sources if needs_converting(path)], basedir, converter, report)
 
 
-def _terrain_grids(data, tables, header, spacing, square):
+def _terrain_grids(leaves, header, spacing, square):
     """([(name, heights, holes, spacing, corner)], (heights, holes, spacing)): the
     terrain meshes' grids, and the whole level's (before any cut) for the ocean check.
     The meshes are the level at spacing and, with an import region coarser than the
     heightmap, the region at the heightmap's own resolution, cut out of the first."""
-    leaves = terrain_dat.read_leaves(data, tables.end, header)
     heights, holes = terrain.height_grid(leaves, header, spacing)
     whole = (heights, holes, spacing)
     if square is None or spacing <= header.unit_size:
@@ -254,8 +259,23 @@ def _follow_coarse_border(heights, ratio):
         edge[:] = np.interp(steps, steps[::ratio], edge[::ratio])
 
 
-def _add_terrain(grids, whole, ocean_level, root):
-    """A Terrain collection with each grid as a mesh (quads touching a hole dropped)
+def _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report):
+    """The terrain's material: the level's colour map (plain earth for a level without a readable one)
+    under the detail textures of its surface types (surfaces: their id -> .mtl path)."""
+    cover = None
+    data = level_pak.terrain_cover(level_pak_path)
+    if data is not None:
+        try:
+            cover = terrain_cover.read_cover(data)
+        except ValueError as e:
+            report.add_warning(f"{level}: the ground has no colour map: {e}")
+    return terrain_material.build(f"{level} Ground", cover, header.sectors_per_side * header.sector_size,
+                                  terrain.surface_grid(leaves, header), header.unit_size, surfaces, basedir, report,
+                                  coloured=header.version >= 29)
+
+
+def _add_terrain(grids, whole, ocean_level, root, material):
+    """A Terrain collection with each grid as a mesh in material (quads touching a hole dropped)
     and, if some terrain is below the ocean level, a flat Ocean plane over the whole
     level. Nothing if the terrain is all holes."""
     meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
@@ -265,6 +285,7 @@ def _add_terrain(grids, whole, ocean_level, root):
         return
     collection = _new_collection("Terrain", root)
     for name, mesh in meshes:
+        mesh.materials.append(material)
         collection.objects.link(bpy.data.objects.new(name, mesh))
 
     heights, holes, spacing = whole

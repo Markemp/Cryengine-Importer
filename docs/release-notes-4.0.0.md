@@ -54,7 +54,7 @@
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- Level terrain has no materials yet; decals, roads and water volumes aren't imported.
+- Levels' decals, roads and water volumes aren't imported. Kingdom Come: Deliverance 2 levels bring in their textured terrain only, not their objects.
 - Star Citizen planets aren't imported; layer-blended materials show their first layer only.
 - MWO materials can look too shiny (the game's older specular model).
 - Converting runs on Windows only.

@@ -2,7 +2,7 @@
 
 Headers: version 24 (MWO), 25 (Crysis 3), 28 (Pandemic Express) and 29 (KCD2).
 The body is only verified for versions 24 and 25 (every Crysis 3 level reads to its
-last byte).
+last byte), and version 29's up to its objects, whose records aren't decoded.
 
 No bpy: the parser layer only turns bytes into plain data. The format is
 written up in docs/level_import_plan.md, section 2.4.
@@ -31,14 +31,17 @@ class _Layout:
     counted: dict          # Types holding a count, 24 bytes, then that many items: item size by type
     water: tuple           # Head size and the offsets of its two vertex counts (12 bytes each)
     packed: bool = True    # Height samples are height << 4 | surface index; else whole 16-bit heights
+    wide: bool = False     # Samples are 32-bit (height << 20 | surface index), the node's range the height step
 
 
 _LAYOUTS = {
     24: _Layout(336, 7, 4, 44, {BRUSH: 104, VEGETATION: 64, DECAL: 120, CLOUD: 72}, {ROAD: 12}, (124, 108, 120)),
     25: _Layout(352, 6, 5, 40, {BRUSH: 100, VEGETATION: 60, VOXEL: 32, DECAL: 116, LIGHT_SHAPE: 92},
                 {ROAD: 12, MERGED_MESH: 8}, (144, 124, 136), packed=False),
+    29: _Layout(360, 8, 8, 0, {}, {}, (), wide=True),
 }
-BODY_VERSIONS = tuple(_LAYOUTS)  # Versions whose tables and trees are verified
+BODY_VERSIONS = tuple(_LAYOUTS)  # Versions whose tables and terrain are verified
+OBJECT_VERSIONS = (24, 25)       # Versions whose objects are too
 
 
 def _layout(version, what):
@@ -132,22 +135,37 @@ def _walk_terrain(data, offset, header, leaves):
     depth = int(math.log2(header.sectors_per_side))
     node_count = (4 ** (depth + 1) - 1) // 3
     lod_errors = int(math.log2(header.sector_size / header.unit_size))
+    sample_bytes = 4 if layout.wide else 2
     for _ in range(node_count):
         version, _, *bounds, height_offset, height_range, size, surface_types = _unpack(_TERRAIN_NODE.format, data, offset)
         if version != node_version:
             raise ValueError(f"terrain.dat quadtree node at {offset} has version {version}, expected {node_version}")
         samples = offset + _TERRAIN_NODE.size
-        surfaces = samples + _pad4(size * size * 2) + lod_errors * 4
+        surfaces = samples + _pad4(size * size * sample_bytes) + lod_errors * 4
         if leaves is not None and size:
             if surfaces + surface_types > len(data):
                 raise ValueError(f"terrain.dat quadtree node at {offset} runs past the end of the data")
-            leaves.append(TerrainLeaf(tuple(bounds), height_offset, height_range, size,
-                                      bytes(data[samples:samples + size * size * 2]),
+            heights = bytes(data[samples:samples + size * size * sample_bytes])
+            if layout.wide:
+                heights, height_range = _narrow(heights), height_range * 4095 / 65535
+            leaves.append(TerrainLeaf(tuple(bounds), height_offset, height_range, size, heights,
                                       tuple(data[surfaces:surfaces + surface_types]), layout.packed))
         offset = surfaces + _pad4(surface_types)
     if offset > len(data):
         raise ValueError(f"terrain.dat quadtree runs to {offset}, past the end of the data ({len(data)})")
     return offset
+
+
+_LOW4, _HIGH4 = bytes(b & 0x0F for b in range(256)), bytes(b & 0xF0 for b in range(256))
+
+
+def _narrow(samples):
+    """32-bit samples (height << 20 | surface index) as MWO's 16-bit ones (height << 4 | surface index)."""
+    low = int.from_bytes(samples[0::4].translate(_LOW4), "little") | int.from_bytes(samples[2::4].translate(_HIGH4), "little")
+    result = bytearray(len(samples) // 2)
+    result[0::2] = low.to_bytes(len(samples) // 4, "little")
+    result[1::2] = samples[3::4]
+    return bytes(result)
 
 
 @dataclass(frozen=True)
@@ -171,8 +189,11 @@ class VegetationRecord:
 
 def read_objects(data, offset, version=24):
     """Brush and vegetation records from the object octree at offset, in file order.
-    Decals, water volumes, roads, clouds, light shapes, voxels and merged meshes are skipped."""
+    Decals, water volumes, roads, clouds, light shapes, voxels and merged meshes are skipped.
+    Empty for a version whose objects aren't decoded (see OBJECT_VERSIONS)."""
     records = []
+    if version in _LAYOUTS and version not in OBJECT_VERSIONS:
+        return records
     _read_object_node(data, offset, records, _layout(version, "octrees"))
     return records
 

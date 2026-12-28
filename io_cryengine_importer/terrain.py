@@ -7,6 +7,8 @@ Grids are indexed [x][y] (x slow), like the samples, with point (i, j) at world
 import numpy as np
 
 HOLE = 15            # Surface index (a sample's low 4 bits) that marks a hole
+UNSET = 14           # Surface index of a sample with no surface type
+NO_SURFACE = 255
 BASE_STEP = 0.05     # Metres per height step, doubled until the sector's range fits
 
 
@@ -22,6 +24,35 @@ def leaf_heights(leaf):
     while 4095 * step < leaf.range * 65535 - 1e-3:
         step *= 2
     return (leaf.offset + (raw >> 4).astype(np.float32) * step).astype(np.float32), (raw & 0xF) == HOLE
+
+
+def surface_ids(leaf):
+    """The surface type id (leveldata.xml's SurfaceTypeID) of each sample, size x size, NO_SURFACE
+    where there's none. Crysis 3's samples hold the id itself. MWO's index the leaf's types, a list
+    that leaves out indices no sample uses: a sample's rank among those used picks its type (settled
+    by neighbouring sectors agreeing along their shared edges)."""
+    indices = np.frombuffer(leaf.samples, "<u2").reshape(leaf.size, leaf.size) & 0xF
+    table = np.full(16, NO_SURFACE, np.uint8)
+    used = [i for i in np.unique(indices) if i < UNSET]
+    if not leaf.packed:
+        table[used] = used
+    else:
+        for i, surface in zip(used, leaf.surface_types):
+            table[i] = surface
+    return table[indices]
+
+
+def surface_grid(leaves, header):
+    """The whole terrain's surface type ids [x][y], a point per heightmap unit plus the far edge.
+    Coarser leaves give their nearest sample."""
+    side = int(header.heightmap_size)
+    per_sector = int(header.sector_size // header.unit_size)
+    grid = np.full((side + 1, side + 1), NO_SURFACE, np.uint8)
+    for leaf in leaves:
+        nearest = np.rint(np.linspace(0, leaf.size - 1, per_sector + 1)).astype(int)
+        x, y = (int(round(c / header.unit_size)) for c in leaf.bounds[:2])
+        grid[x:x + per_sector + 1, y:y + per_sector + 1] = surface_ids(leaf)[np.ix_(nearest, nearest)]
+    return grid
 
 
 def height_grid(leaves, header, spacing, area=None):

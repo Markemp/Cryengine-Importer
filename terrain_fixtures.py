@@ -24,9 +24,21 @@ def name_field(name, size=256, junk=b""):
     return raw + b"\0" * (size - len(raw))
 
 
+def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 64, 64, 10)):
+    """A whole version 29 terrain.dat of one 64 m sector (1 m units): 4-byte samples (height steps
+    << 20 | surface index), 6 LOD errors, the height step where others keep the range."""
+    size = round(len(leaf_samples) ** 0.5)
+    node = struct.pack("<2h6f2f2i", 8, 0, *bounds, 2.0, step, size, len(surface_types))
+    node += struct.pack(f"<{len(leaf_samples)}I", *(h << 20 | s for h, s in leaf_samples)) + b"\0" * 24
+    node += surface_types + b"\0" * (-len(surface_types) % 4)
+    data = struct.pack("<4b2if2i2f", 29, 0, 6, 1, 0, 64, 1.0, 64, 1, 0.0038, -1.0)
+    data += tables_bytes(("objects/tree.cgf",), ("objects/rock.cgf",), version=29) + node + octree_node([b"\x63" * 40], version=8)
+    return data[:4] + struct.pack("<i", len(data)) + data[8:]
+
+
 def tables_bytes(vegetation=(), brushes=(), materials=(), version=24):
     data = struct.pack("<i", len(vegetation))
-    parameters = 96 if version == 25 else 80  # Group parameters after each vegetation name
+    parameters = {25: 96, 29: 104}.get(version, 80)  # Group parameters after each vegetation name
     data += b"".join(name_field(n) + b"\x01" * parameters for n in vegetation)
     data += struct.pack("<i", len(brushes)) + b"".join(name_field(n) for n in brushes)
     data += struct.pack("<i", len(materials)) + b"".join(name_field(n) for n in materials)
@@ -97,3 +109,20 @@ def merged_sector_block(i, j, k, index, instances):
     16 m sector, 0-65535; scale and angle bytes)."""
     data = struct.pack("<I3i2I", 0xCAFEBAB4, i, j, k, index, len(instances))
     return data + b"".join(struct.pack("<4I", x, y, z, angle << 8 | scale) for x, y, z, scale, angle in instances)
+
+
+def bc3_tile(quadrants, size=256):
+    """A DXT5 tile whose quadrants [row half][column half] are plain RGB565 colours."""
+    block = lambda colour: b"\xff\xff" + b"\0" * 6 + struct.pack("<2HI", colour, colour, 0)
+    half = size // 8
+    return b"".join(block(quadrants[row // half][column // half]) for row in range(size // 4) for column in range(size // 4))
+
+
+def cover_bytes(index, tiles, multiplier=1.0, texture_format=24, size=256):
+    """A cover.ctc: its header, a colour and a normal layer, the tile index (the quadtree in
+    pre-order: a node with a tile is followed by its four children, -1 is one without), then each tile's colours and normals."""
+    size_bytes = size * size // (2 if texture_format == 22 else 1)
+    layer = struct.pack("<2H2I", size, 155, texture_format, size_bytes)
+    data = b"CRY\0" + struct.pack("<2B3Hf", 100, 0, 9, 2, 0, multiplier) + layer * 2
+    data += struct.pack(f"<H{len(index)}h", len(index), *index)
+    return data + b"".join(tile + b"\0" * size_bytes for tile in tiles)

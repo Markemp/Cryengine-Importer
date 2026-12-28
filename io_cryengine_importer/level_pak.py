@@ -15,6 +15,7 @@ from typing import Optional
 TERRAIN = "terrain/terrain.dat"
 MISSION = "mission_mission0.xml"
 LEVELDATA = "leveldata.xml"
+COVER = "terrain/cover.ctc"
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,11 @@ def open_level(level_pak):
         if os.path.isfile(terrain_pak):
             found[TERRAIN] = _read_entries(terrain_pak, (TERRAIN,))[TERRAIN]
     return LevelFiles(terrain=found[TERRAIN], mission=found[MISSION], leveldata=found[LEVELDATA])
+
+
+def terrain_cover(level_pak):
+    """The ground's colour map (cover.ctc), or None. Apart from open_level for its size (10-45 MB)."""
+    return _read_entries(level_pak, (COVER,))[COVER]
 
 
 def extract_entries(pak, names, folder):
@@ -71,28 +77,34 @@ def level_game_dir(level_pak):
         folder = parent
 
 
-def _layers(leveldata):
-    """leveldata.xml's <Layer> elements (none without one). Raises ValueError if it isn't XML."""
+def _elements(leveldata, tag):
+    """leveldata.xml's elements of a tag (none without one). Raises ValueError if it isn't XML."""
     if not leveldata:
         return []
     try:
-        return list(ET.fromstring(leveldata).iter("Layer"))
+        return list(ET.fromstring(leveldata).iter(tag))
     except ET.ParseError as e:
         raise ValueError(f"leveldata.xml is not XML: {e}") from e
+
+
+def surface_types(leveldata):
+    """Surface type id -> its detail material (a .mtl path without the extension) from leveldata.xml."""
+    return {int(surface.get("SurfaceTypeID", "0")): surface.get("DetailMaterial")
+            for surface in _elements(leveldata, "SurfaceType") if surface.get("DetailMaterial")}
 
 
 def layer_names(leveldata):
     """Layer id -> name from leveldata.xml. Id 0 (shared by every game-mode layer)
     and any id more than one layer uses are left out."""
     names = {}
-    for layer in _layers(leveldata):
+    for layer in _elements(leveldata, "Layer"):
         names.setdefault(int(layer.get("Id", "0")), []).append(layer.get("Name", ""))
     return {i: n[0] for i, n in names.items() if i != 0 and len(n) == 1}
 
 
 def layer_parents(leveldata):
     """Layer name -> its parent layer's name, or None, from leveldata.xml (Crysis 3 nests its layers)."""
-    return {layer.get("Name", ""): layer.get("Parent") or None for layer in _layers(leveldata)}
+    return {layer.get("Name", ""): layer.get("Parent") or None for layer in _elements(leveldata, "Layer")}
 
 
 def read_matching(pak, wanted):

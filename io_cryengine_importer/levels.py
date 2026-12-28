@@ -122,13 +122,12 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
 
     root = _new_collection(level, bpy.context.scene.collection)
-    if tod is not None:
-        sky.add_sky(level, tod, root)
+    sun = sky.add_sky(level, tod, root) if tod is not None else None
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
         _add_terrain(*grids, header.ocean_level, root,
                      _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report),
-                     lambda: _ocean_material(level, tod, basedir, report))
+                     lambda: _ocean_material(level, tod, sun, basedir, report))
     cache = {}
 
     def prototype_for(placement):
@@ -305,12 +304,17 @@ def _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, r
                                   coloured=header.version >= 29)
 
 
-def _ocean_material(level, tod, basedir, report):
-    """The ocean's water, in the colour the level's time of day gives it (black without one)."""
-    colour = tod.colour("Ocean fog color", tod.start) if tod is not None else None
-    exposure = tod.exposure(tod.start) if colour is not None else 1
-    return water.build(f"{level} Ocean", tod.ocean_material if tod is not None else None,
-                       [c * exposure for c in colour or (0, 0, 0)], basedir, report)
+def _ocean_material(level, tod, sun, basedir, report):
+    """The ocean's water, in the colour the level's time of day gives it (black without one), following
+    the sun's hour if the level's came in."""
+    material, colour = water.build(f"{level} Ocean", tod.ocean_material if tod is not None else None, basedir, report)
+    if tod is not None and tod.colour("Ocean fog color", tod.start) is not None:
+        shade = lambda hour: [c * tod.exposure(hour) for c in tod.colour("Ocean fog color", hour)]
+        if sun is not None:
+            sky.follow_hour(colour, "default_value", shade, tod, sun)
+        else:
+            colour.default_value = (*shade(tod.start), 1.0)
+    return material
 
 
 def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):

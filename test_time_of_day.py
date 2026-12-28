@@ -79,6 +79,11 @@ class TestSun(unittest.TestCase):
         self.assertDirection((math.sqrt(0.5), 0, math.sqrt(0.5)), 15)
         self.assertDirection((-math.sqrt(0.5), 0, math.sqrt(0.5)), 9)
 
+    def test_a_sun_in_lux(self):  # KCD2's; its old multiplier is still there, unused
+        tod = time_of_day.read(mission(variables=number("Sun color multiplier", "0:0.002:36,") + number("Sun intensity", "0:80000:36,")
+                                       + colour("Sun color", "0:(0.25:0.25:0.25):36,")))
+        self.assertAlmostEqual(2, tod.light_colour(12)[0])
+
     def test_at_night_the_light_is_the_moon(self):  # Dusk is at 18:05, 5 minutes to either side
         self.assertDirection((math.sqrt(0.5), 0, math.sqrt(0.5)), 23)
 
@@ -149,6 +154,13 @@ class TestSky(unittest.TestCase):
         up, side = self.sky(9, self.DAY)
         self.assertGreater(up[2], 2 * up[0])
         self.assertGreater(side[0] / side[2], up[0] / up[2])
+
+    def test_the_layers_and_the_suns_glow_make_the_sky(self):  # What Blender's nodes put together
+        tod = time_of_day.read(mission(variables=self.DAY))
+        directions = np.array(((0, 0, 1), (0.6, 0, 0.8), (1, 0, 0)), dtype=float)
+        steady, haze = tod.sky_layers(directions, 15)
+        cosines = directions @ np.array(tod.sun_direction(15))
+        self.assertTrue(np.allclose(tod.sky(directions, 15), steady + haze * time_of_day.glow(cosines, tod.sharpness(15))[:, None]))
 
     def test_it_reddens_as_the_sun_sets_and_goes_out_at_night(self):
         (noon,), (dusk,), (night,) = (self.sky(hours, self.DAY, ((1, 0, 0.05),)) for hours in (12, 18, 24))

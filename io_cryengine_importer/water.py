@@ -18,9 +18,9 @@ ROUGHNESS = 0.05
 WAVE_FADE = 100           # Metres away at which waves are half as steep: far ones are smaller than a pixel
 
 
-def build(name, mtl, colour, basedir, report):
-    """The water material of a level's ocean: mtl its .mtl's path without the extension (or None), colour
-    the light it gives back."""
+def build(name, mtl, basedir, report):
+    """The water material of a level's ocean (mtl: its .mtl's path without the extension, or None), and the
+    socket for its colour, the light it gives back: black until set."""
     material = bpy.data.materials.new(name)
     material.use_nodes = True
     tree = material.node_tree
@@ -37,10 +37,10 @@ def build(name, mtl, colour, basedir, report):
         tree.links.new(_normal(tree, slopes, 1), facing.inputs['Normal'])
     bias = setting("FresnelBias", 0.05)
     fresnel = _math(tree, 'MULTIPLY_ADD', _math(tree, 'POWER', facing.outputs['Facing'], 5), 1 - bias, bias)
-    depths = _node(tree, 'ShaderNodeEmission', {'Color': tuple(colour) + (1.0,)})
+    depths = _node(tree, 'ShaderNodeEmission', {'Color': (0.0, 0.0, 0.0, 1.0)})
     mix = _node(tree, 'ShaderNodeMixShader', {0: fresnel, 1: depths.outputs[0], 2: mirror.outputs[0]})
     _node(tree, 'ShaderNodeOutputMaterial', {0: mix.outputs[0]})
-    return material
+    return material, depths.inputs['Color']
 
 
 def _read_water(name, mtl, basedir, report):

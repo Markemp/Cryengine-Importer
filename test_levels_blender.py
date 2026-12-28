@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import io_cryengine_importer as addon
-from io_cryengine_importer import constants, terrain_material, time_of_day
+from io_cryengine_importer import constants, level_pak, sky, terrain_material, time_of_day
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.levels import import_level
 from io_cryengine_importer.placements import trs_matrix
@@ -263,12 +263,61 @@ class TestSky(LevelTestCase):
         self.run_import(mode='OBJECTS')
         world = bpy.context.scene.world
         self.assertEqual("testlevel Sky", world.name)
-        image = next(n.image for n in world.node_tree.nodes if n.type == 'TEX_ENVIRONMENT')
-        width, height = image.size
-        pixel = lambda x, y: [round(c, 2) for c in image.pixels[(y * width + x) * 4:][:3]]
-        self.assertEqual([0, 0, 1], pixel(0, height - 1))
-        self.assertEqual([1, 0, 0], pixel(0, 0))
-        self.assertTrue(image.packed_file)
+        images = {n.image for n in world.node_tree.nodes if n.type == 'TEX_IMAGE'}
+        self.assertEqual(2, len(images))
+        self.assertTrue(all(image.packed_file for image in images))
+
+    def rendered_sky(self, upwards):
+        """The world's colour looking straight up, or a little above level."""
+        scene = bpy.context.scene
+        for obj in list(bpy.data.objects):
+            if obj.type == 'MESH':
+                bpy.data.objects.remove(obj)
+        camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
+        camera.data.angle = 0.01
+        camera.rotation_euler = (math.pi if upwards else math.pi / 2 + 0.2, 0, 0)
+        scene.collection.objects.link(camera)
+        scene.camera = camera
+        scene.render.engine = 'CYCLES'
+        scene.cycles.samples = 1
+        scene.render.resolution_x = scene.render.resolution_y = 4
+        scene.view_settings.view_transform = 'Raw'
+        scene.render.image_settings.file_format = 'OPEN_EXR'
+        scene.render.filepath = os.path.join(self.game, "sky.exr")
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(scene.render.filepath, check_existing=False)
+        return np.array(image.pixels[:]).reshape(-1, 4)[:, :3].mean(axis=0)
+
+    def test_the_world_looks_as_the_sky_is_worked_out(self):
+        self.pak = self.level_pak(self.terrain, mission=SKY_MISSION.replace("</TimeOfDay>", """
+  <Variable Name="Sky light: Sun intensity"><Spline Keys="0:(1:0.9:0.8):36,"/></Variable>
+  <Variable Name="Sky light: Sun intensity multiplier"><Spline Keys="0:20:36,"/></Variable></TimeOfDay>"""))
+        self.run_import(mode='OBJECTS')
+        world = bpy.context.scene.world
+        tod = time_of_day.read(level_pak.open_level(self.pak).mission)
+        for hour in (15.0, 32.25):  # At a picture of the sky, and between two (the day after)
+            sky.sun_of(world)[sky.HOUR] = hour
+            sky.sun_of(world).update_tag()
+            for upwards, direction in ((True, (0, 0, 1)), (False, (0, math.cos(0.2), math.sin(0.2)))):
+                with self.subTest(hour=hour, upwards=upwards):
+                    expected = tod.sky(np.array([direction], dtype=float), hour % 24)[0] * tod.exposure(hour % 24)
+                    self.assertTrue(np.allclose(expected, self.rendered_sky(upwards), rtol=0.08, atol=0.01),
+                                    (expected, self.rendered_sky(upwards)))
+
+    def test_the_hour_moves_the_sun(self):
+        self.run_import(mode='OBJECTS')
+        sun = sky.sun_of(bpy.context.scene.world)
+        self.assertEqual(15, sun[sky.HOUR])
+        for hour, east, up in ((9.0, -0.70711, 0.70711), (36.0, 0, 1), (15.0, 0.70711, 0.70711)):
+            sun[sky.HOUR] = hour
+            sun.update_tag()
+            bpy.context.view_layer.update()
+            to_sun = sun.matrix_world.to_3x3() @ mathutils.Vector((0, 0, 1))
+            self.assertLess((to_sun - mathutils.Vector((east, 0, up))).length, 1e-3, hour)
+        sun[sky.HOUR] = 18 + 5 / 60  # Dusk: the sun has gone, the moon isn't out
+        sun.update_tag()
+        bpy.context.view_layer.update()
+        self.assertAlmostEqual(0, sun.data.energy, places=3)
 
     def test_a_world_the_user_set_up_is_kept_and_no_sun_added(self):
         world = bpy.data.worlds.new("Mine")

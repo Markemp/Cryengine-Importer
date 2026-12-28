@@ -21,6 +21,7 @@ _KEY = re.compile(r"([^:,]+):(\([^)]*\)|[^:,]+)(?::[^,]*)?,?")
 EARTH_RADIUS, ATMOSPHERE = 6368.0, 100.0  # km
 MIE_HEIGHT, RAYLEIGH_HEIGHT = 1.2, 7.994  # km: where the haze and the air thin out
 DATED_LATITUDE, DATED_NOON = 49.95, 13.0  # Levels with a date are KCD2's: Kuttenberg, on summer time
+LUX = 10000                               # The engine's scale for a sun given in lux
 SCATTERING_UNIT = 1e-4                    # The editor's Mie and Rayleigh values are in these
 NIGHT_HORIZON = -0.1                      # Height (sine) below which the night gradient is all horizon
 VIEW_STEPS, SUN_STEPS = 32, 16
@@ -86,7 +87,11 @@ class TimeOfDay:
 
     def light_colour(self, hours):
         """The sun's or moon's colour and strength, faded out and in where they change over."""
-        colour = self.colour("Sun color", hours) or (1.0, 1.0, 1.0)
+        lux = self.value("Sun intensity", hours)
+        if lux is None:
+            colour = self.colour("Sun color", hours) or (1.0, 1.0, 1.0)
+        else:  # KCD2
+            colour = tuple(channel * lux[0] / LUX for channel in self.value("Sun color", hours) or (1.0, 1.0, 1.0))
         fade = 1.0
         for first, last in (self.dawn, self.dusk):
             half = (last - first) / 2
@@ -104,7 +109,19 @@ class TimeOfDay:
     def sky(self, directions, hours):
         """The sky's colour in each direction (an n x 3 array of unit vectors) as an n x 3 array."""
         directions = directions / np.linalg.norm(directions, axis=1, keepdims=True)
-        return self._night_sky(directions[:, 2], hours) + self._day_sky(directions, hours)
+        steady, haze = self.sky_layers(directions, hours)
+        return steady + haze * glow(directions @ np.array(self.sun_direction(hours)), self.sharpness(hours))[:, None]
+
+    def sky_layers(self, directions, hours):
+        """The sky in two smooth n x 3 parts: the air and night, and the haze, to be multiplied by the
+        sun's glow() (which is too sharp, and moves too fast, to keep in a small picture of the sky)."""
+        haze, air = self._day_sky(directions, hours)
+        return self._night_sky(directions[:, 2], hours) + air, haze
+
+    def sharpness(self, hours):
+        """How tightly the haze glows round the sun (Nishita's g)."""
+        g = (self.value("Sky light: Sun anisotropy factor", hours) or (-0.99,))[0]
+        return float(np.clip(g, -SHARPEST_GLOW, SHARPEST_GLOW))
 
     def _night_sky(self, heights, hours):
         horizon = np.array(self.colour("Night sky: Horizon color", hours) or (0, 0, 0))
@@ -114,15 +131,14 @@ class TimeOfDay:
         return horizon + (zenith - horizon) * (blend * (2 - blend))[:, None]
 
     def _day_sky(self, directions, hours):
-        """Sunlight scattered once towards the viewer by the air (Rayleigh) and haze (Mie)."""
+        """Sunlight scattered once towards the viewer by the haze (Mie; without its glow) and the air (Rayleigh)."""
         intensity = self.colour("Sky light: Sun intensity", hours)
         if intensity is None:
-            return 0.0
+            return np.zeros_like(directions), np.zeros_like(directions)
         number = lambda name, default: (self.value(f"Sky light: {name}", hours) or (default,))[0]
         mie = SCATTERING_UNIT * number("Mie scattering", 4.8)
         wavelengths = np.array([number(f"Wavelength ({c})", w) for c, w in zip("RGB", (650, 570, 475))])
         rayleigh = SCATTERING_UNIT * number("Rayleigh scattering", 2.0) * (wavelengths / 1000) ** -4
-        g = float(np.clip(number("Sun anisotropy factor", -0.99), -SHARPEST_GLOW, SHARPEST_GLOW))
         sun = np.array(self.sun_direction(hours))
 
         view = directions.copy()
@@ -143,10 +159,13 @@ class TimeOfDay:
         haze_light = (haze[..., None] * lost * steps[..., None]).sum(axis=1)
         air_light = (air[..., None] * lost * steps[..., None]).sum(axis=1)
 
-        cosine = -directions @ sun
-        mie_phase = 1.5 * (1 - g * g) / (2 + g * g) * (1 + cosine ** 2) / np.maximum(1 + g * g - 2 * g * cosine, 1e-6) ** 1.5
-        rayleigh_phase = 0.75 * (1 + cosine ** 2)
-        return np.array(intensity) * (haze_light * mie * mie_phase[:, None] + air_light * rayleigh * rayleigh_phase[:, None])
+        rayleigh_phase = 0.75 * (1 + (directions @ sun) ** 2)
+        return np.array(intensity) * haze_light * mie, np.array(intensity) * air_light * rayleigh * rayleigh_phase[:, None]
+
+
+def glow(cosines, g):
+    """How much of its light the haze sends each way (Mie's phase): cosines of the angles from the sun."""
+    return 1.5 * (1 - g * g) / (2 + g * g) * (1 + cosines ** 2) / (1 + g * g + 2 * g * cosines) ** 1.5
 
 
 def _to_atmosphere(points, directions):

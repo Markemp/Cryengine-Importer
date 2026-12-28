@@ -40,7 +40,7 @@ from . import Cryengine_Importer
 from . import converter
 from . import animations
 from . import bones
-from . import sc_animations, sc_lights, sc_parts, vehicle_import
+from . import sc_animations, sc_lights, sc_parts, sky, vehicle_import
 from . import material_sets
 from . import cast, cutscenes, human_rig
 from . import materials, unsplitter
@@ -1310,6 +1310,24 @@ class VehiclePanel(bpy.types.Panel):
                     box.prop(root, f'["{key}"]', text=text, slider=True)
 
 
+class SkyPanel(bpy.types.Panel):
+    bl_label = "Time of Day"
+    bl_idname = "CRYENGINE_PT_sky"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return sky.sun_of(context.scene.world) is not None
+
+    def draw(self, context):
+        sun = sky.sun_of(context.scene.world)
+        self.layout.use_property_split = True
+        self.layout.use_property_decorate = True  # The dot that keyframes it
+        self.layout.prop(sun, f'["{sky.HOUR}"]', text="Hour", slider=True)
+
+
 class MaterialSetsPanel(bpy.types.Panel):
     bl_label = "Material Sets"
     bl_space_type = 'VIEW_3D'
@@ -1771,6 +1789,7 @@ classes = (
      SCShipPanel,
      VehicleLights,
      VehiclePanel,
+     SkyPanel,
      ApplyMaterialSet,
      PaintPreset,
      MaterialSetsPanel,

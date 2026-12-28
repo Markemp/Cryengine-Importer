@@ -58,6 +58,11 @@ class TestReadCover(unittest.TestCase):
         self.assertColour(cover, 511, 0, BLUE)
         self.assertColour(cover, 0, 511, GREEN)
 
+    def test_coarser_tiles_are_smoothed_when_enlarged(self):
+        """As the game's filtering does: a quarter of the way, then three quarters."""
+        cover = read_cover(cover_bytes([0, 1, *NONE, -1, -1, -1], [bc3_tile(((BLACK, BLACK), (WHITE, WHITE))), PLAIN(BLACK)]))
+        self.assertEqual([0, 64, 191, 255], [int(v) for v in cover.pixels[511, 254:258, 0]])
+
     def test_junk_above_the_format_byte_is_ignored(self):
         """Some levels leave leftovers there (Alpine Peaks 0xA1EF18)."""
         read_cover(cover_bytes([0, *NONE], [PLAIN(RED)], texture_format=0xA1EF18))

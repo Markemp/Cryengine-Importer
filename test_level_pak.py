@@ -22,7 +22,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.level_pak import LevelFiles, extract_entries, level_game_dir, layer_names, layer_parents, open_level
+from io_cryengine_importer.level_pak import LevelFiles, extract_entries, level_game_dir, layer_names, layer_parents, open_level, surface_types
 
 TERRAIN = b"\x18terrain bytes"
 MISSION = b"<Mission/>"
@@ -165,6 +165,14 @@ class TestLevelGameDir(unittest.TestCase):
 
     def test_outside_levels_is_none(self):
         self.assertIsNone(level_game_dir(os.path.join("D:", os.sep, "downloads", "level.pak")))
+
+
+class TestSurfaceTypes(unittest.TestCase):
+    def test_detail_materials_by_id(self):
+        leveldata = b"""<LevelData><SurfaceTypes><SurfaceType Name="a" SurfaceTypeID="0" DetailMaterial="Materials/terrain/mud"/>
+                        <SurfaceType Name="b" SurfaceTypeID="3" DetailMaterial=""/></SurfaceTypes></LevelData>"""
+        self.assertEqual({0: "Materials/terrain/mud"}, surface_types(leveldata))
+        self.assertEqual({}, surface_types(None))
 
 
 if __name__ == "__main__":

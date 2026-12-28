@@ -23,7 +23,7 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from terrain_fixtures import header_bytes
-from io_cryengine_importer.terrain import height_grid, leaf_heights
+from io_cryengine_importer.terrain import NO_SURFACE, height_grid, leaf_heights, surface_grid, surface_ids
 from io_cryengine_importer.terrain_dat import TerrainLeaf, read_header
 
 HOLE = 15
@@ -125,6 +125,35 @@ class TestHeightGrid(unittest.TestCase):
         for spacing in (1, 3, 128):  # Below the 2 m unit, not dividing 64 m, above a sector
             with self.assertRaises(ValueError):
                 height_grid([], header(1), spacing)
+
+
+class TestSurfaces(unittest.TestCase):
+    def leaf(self, indices, types, x=0, packed=True):
+        """A leaf whose samples hold these surface indices ([x][y]) and list these types."""
+        values = [(7 << 4) | i for row in indices for i in row]
+        return TerrainLeaf(bounds=(x, 0, 0, x + 64, 64, 100), offset=0.0, range=0.001, size=len(indices),
+                           samples=struct.pack(f"<{len(values)}H", *values), surface_types=types, packed=packed)
+
+    def test_indices_pick_from_the_leafs_types(self):
+        self.assertEqual([[3, 1], [1, 3]], surface_ids(self.leaf([[0, 1], [1, 0]], (3, 1))).tolist())
+
+    def test_the_types_leave_out_unused_indices(self):
+        """Caustic Valley: types (2, 0) for samples using 1 and 4."""
+        self.assertEqual([[2, 0], [0, 2]], surface_ids(self.leaf([[1, 4], [4, 1]], (2, 0))).tolist())
+
+    def test_crysis_3_samples_hold_the_type_itself(self):
+        self.assertEqual([[4, 4], [2, 4]], surface_ids(self.leaf([[4, 4], [2, 4]], (4,), packed=False)).tolist())
+
+    def test_unset_holes_and_indices_past_the_types_have_none(self):
+        self.assertEqual([[5, NO_SURFACE], [NO_SURFACE, NO_SURFACE]],
+                         surface_ids(self.leaf([[0, 14], [15, 3]], (5,))).tolist())
+
+    def test_grid_covers_the_terrain_at_the_heightmaps_spacing(self):
+        """Coarser leaves take the nearest sample; sectors with no leaf have none."""
+        grid = surface_grid([self.leaf([[0, 1], [0, 1]], (3, 1))], header(2))
+        self.assertEqual((65, 65), grid.shape)
+        self.assertEqual([3, 1], [grid[5, 0], grid[5, 32]])
+        self.assertEqual(NO_SURFACE, grid[60, 60])
 
 
 if __name__ == "__main__":

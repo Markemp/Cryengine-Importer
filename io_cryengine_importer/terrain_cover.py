@@ -47,17 +47,26 @@ def _read(data):
     if not tiles or start + (max(tile for *_, tile in tiles) + 1) * stride > len(data):
         raise ValueError("cover.ctc has no tiles, or ends before the last one")
     finest = tiles[-1][0]
-    pixels = np.zeros((size << finest, size << finest, 3), np.uint8)
-    complete = {depth for depth in range(finest + 1) if sum(t[0] == depth for t in tiles) == 4 ** depth}
-    for depth, x, y, tile in tiles:
-        if depth < max(complete, default=0):
-            continue  # Wholly covered by finer tiles
-        at = start + tile * stride
-        colours = _decode(data[at:at + colour_bytes], size).transpose(1, 0, 2)  # Stored [x][y]
-        repeat = 1 << (finest - depth)
-        side = size * repeat
-        pixels[y * side:(y + 1) * side, x * side:(x + 1) * side] = colours.repeat(repeat, 0).repeat(repeat, 1)
+    depths = [[t[1:] for t in tiles if t[0] == depth] for depth in range(finest + 1)]
+    coarsest = max(depth for depth, found in enumerate(depths) if len(found) == 4 ** depth)  # Finer ones may have gaps
+    pixels = np.zeros((size << coarsest, size << coarsest, 3), np.uint8)
+    for depth in range(coarsest, finest + 1):
+        if depth > coarsest:
+            pixels = _enlarge(_enlarge(pixels).transpose(1, 0, 2)).transpose(1, 0, 2)
+        for x, y, tile in depths[depth]:
+            at = start + tile * stride
+            colours = _decode(data[at:at + colour_bytes], size)
+            pixels[y * size:(y + 1) * size, x * size:(x + 1) * size] = colours.transpose(1, 0, 2)  # Stored [x][y]
     return Cover(pixels, multiplier)
+
+
+def _enlarge(pixels):
+    """Twice as many rows, blended between the old ones."""
+    near = pixels.astype(np.uint16) * 3 + 2
+    result = np.empty((2 * len(pixels), *pixels.shape[1:]), np.uint8)
+    result[0::2] = (near + pixels[np.maximum(np.arange(len(pixels)) - 1, 0)]) // 4
+    result[1::2] = (near + pixels[np.minimum(np.arange(len(pixels)) + 1, len(pixels) - 1)]) // 4
+    return result
 
 
 def _tiles(index):

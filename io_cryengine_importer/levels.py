@@ -25,8 +25,8 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat, weapons,
-               vehicle_import)
+from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_cover, terrain_dat,
+               terrain_material, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
@@ -112,7 +112,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     root = _new_collection(level, bpy.context.scene.collection)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
-        _add_terrain(*grids, header.ocean_level, root)
+        _add_terrain(*grids, header.ocean_level, root, _ground_material(level, level_pak_path, header, report))
     cache = {}
 
     def prototype_for(placement):
@@ -254,8 +254,20 @@ def _follow_coarse_border(heights, ratio):
         edge[:] = np.interp(steps, steps[::ratio], edge[::ratio])
 
 
-def _add_terrain(grids, whole, ocean_level, root):
-    """A Terrain collection with each grid as a mesh (quads touching a hole dropped)
+def _ground_material(level, level_pak_path, header, report):
+    """The terrain's material: the level's colour map, or plain earth for a level without a readable one."""
+    cover = None
+    data = level_pak.terrain_cover(level_pak_path)
+    if data is not None:
+        try:
+            cover = terrain_cover.read_cover(data)
+        except ValueError as e:
+            report.add_warning(f"{level}: the ground has no colour map: {e}")
+    return terrain_material.build(f"{level} Ground", cover, header.sectors_per_side * header.sector_size)
+
+
+def _add_terrain(grids, whole, ocean_level, root, material):
+    """A Terrain collection with each grid as a mesh in material (quads touching a hole dropped)
     and, if some terrain is below the ocean level, a flat Ocean plane over the whole
     level. Nothing if the terrain is all holes."""
     meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
@@ -265,6 +277,7 @@ def _add_terrain(grids, whole, ocean_level, root):
         return
     collection = _new_collection("Terrain", root)
     for name, mesh in meshes:
+        mesh.materials.append(material)
         collection.objects.link(bpy.data.objects.new(name, mesh))
 
     heights, holes, spacing = whole

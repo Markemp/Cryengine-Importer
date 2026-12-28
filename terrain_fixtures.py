@@ -97,3 +97,19 @@ def merged_sector_block(i, j, k, index, instances):
     16 m sector, 0-65535; scale and angle bytes)."""
     data = struct.pack("<I3i2I", 0xCAFEBAB4, i, j, k, index, len(instances))
     return data + b"".join(struct.pack("<4I", x, y, z, angle << 8 | scale) for x, y, z, scale, angle in instances)
+
+
+def bc3_tile(quadrants, size=256):
+    """A DXT5 tile whose quadrants [row half][column half] are plain RGB565 colours."""
+    block = lambda colour: b"\xff\xff" + b"\0" * 6 + struct.pack("<2HI", colour, colour, 0)
+    half = size // 8
+    return b"".join(block(quadrants[row // half][column // half]) for row in range(size // 4) for column in range(size // 4))
+
+
+def cover_bytes(index, tiles, multiplier=1.0, texture_format=24, size=256):
+    """A cover.ctc: its header, a colour and a normal layer, the tile index (the quadtree in
+    pre-order: a node with a tile is followed by its four children, -1 is one without), then each tile's colours and normals."""
+    layer = struct.pack("<2H2I", size, 155, texture_format, size * size)
+    data = b"CRY\0" + struct.pack("<2B3Hf", 100, 0, 9, 2, 0, multiplier) + layer * 2
+    data += struct.pack(f"<H{len(index)}h", len(index), *index)
+    return data + b"".join(tile + b"\0" * (size * size) for tile in tiles)

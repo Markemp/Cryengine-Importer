@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
 from test_vehicles_blender import write_vehicle
-from terrain_fixtures import (brush_bytes, header_bytes, merged_sector_block as block, node_bytes, terrain_dat_bytes,
+from terrain_fixtures import (bc3_tile, brush_bytes, cover_bytes, header_bytes, merged_sector_block as block, node_bytes, terrain_dat_bytes,
                               vegetation_bytes)
 from types import SimpleNamespace
 from unittest import mock
@@ -350,6 +350,37 @@ class TestImportLevelTerrain(LevelTestCase):
         self.level_pak(terrain_dat_bytes(terrain=terrain_leaf(HEIGHTS, holes={(i, j) for i in range(3) for j in range(3)})))
         self.run_import(mode='OBJECTS', terrain_spacing=32)
         self.assertNotIn("Terrain", bpy.data.collections)
+
+    def ground_nodes(self, name="Terrain"):
+        """The terrain mesh's material's nodes by type."""
+        (material,) = self.terrain_objects()[name].data.materials
+        return {node.type: node for node in material.node_tree.nodes}
+
+    def test_terrain_wears_the_levels_colour_map(self):
+        red, green = 0xF800, 0x07E0
+        self.level_pak(self.terrain, extra={"terrain/cover.ctc": cover_bytes([0, -1, -1, -1, -1], [bc3_tile(((red, red), (green, green)))], 0.125)})
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        nodes = self.ground_nodes()
+        image = nodes['TEX_IMAGE'].image
+        self.assertEqual((256, 256), tuple(image.size))
+        self.assertIsNotNone(image.packed_file)
+        self.assertEqual([1, 0, 0, 1], [round(v) for v in image.pixels[:4]])            # x = 0
+        self.assertEqual([0, 1, 0, 1], [round(v) for v in image.pixels[255 * 4:256 * 4]])  # x = 64 m
+        self.assertAlmostEqual(1 / 64, nodes['MAPPING'].inputs['Scale'].default_value[0])
+        self.assertAlmostEqual(0.125, nodes['MIX'].inputs[7].default_value[0])
+        self.assertEqual("", self.report.error or "")
+
+    def test_terrain_without_a_colour_map_is_earth(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        nodes = self.ground_nodes()
+        self.assertNotIn('TEX_IMAGE', nodes)
+        self.assertLess(max(nodes['BSDF_PRINCIPLED'].inputs['Base Color'].default_value[:3]), 0.5)
+
+    def test_an_unreadable_colour_map_is_reported(self):
+        self.level_pak(self.terrain, extra={"terrain/cover.ctc": b"nonsense"})
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        self.assertNotIn('TEX_IMAGE', self.ground_nodes())
+        self.assertIn("cover.ctc", str(vars(self.report)))
 
     def test_terrain_can_be_left_out(self):
         self.run_import(mode='OBJECTS', terrain_spacing=None)

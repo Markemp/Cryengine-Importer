@@ -1,5 +1,6 @@
 """The ground's material: a level's colour map (terrain_cover.py) under the tiling detail textures
-of its surface types, as Crysis 3's Terrain.cfx mixes them.
+of its surface types, as Crysis 3's and KCD2's Terrain.cfx mix them (MWO's isn't shipped; taken to
+be Crysis 3's).
 
 Everything is laid out in the terrain meshes' own (world) coordinates, so no UV maps are needed.
 """
@@ -18,6 +19,7 @@ from .terrain import NO_SURFACE
 EARTH = (0.09, 0.07, 0.05)  # Linear; a level without a colour map
 PER_IMAGE = 3               # Surface types per weight image, one a channel
 MAX_IMAGES = 28             # EEVEE takes 32 textures a material, some its own: past this, normal maps are left out
+MAX_SURFACES = 20           # and, of a level's surface types, the least used (KCD2 has up to 39)
 
 
 @dataclass(frozen=True)
@@ -28,14 +30,16 @@ class _Surface:
     normal: str
     tiling: tuple    # Repeats per metre
     strength: float
+    fade: float      # Metres at which the colour map has replaced the texture (KCD2)
     tint: tuple
     box: bool        # Projected along each axis (a .mtl with x, y and z submaterials), for cliffs
 
 
-def build(name, cover, extent, surface_grid, unit, surfaces, basedir, report):
+def build(name, cover, extent, surface_grid, unit, surfaces, basedir, report, coloured=False):
     """A material for terrain meshes in world coordinates. cover: a terrain_cover.Cover over
     extent metres from the origin, or None for plain earth. surface_grid: terrain.surface_grid's
-    ids, a point every unit metres; surfaces: id -> .mtl path without its extension."""
+    ids, a point every unit metres; surfaces: id -> .mtl path without its extension.
+    coloured: the detail textures are the ground's colours (KCD2), not greys that shade the colour map."""
     material = bpy.data.materials.new(name)
     material.use_nodes = True
     tree = material.node_tree
@@ -51,16 +55,17 @@ def build(name, cover, extent, surface_grid, unit, surfaces, basedir, report):
     spare = MAX_IMAGES - (cover is not None) - -(-len(layers) // PER_IMAGE) - len(layers)
     colour, bumps = base, None
     for surface, weight in zip(layers, weights):
-        detail = _texture(tree, position, _data_texture(surface.diffuse), surface.tiling,
+        detail = _texture(tree, position, _detail_texture(surface.diffuse, 'sRGB' if coloured else 'Non-Color'), surface.tiling,
                           **({'projection': 'BOX', 'projection_blend': 0.3} if surface.box else {}))
-        layer = _node(tree, 'ShaderNodeGroup', node_tree=_layer_group(), label=surface.name)
+        layer = _node(tree, 'ShaderNodeGroup', node_tree=_coloured_layer_group() if coloured else _layer_group(),
+                      label=surface.name)
         for socket, value in (("Colour", colour), ("Base", base), ("Detail", detail.outputs['Color']), ("Weight", weight),
-                              ("Strength", surface.strength), ("Tint", surface.tint)):
+                              ("Fade", surface.fade) if coloured else ("Strength", surface.strength), ("Tint", surface.tint)):
             _feed(tree, value, layer.inputs[socket])
         colour = layer.outputs[0]
         if surface.normal and spare > 0:
             spare -= 1
-            normal = _texture(tree, position, _data_texture(surface.normal), surface.tiling)
+            normal = _texture(tree, position, _detail_texture(surface.normal), surface.tiling)
             bump = _node(tree, 'ShaderNodeGroup', node_tree=_bump_group())
             for socket, value in (("Map", normal.outputs['Color']), ("Weight", weight)):
                 _feed(tree, value, bump.inputs[socket])
@@ -87,6 +92,8 @@ def _surfaces(name, surface_grid, surfaces, basedir, report):
             continue
         found.append(surface)
         files |= {f for f in (surface.diffuse, surface.normal) if f}
+        if len(found) == MAX_SURFACES:
+            break
     if missing:
         report.add_warning(f"{name}: no material or texture for {', '.join(missing)}")
     unreadable = _fix_textures(files, unsplitter_command())
@@ -114,7 +121,7 @@ def _read_surface(surface_id, path, basedir):
     params = params.attrib if params is not None else {}
     return _Surface(surface_id, os.path.basename(path), diffuse, None if sides else _texture_file(info.textures.get("Bumpmap"), basedir),
                     (float(tiling.get("TileU", 1)), float(tiling.get("TileV", 1))),
-                    float(params.get("DetailTextureStrength", 1)), tuple(info.diffuse[:3]) + (1.0,), bool(sides))
+                    float(params.get("DetailTextureStrength", 1)), 100 * float(params.get("SecondPassDistance", 1)), tuple(info.diffuse[:3]) + (1.0,), bool(sides))
 
 
 def _texture_file(texture, basedir):
@@ -150,14 +157,31 @@ def _layer_group():
         root = _vector(tree, 'POWER', given["Base"], (0.5,) * 3)
         change = _vector(tree, 'SCALE', _vector(tree, 'SUBTRACT', given["Detail"], (0.5,) * 3), scale=given["Strength"])
         lit = _vector(tree, 'MINIMUM', _vector(tree, 'MAXIMUM', _vector(tree, 'ADD', root, change), (0.0,) * 3), (1.0,) * 3)
-        shown = _vector(tree, 'MULTIPLY', _vector(tree, 'MULTIPLY', lit, lit), given["Tint"])
-        difference = _vector(tree, 'SCALE', _vector(tree, 'SUBTRACT', shown, given["Base"]), scale=given["Weight"])
-        tree.links.new(_vector(tree, 'ADD', given["Colour"], difference), result[0])
+        _lay_over(tree, given, _vector(tree, 'MULTIPLY', lit, lit), result)
 
-    return _group("CryEngine Ground Layer",
-                  [("Colour", 'NodeSocketColor'), ("Base", 'NodeSocketColor'), ("Detail", 'NodeSocketColor'),
-                   ("Weight", 'NodeSocketFloat'), ("Strength", 'NodeSocketFloat'), ("Tint", 'NodeSocketColor')],
-                  [("Colour", 'NodeSocketColor')], layer)
+    return _group("CryEngine Ground Layer", _layer_inputs("Strength"), [("Colour", 'NodeSocketColor')], layer)
+
+
+def _coloured_layer_group():
+    """KCD2's: the detail texture's own colour near the camera, the colour map from Fade metres on."""
+    def layer(tree, given, result):
+        distance = _node(tree, 'ShaderNodeCameraData').outputs['View Distance']
+        far = _math(tree, 'DIVIDE', distance, given["Fade"], clamp=True)
+        change = _vector(tree, 'SCALE', _vector(tree, 'SUBTRACT', given["Base"], given["Detail"]), scale=far)
+        _lay_over(tree, given, _vector(tree, 'ADD', given["Detail"], change), result)
+
+    return _group("CryEngine Coloured Ground Layer", _layer_inputs("Fade"), [("Colour", 'NodeSocketColor')], layer)
+
+
+def _layer_inputs(setting):
+    return [("Colour", 'NodeSocketColor'), ("Base", 'NodeSocketColor'), ("Detail", 'NodeSocketColor'),
+            ("Weight", 'NodeSocketFloat'), (setting, 'NodeSocketFloat'), ("Tint", 'NodeSocketColor')]
+
+
+def _lay_over(tree, given, shown, result):
+    """The colour so far, with the tinted layer in place of its share of the colour map."""
+    difference = _vector(tree, 'SUBTRACT', _vector(tree, 'MULTIPLY', shown, given["Tint"]), given["Base"])
+    tree.links.new(_vector(tree, 'ADD', given["Colour"], _vector(tree, 'SCALE', difference, scale=given["Weight"])), result[0])
 
 
 def _bump_group():
@@ -192,10 +216,10 @@ def _texture(tree, position, image, scale, offset=0.0, **props):
     return _node(tree, 'ShaderNodeTexImage', {0: uv.outputs[0]}, image=image, **props)
 
 
-def _data_texture(file):
-    """A detail or normal map, whose values the shader uses as they are."""
+def _detail_texture(file, colorspace='Non-Color'):
+    """A detail or normal map; the shader uses their values as they are, but for KCD2's colours."""
     image = load_texture(file)
-    image.colorspace_settings.name = 'Non-Color'
+    image.colorspace_settings.name = colorspace
     return image
 
 

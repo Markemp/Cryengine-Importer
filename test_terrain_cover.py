@@ -63,13 +63,20 @@ class TestReadCover(unittest.TestCase):
         cover = read_cover(cover_bytes([0, 1, *NONE, -1, -1, -1], [bc3_tile(((BLACK, BLACK), (WHITE, WHITE))), PLAIN(BLACK)]))
         self.assertEqual([0, 64, 191, 255], [int(v) for v in cover.pixels[511, 254:258, 0]])
 
+    def test_kcd2s_dxt1_tiles(self):
+        tile = bc3_tile(((RED, GREEN), (BLUE, WHITE)))
+        tile = b"".join(tile[i + 8:i + 16] for i in range(0, len(tile), 16))  # The colour half of each block
+        cover = read_cover(cover_bytes([0, *NONE], [tile], texture_format=22))
+        self.assertColour(cover, 0, 255, GREEN)
+        self.assertColour(cover, 255, 0, BLUE)
+
     def test_junk_above_the_format_byte_is_ignored(self):
         """Some levels leave leftovers there (Alpine Peaks 0xA1EF18)."""
         read_cover(cover_bytes([0, *NONE], [PLAIN(RED)], texture_format=0xA1EF18))
 
     def test_what_it_cannot_read_is_a_value_error(self):
         good = cover_bytes([0, *NONE], [PLAIN(RED)])
-        for bad in (b"", b"XXXX" + good[4:], good[:-1], good[:30], cover_bytes([0, *NONE], [PLAIN(RED)], texture_format=22),
+        for bad in (b"", b"XXXX" + good[4:], good[:-1], good[:30], cover_bytes([0, *NONE], [PLAIN(RED)], texture_format=23),
                     cover_bytes([-1], []), cover_bytes([0, 0], [PLAIN(RED)])):
             with self.assertRaises(ValueError):
                 read_cover(bad)

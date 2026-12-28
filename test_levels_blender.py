@@ -11,18 +11,19 @@ import unittest
 import zipfile
 
 import bpy
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
 from test_vehicles_blender import write_vehicle
-from terrain_fixtures import (bc3_tile, brush_bytes, cover_bytes, header_bytes, merged_sector_block as block, node_bytes, terrain_dat_bytes,
-                              vegetation_bytes)
+from terrain_fixtures import (bc3_tile, brush_bytes, cover_bytes, header_bytes, kcd2_terrain_bytes, merged_sector_block as block,
+                              node_bytes, terrain_dat_bytes, vegetation_bytes)
 from types import SimpleNamespace
 from unittest import mock
 
 import io_cryengine_importer as addon
-from io_cryengine_importer import constants
+from io_cryengine_importer import constants, terrain_material
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.levels import import_level
 from io_cryengine_importer.placements import trs_matrix
@@ -305,9 +306,9 @@ class TestNestedLayers(LevelTestCase):
 class TestImportLevelFailures(LevelTestCase):
     def test_unsupported_terrain_version_fails_the_import(self):
         terrain = terrain_dat_bytes(brushes=["objects/rock.cgf"], records=[brush_bytes(0)])
-        self.level_pak(header_bytes(version=29, chunk_size=0)[:1] + terrain[1:])
+        self.level_pak(header_bytes(version=28, chunk_size=0)[:1] + terrain[1:])
         self.assertIsNone(self.run_import())
-        self.assertIn("29", self.report.error)
+        self.assertIn("28", self.report.error)
 
     def test_level_without_terrain_fails_the_import(self):
         with zipfile.ZipFile(self.pak, "w") as z:
@@ -382,10 +383,19 @@ class TestImportLevelTerrain(LevelTestCase):
 
     def ground_layers(self, rock='<Material Shader="Terrain.Layer"><Textures><Texture Map="Diffuse" File="textures/rock.tif"/></Textures></Material>'):
         """Import a terrain of mud (x below 32 m) and rock; its material's nodes."""
+        self.write_ground_textures(rock)
+        surfaces = [[0, 0, 0], [1, 1, 1], [1, 1, 1]]
+        samples = [h << 4 | surfaces[i][j] for i, row in enumerate(HEIGHTS) for j, h in enumerate(row)]
+        self.level_pak(terrain_dat_bytes(terrain=node_bytes(3, bytes((0, 1)), samples=samples)), leveldata=self.SURFACES)
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        (material,) = self.terrain_objects()["Terrain"].data.materials
+        return material.node_tree.nodes
+
+    def write_ground_textures(self, rock="<Material/>"):
         for name, xml in (("mud", """<Material Shader="Terrain.Layer" Diffuse="0.5,0.25,1"><Textures>
                 <Texture Map="Diffuse" File="textures/mud.tif"><TexMod TileU="0.4" TileV="0.2"/></Texture>
                 <Texture Map="Bumpmap" File="textures/mud_ddn.tif"/></Textures>
-                <PublicParams DetailTextureStrength="0.3"/></Material>"""), ("rock", rock)):
+                <PublicParams DetailTextureStrength="0.3" SecondPassDistance="1.5"/></Material>"""), ("rock", rock)):
             os.makedirs(os.path.join(self.game, "Materials"), exist_ok=True)
             with open(os.path.join(self.game, "Materials", name + ".mtl"), "w") as f:
                 f.write(xml)
@@ -395,12 +405,6 @@ class TestImportLevelTerrain(LevelTestCase):
             image.filepath_raw, image.file_format = os.path.join(self.game, "textures", name + ".dds"), 'PNG'
             image.save()
             bpy.data.images.remove(image)
-        surfaces = [[0, 0, 0], [1, 1, 1], [1, 1, 1]]
-        samples = [h << 4 | surfaces[i][j] for i, row in enumerate(HEIGHTS) for j, h in enumerate(row)]
-        self.level_pak(terrain_dat_bytes(terrain=node_bytes(3, bytes((0, 1)), samples=samples)), leveldata=self.SURFACES)
-        self.run_import(mode='OBJECTS', terrain_spacing=32)
-        (material,) = self.terrain_objects()["Terrain"].data.materials
-        return material.node_tree.nodes
 
     def test_terrain_wears_its_surface_types_detail(self):
         nodes = self.ground_layers()
@@ -427,6 +431,38 @@ class TestImportLevelTerrain(LevelTestCase):
         self.level_pak(self.terrain, leveldata=self.SURFACES)
         self.run_import(mode='OBJECTS', terrain_spacing=32)
         self.assertIn("mud", " ".join(self.report.warnings))
+
+    def test_kcd2_terrain_comes_in_without_its_objects(self):
+        self.write_ground_textures()
+        self.level_pak(kcd2_terrain_bytes([(20 * i, 0) for i in range(4)], b"\x00"), leveldata=self.SURFACES)
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        z = sorted({round(v.co.z, 2) for v in self.terrain_objects()["Terrain"].data.vertices})
+        self.assertEqual((2.0, 5.0), (z[0], z[-1]))
+        self.assertIsNone(self.report.error)
+        self.assertIn("version 29", " ".join(self.report.warnings))
+        (material,) = self.terrain_objects()["Terrain"].data.materials
+        (layer,) = [n for n in material.node_tree.nodes if n.label == "mud"]
+        self.assertEqual(150, layer.inputs["Fade"].default_value)  # Its SecondPassDistance, 1.5
+        (mud,) = [n for n in material.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image.filepath.endswith("mud.dds")]
+        self.assertEqual('sRGB', mud.image.colorspace_settings.name)
+
+    def test_only_as_many_surface_types_as_eevee_can_draw(self):
+        paths = {i: f"Materials/m{i}" for i in range(40)}
+        os.makedirs(os.path.join(self.game, "Materials"), exist_ok=True)
+        for path in paths.values():
+            with open(os.path.join(self.game, path + ".mtl"), "w") as f:
+                f.write('<Material><Textures><Texture Map="Diffuse" File="d.tif"/><Texture Map="Bumpmap" File="d.tif"/></Textures></Material>')
+        image = bpy.data.images.new("d", 4, 4)
+        image.filepath_raw, image.file_format = os.path.join(self.game, "d.dds"), 'PNG'
+        image.save()
+        grid = np.full((40, 40), 255, np.uint8)
+        for i in paths:
+            grid[i, :i + 1] = i  # The higher, the more used
+        material = terrain_material.build("Ground", None, 80, grid, 2, paths, self.game, self.report)
+        nodes = material.node_tree.nodes
+        self.assertLessEqual(sum(n.type == 'TEX_IMAGE' for n in nodes), terrain_material.MAX_IMAGES)
+        self.assertIn("m39", {n.label for n in nodes})
+        self.assertNotIn("m0", {n.label for n in nodes})
 
     def test_an_unreadable_colour_map_is_reported(self):
         self.level_pak(self.terrain, extra={"terrain/cover.ctc": b"nonsense"})

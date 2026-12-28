@@ -69,7 +69,8 @@ Each mech gets its own collection under a *Mechs* collection, so a scene can hol
 Imports a level's brushes, vegetation, entities and terrain from `Levels/<level>/level.pak`, without extracting it.
 
 - **Placement**: *Objects* makes one selectable object per placement; *Instances* uses Geometry Nodes instances, which is far faster for big levels; *Auto* switches to instances above 5,000 placements.
-- **Terrain**: grid spacing from 32 m down to 2 m (8 m is a good default; 2 m is about 4 GB).
+- **Terrain**: grid spacing from 32 m down to 2 m (8 m is a good default; 2 m is about 4 GB). It wears the level's own ground colours and detail textures; levels without a colour map get plain earth. Crysis 3's split textures need [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter/releases), set in the add-on preferences.
+- **Kingdom Come: Deliverance 2** levels bring in their terrain only: their objects aren't read yet.
 - **Region Radius** imports only what lies near a centre point (the 3D cursor by default), so you can bring in part of a large map.
 - **Entities** adds the mission's models and lights. After you pick the `level.pak`, a second dialog lists the level's layers (nested as the level nests them, with how many objects each places): tick the ones to import. Only `main` is ticked at first; a level with no `main` layer (Crysis 3) imports no brushes or entities until you tick at least one. Each layer comes in as a collection under *Layers* holding its brushes, entities and lights, so you can switch it off in the outliner. To add a layer later, import the level again with just that layer.
 - **Convert Models** converts missing or outdated models first, including the brushes stored inside `level.pak` (they're extracted next to it).
@@ -132,7 +133,7 @@ Kingdom Come: Deliverance II also has:
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- Level terrain is imported as a mesh without its terrain materials yet; decals, roads and water volumes aren't imported.
+- Levels' decals, roads and water volumes aren't imported, nor are the objects of Kingdom Come: Deliverance 2's levels.
 - Star Citizen: planets and other procedural locations aren't imported. Materials that blend several layers (`LayerBlend`: weapons, components) show their first layer only. Legacy `Prefabs/*.xml` work, but their editor (Designer) meshes are left out.
 - MechWarrior Online materials can look too shiny: the game uses an older specular model than Blender's.
 - Converting runs on Windows only.

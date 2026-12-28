@@ -66,6 +66,9 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             return None
         data = files.terrain
         header, tables, records = _terrain_objects(data)
+        if header.version not in terrain_dat.OBJECT_VERSIONS:
+            report.add_warning(f"{level}: only the terrain comes in, as the objects of a terrain.dat version "
+                               f"{header.version} (Kingdom Come: Deliverance 2) aren't read yet")
         placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
         square = region_square(region_centre, region_radius, header)
         leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
@@ -267,7 +270,8 @@ def _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, r
         except ValueError as e:
             report.add_warning(f"{level}: the ground has no colour map: {e}")
     return terrain_material.build(f"{level} Ground", cover, header.sectors_per_side * header.sector_size,
-                                  terrain.surface_grid(leaves, header), header.unit_size, surfaces, basedir, report)
+                                  terrain.surface_grid(leaves, header), header.unit_size, surfaces, basedir, report,
+                                  coloured=header.version >= 29)
 
 
 def _add_terrain(grids, whole, ocean_level, root, material):

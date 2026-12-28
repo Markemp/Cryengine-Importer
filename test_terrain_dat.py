@@ -20,7 +20,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, merged_mesh_bytes, name_field,
+from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, kcd2_terrain_bytes, merged_mesh_bytes, name_field,
                               node_bytes, octree_node, record_head, road_bytes, tables_bytes, vegetation_bytes,
                               water_bytes)
 from io_cryengine_importer.terrain_dat import (TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain,
@@ -86,8 +86,8 @@ class TestReadTables(unittest.TestCase):
             read_tables(data[:-10])
 
     def test_unverified_version_raises_with_the_version(self):
-        data = kcd2_header_bytes() + tables_bytes(brushes=BRUSHES)
-        with self.assertRaisesRegex(ValueError, "29"):
+        data = header_bytes(version=28) + tables_bytes(brushes=BRUSHES)
+        with self.assertRaisesRegex(ValueError, "28"):
             read_tables(data)
 
 
@@ -225,6 +225,23 @@ class TestVersion25(unittest.TestCase):
 
     def test_record_sizes(self):
         self.assertEqual([len(brush_bytes(0, version=25)), len(vegetation_bytes(0, version=25))], [100, 60])
+
+
+class TestVersion29(unittest.TestCase):
+    """KCD2: its heights read as MWO's; its objects aren't decoded."""
+
+    def test_heights_become_mwos_samples(self):
+        data = kcd2_terrain_bytes([(0, 1), (79, 2), (4095, 15), (20, 1)], b"\x0b\x04")
+        head, tables = read_header(data), read_tables(data)
+        self.assertEqual((["objects/tree.cgf"], ["objects/rock.cgf"]), (tables.vegetation, tables.brushes))
+        (leaf,) = read_leaves(data, tables.end, head)
+        self.assertEqual((0 << 4 | 1, 79 << 4 | 2, 4095 << 4 | 15, 20 << 4 | 1), struct.unpack("<4H", leaf.samples))
+        self.assertEqual((2, 2.0, b"\x0b\x04", True), (leaf.size, leaf.offset, bytes(leaf.surface_types), leaf.packed))
+        self.assertAlmostEqual(0.05, leaf.range * 65535 / 4095)
+
+    def test_objects_are_left_out(self):
+        data = kcd2_terrain_bytes([(0, 0)] * 4, b"\x00")
+        self.assertEqual([], read_objects(data, skip_terrain(data, read_tables(data).end, read_header(data)), 29))
 
 
 if __name__ == "__main__":

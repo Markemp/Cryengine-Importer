@@ -759,6 +759,30 @@ def build_glass_pbr(material, info, palette_name, file_extension):
     material.use_transparent_shadow = True
 
 
+def build_distance_clouds(material, info, params, file_extension):
+    """DistanceClouds (sky domes, distant mountains): its image times Diffuse, unlit. The simple kind
+    (it has an Opacity) fades by the image's alpha; the shaded one by its red, the clouds' height, and
+    its shading, worked out from the sun, is left out."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    if "Diffuse" not in info.textures:
+        return
+    material.surface_render_method = 'BLENDED'
+    image = _image(tree, info.textures["Diffuse"], file_extension, 'sRGB', (-600, 300))
+    if "AlphaSaturation" in params:
+        height = _node(tree, 'ShaderNodeSeparateColor', {0: image.outputs['Color']}, location=(-300, 100)).outputs[0]
+        alpha = _math(tree, 'POWER', _math(tree, 'MULTIPLY', height, float(params.get("AlphaMultiplier", 1)), clamp=True),
+                      float(params["AlphaSaturation"]))
+        color = info.diffuse + (1.0,)
+    else:
+        alpha = _math(tree, 'MULTIPLY', image.outputs['Alpha'], float(params.get("Opacity", 1)))
+        color = _multiply(tree, image.outputs['Color'], info.diffuse, (-300, 400))
+    glow = _node(tree, 'ShaderNodeEmission', {'Color': color}, location=(0, 200)).outputs[0]
+    clear = _node(tree, 'ShaderNodeBsdfTransparent', location=(0, 350)).outputs[0]
+    mix = _node(tree, 'ShaderNodeMixShader', {0: alpha, 1: clear, 2: glow}, location=(250, 300))
+    _node(tree, 'ShaderNodeOutputMaterial', {0: mix.outputs[0]}, location=(500, 300))
+
+
 def build_mesh_decal(material, info, file_extension):
     """Star Citizen's MeshDecal: its diffuse map (TexSlot1) times Diffuse, blended over the hull
     by the map's alpha, with its normal map (TexSlot3). A decal whose map the game draws at run
@@ -826,7 +850,7 @@ def build_hard_surface(material, info, palette_name, file_extension):
         tree.links.new(normal.outputs[0], bsdf.inputs['Normal'])
 
 
-REBUILT_SHADERS = PBR_SHADERS | {"glass", "nodraw", "hardsurface", "glasspbr", "meshdecal", "layerblend_v2"}
+REBUILT_SHADERS = PBR_SHADERS | {"distanceclouds", "glass", "nodraw", "hardsurface", "glasspbr", "meshdecal", "layerblend_v2"}
 
 
 def _read_mtl(path):
@@ -959,6 +983,9 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
         create_nodraw_shader_material(material_xml, material, file_extension)
     elif shader == "glass":
         build_glass(material, info, file_extension)
+    elif shader == "distanceclouds":
+        params = material_xml.find("PublicParams")
+        build_distance_clouds(material, info, params.attrib if params is not None else {}, file_extension)
     elif shader == "meshdecal":
         build_mesh_decal(material, info, file_extension)
     elif shader in ("hardsurface", "glasspbr", "layerblend_v2"):

@@ -11,6 +11,7 @@ import unittest
 import zipfile
 
 import bpy
+import mathutils
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import io_cryengine_importer as addon
-from io_cryengine_importer import constants, terrain_material
+from io_cryengine_importer import constants, terrain_material, time_of_day
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.levels import import_level
 from io_cryengine_importer.placements import trs_matrix
@@ -226,6 +227,89 @@ class TestViewDistances(LevelTestCase):
     def test_a_scene_without_a_camera(self):
         bpy.context.scene.camera = None
         self.assertEqual("testlevel", self.run_import(mode='OBJECTS'))
+
+
+SKY_MISSION = """<Mission><Environment><Lighting SunRotation="0" Longitude="90"/></Environment>
+ <TimeOfDay Time="15" TimeStart="15" TimeEnd="15">
+  <Variable Name="Sun color"><Spline Keys="0:(1:0.5:0.25):36,"/></Variable>
+  <Variable Name="Sun color multiplier"><Spline Keys="0:2:36,"/></Variable>
+  <Variable Name="Sky color"><Spline Keys="0:(0.1:0.2:0.3):36,"/></Variable>
+  <Variable Name="Ambient ground color"><Spline Keys="0:(0.3:0.2:0.1):36,"/></Variable>
+  <Variable Name="Night sky: Horizon color"><Spline Keys="0:(1:0:0):36,"/></Variable>
+  <Variable Name="Night sky: Zenith color"><Spline Keys="0:(0:0:1):36,"/></Variable>
+ </TimeOfDay><Objects/></Mission>"""
+
+
+class TestSky(LevelTestCase):
+    """The level's sun and sky at its start time, where the scene still has Blender's default world."""
+    def setUp(self):
+        super().setUp()
+        self.pak = self.level_pak(self.terrain, mission=SKY_MISSION)
+        bpy.context.scene.world = None
+
+    def test_the_sun_shines_from_where_the_level_has_it(self):
+        self.run_import(mode='OBJECTS')
+        sun = bpy.data.collections["testlevel"].objects["testlevel Sun"]
+        self.assertEqual('SUN', sun.data.type)
+        to_sun = sun.matrix_world.to_3x3() @ mathutils.Vector((0, 0, 1))
+        self.assertLess((to_sun - mathutils.Vector((0.70711, 0, 0.70711))).length, 1e-4)
+        self.assertEqual([1, 0.5, 0.25], [round(c, 4) for c in sun.data.color])
+        exposure = time_of_day.read(SKY_MISSION.encode()).exposure(15)
+        self.assertAlmostEqual(2 * math.pi * exposure, sun.data.energy, places=4)
+        background = next(n for n in bpy.context.scene.world.node_tree.nodes if n.type == 'BACKGROUND')
+        self.assertAlmostEqual(exposure, background.inputs['Strength'].default_value, places=4)
+
+    def test_the_sky_is_the_world(self):
+        self.run_import(mode='OBJECTS')
+        world = bpy.context.scene.world
+        self.assertEqual("testlevel Sky", world.name)
+        image = next(n.image for n in world.node_tree.nodes if n.type == 'TEX_ENVIRONMENT')
+        width, height = image.size
+        pixel = lambda x, y: [round(c, 2) for c in image.pixels[(y * width + x) * 4:][:3]]
+        self.assertEqual([0, 0, 1], pixel(0, height - 1))
+        self.assertEqual([1, 0, 0], pixel(0, 0))
+        self.assertTrue(image.packed_file)
+
+    def test_a_world_the_user_set_up_is_kept_and_no_sun_added(self):
+        world = bpy.data.worlds.new("Mine")
+        world.use_nodes = True
+        next(n for n in world.node_tree.nodes if n.type == 'BACKGROUND').inputs[0].default_value = (1, 0, 0, 1)
+        bpy.context.scene.world = world
+        self.run_import(mode='OBJECTS')
+        self.assertEqual(world, bpy.context.scene.world)
+        self.assertNotIn("testlevel Sun", bpy.data.objects)
+
+    def test_shadows_are_halved_to_fit_eevees_memory(self):  # At full size a level's sun loses its shadows
+        eevee = bpy.context.scene.eevee
+        eevee.shadow_resolution_scale = 1
+        self.run_import(mode='OBJECTS')
+        self.assertEqual(0.5, eevee.shadow_resolution_scale)
+        eevee.shadow_resolution_scale = 0.75  # The user's own
+        bpy.context.scene.world = None
+        self.run_import(mode='OBJECTS')
+        self.assertEqual(0.75, eevee.shadow_resolution_scale)
+
+    def test_blenders_default_world_is_replaced(self):
+        bpy.context.scene.world = bpy.data.worlds.new("World")
+        self.run_import(mode='OBJECTS')
+        self.assertEqual("testlevel Sky", bpy.context.scene.world.name)
+
+    def test_a_level_with_no_time_of_day(self):
+        self.pak = self.level_pak(self.terrain)
+        self.run_import(mode='OBJECTS')
+        self.assertIsNone(bpy.context.scene.world)
+
+    def test_sky_models_cast_no_shadow(self):
+        path = "objects/environments/skyboxes/dome"
+        os.makedirs(os.path.join(self.game, os.path.dirname(path)))
+        self.write(path + ".usda", usda(("dome", (0, 0, 0))))
+        self.pak = self.level_pak(terrain_dat_bytes(brushes=[path + ".cgf", "objects/rock.cgf"],
+                                                    records=[brush_bytes(0, matrix=ROCK_A, layer=1), brush_bytes(1, matrix=ROCK_B, layer=1)],
+                                                    terrain=terrain_leaf(HEIGHTS)))
+        self.run_import(mode='INSTANCES')
+        dome = bpy.data.collections["main"].objects["dome"]  # A real object, even among instances
+        self.assertFalse(dome.visible_shadow)
+        self.assertFalse(dome.visible_diffuse)
 
 
 class TestImportLevelEntities(LevelTestCase):

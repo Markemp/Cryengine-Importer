@@ -5,7 +5,7 @@ brushes and vegetation and the mission's entities into placements
 (terrain_dat.py, mission.py, placements.py) and places them through the
 shared instancing backend (instancing.py).
 
-<level>
+<level>               (with the level's Sun; its sky is the scene's world)
   <level> Prototypes  (excluded)
   Terrain             (the heightmap as a grid mesh, a 2 m "Terrain detail" mesh over the import
                        region, and an Ocean plane if any terrain is below it)
@@ -25,8 +25,8 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_cover, terrain_dat,
-               terrain_material, weapons, vehicle_import)
+from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
+               terrain_dat, terrain_material, time_of_day, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
@@ -79,6 +79,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
         grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
         surfaces = level_pak.surface_types(files.leveldata)
+        tod = time_of_day.read(files.mission)
         others = []
         scripts, archetypes = {}, {}
         if entities:
@@ -120,6 +121,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
 
     root = _new_collection(level, bpy.context.scene.collection)
+    if tod is not None:
+        sky.add_sky(level, tod, root)
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
         _add_terrain(*grids, header.ocean_level, root,
@@ -176,6 +179,13 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                                                collection, basedir, report, items)[1]
     for collection, kind_placements in targets.values():
         models = [p for p in kind_placements if not instancing.is_character(p)]
+        backdrops = [p for p in models if sky.is_sky_model(p)]
+        placed, absent = instancing.place_objects(backdrops, collection, prototype_for)
+        missing += absent
+        for _, backdrop in placed:
+            for obj in (backdrop, *backdrop.children):
+                obj.visible_shadow = obj.visible_diffuse = False
+        models = [p for p in models if not sky.is_sky_model(p)]
         if models:
             missing += place(models, collection, prototype_for)[1]
     if cover:

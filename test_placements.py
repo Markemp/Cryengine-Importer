@@ -23,7 +23,7 @@ from io_cryengine_importer.placements import (INSTANCES_THRESHOLD, Placement, fl
                                               region_square, trs_matrix, use_instances)
 from io_cryengine_importer.terrain_dat import BrushRecord, TerrainTables, VegetationRecord, read_header
 from terrain_fixtures import header_bytes
-from io_cryengine_importer.placements import ParsedObject, with_archetype_models
+from io_cryengine_importer.placements import ParsedObject, descendants, layer_rows, with_archetype_models
 
 IDENTITY = (1.0, 0.0, 0.0, 0.0,
             0.0, 1.0, 0.0, 0.0,
@@ -252,6 +252,30 @@ class TestArchetypeModels(unittest.TestCase):
     def test_no_equipment_for_other_placements(self):
         [placement], _ = flatten([ParsedObject(id="2", name="b", type="Brush", geometry_path="a.cgf")])
         self.assertIsNone(placement.equipment)
+
+
+class TestLayerRows(unittest.TestCase):
+    """The level dialog's layer list: each layer under its parent, with what it and its
+    children place."""
+    def test_children_under_their_parent_with_totals(self):
+        parents = {"AB3_Art": "AB3", "AB3": None, "Lighting": None, "AB3_Game": "AB3"}
+        rows = layer_rows(parents, {"AB3_Art": 4, "AB3_Game": 2, "Lighting": 7, "AB3": 1})
+        self.assertEqual([("AB3", 0, 7), ("AB3_Art", 1, 4), ("AB3_Game", 1, 2), ("Lighting", 0, 7)], rows)
+
+    def test_layers_placing_nothing_are_left_out(self):
+        self.assertEqual([("main", 0, 3)], layer_rows({"main": None, "empty": None}, {"main": 3}))
+
+    def test_descendants_follow_a_row_until_one_as_shallow(self):
+        # Ticking a layer in the dialog ticks its children
+        depths = [0, 1, 2, 1, 0, 1]
+        self.assertEqual([1, 2, 3], descendants(depths, 0))
+        self.assertEqual([2], descendants(depths, 1))
+        self.assertEqual([], descendants(depths, 2))
+        self.assertEqual([5], descendants(depths, 4))
+
+    def test_layers_leveldata_lacks_are_roots(self):
+        # MWO's game-mode layers share id 0 and come only from the mission; names match in any case
+        self.assertEqual([("incursion", 0, 1), ("Main", 0, 2)], layer_rows({"main": None}, {"Main": 2, "incursion": 1}))
 
 
 class TestPlacementsFromTerrain(MatrixAssertions):

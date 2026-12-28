@@ -5,6 +5,7 @@ Blender objects or Geometry Nodes instances. Matrices are row-major 3x4 tuples
 (12 floats, translation in the 4th column), the layout terrain.dat brushes use.
 """
 
+import collections
 import math
 import posixpath
 from dataclasses import dataclass, field, replace
@@ -87,6 +88,50 @@ def with_archetype_models(objects, archetypes):
         if obj.children:
             obj = replace(obj, children=with_archetype_models(obj.children, archetypes))
         result.append(obj)
+    return result
+
+
+def layer_rows(parents, counts):
+    """The level dialog's layer list: (name, depth, count) with each layer after its parent,
+    alphabetically, count being what it and its children place (counts: layer name -> number of
+    placements). Names match in any case (spelt as counts spells them); layers leveldata.xml lacks
+    (parents: level_pak.layer_parents) are roots; layers placing nothing are left out."""
+    names, own = {}, collections.Counter()
+    for name, count in counts.items():
+        names.setdefault(name.lower(), name)
+        own[name.lower()] += count
+    for name in parents:
+        names.setdefault(name.lower(), name)
+    parent_of = {name.lower(): parent.lower() for name, parent in parents.items() if parent}
+    children = collections.defaultdict(list)
+    for low in sorted(names):
+        children[parent_of.get(low) if parent_of.get(low) in names else None].append(low)
+
+    def total(low):
+        return own[low] + sum(total(child) for child in children[low])
+
+    rows = []
+
+    def visit(low, depth):
+        count = total(low)
+        if count:
+            rows.append((names[low], depth, count))
+            for child in children[low]:
+                visit(child, depth + 1)
+
+    for root in children[None]:
+        visit(root, 0)
+    return rows
+
+
+def descendants(depths, index):
+    """The rows under row index in layer_rows order (depths: each row's depth): its children's,
+    and theirs, up to the next row as shallow as it."""
+    result = []
+    for i in range(index + 1, len(depths)):
+        if depths[i] <= depths[index]:
+            break
+        result.append(i)
     return result
 
 

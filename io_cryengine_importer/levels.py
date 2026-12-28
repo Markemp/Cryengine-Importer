@@ -9,12 +9,12 @@ shared instancing backend (instancing.py).
   <level> Prototypes  (excluded)
   Terrain             (the heightmap as a grid mesh, a 2 m "Terrain detail" mesh over the import
                        region, and an Ocean plane if any terrain is below it)
-  Brushes
   Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
   Vegetation          (excluded)
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
-  Entities
-    <layer>           (all but "main" excluded; lights go in their layer too)
+  Layers
+    <layer>           (the layers picked, nested as Crysis 3 nests them: their brushes, entities and lights)
+    No Layer          (what is on none)
   Destroyed           (excluded: destructibles' destroyed models)
   <level> Missing     (boxes for models with no .usda)
 """
@@ -28,14 +28,15 @@ import numpy as np
 from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_dat, weapons,
                vehicle_import)
 from .collections import _find_layer_collection
-from .placements import (Placement, flatten, in_region, placements_from_terrain, region_square, use_instances,
+from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
 from .prefabs import _make_light, override_mtl_path
+from .terrain_dat import BrushRecord
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
 NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
-MAIN_LAYER = "main"                  # The base map; other layers are game modes
+MAX_LAYER_DEPTH = 16                 # Layer nesting followed at most (guards against a parent loop)
 NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
@@ -45,13 +46,14 @@ DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for
 
 def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, ground_cover=True, entities=True,
                  terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None,
-                 characters=True):
+                 characters=True, layers=None):
     """Import a level's terrain, terrain.dat brushes and vegetation and its mission
     entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
     'INSTANCES'; terrain_spacing in metres, or None for no terrain. A region_radius
     above 0 imports only what lies in the square around region_centre (x, y), snapped
     out to whole sectors, and adds full-resolution terrain there. characters False leaves
-    out the characters (.cdf) entities place. converter (a
+    out the characters (.cdf) entities place. layers: the layer names to import (any case;
+    None: all), entities and brushes on no layer always coming in. converter (a
     command list) first converts the models whose .usda is missing or outdated,
     unpacking the level's own brush/N.cgf from the pak. Returns the level name, or
     None after report.fail()."""
@@ -63,9 +65,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             report.fail(f"{level}: no terrain/terrain.dat in level.pak or terrain.pak")
             return None
         data = files.terrain
-        header = terrain_dat.read_header(data)
-        tables = terrain_dat.read_tables(data)
-        records = terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header), header.version)
+        header, tables, records = _terrain_objects(data)
         placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
         square = region_square(region_centre, region_radius, header)
         grids = _terrain_grids(data, tables, header, terrain_spacing, square) if terrain_spacing else None
@@ -77,6 +77,11 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             placements += entity_placements
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]
+        if layers is not None:
+            picked = {name.lower() for name in layers}
+            placements = [p for p in placements if not p.layer or p.layer.lower() in picked]
+            others = [other for other in others if not other[0].layer or other[0].layer.lower() in picked]
+        parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
         cover = _ground_cover(level_pak_path, tables, square) if ground_cover else []
     except ValueError as e:
         report.fail(f"{level}: {e}")
@@ -117,33 +122,40 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                                          override=override_mtl_path(placement.material), report=report)
 
     place = instancing.place_instances if use_instances(mode, len(placements)) else instancing.place_objects
-    targets = {}  # collection -> placements, in creation order
+    targets = {}  # key -> (collection, placements), in creation order
 
-    def target(name, parent=root, exclude=False):
-        if name not in targets:
-            targets[name] = (_new_collection(name, parent, exclude=exclude), [])
-        return targets[name]
+    def target(name, parent=root, exclude=False, key=None):
+        key = key or name
+        if key not in targets:
+            targets[key] = (_new_collection(name, parent, exclude=exclude), [])
+        return targets[key]
 
-    target("Brushes")
+    def layer_target(layer, depth=0):
+        """A layer's collection, under its parent layer's (Crysis 3 nests them) or Layers. Its key
+        ignores case (CapitolCity's "Main" is "main" in leveldata.xml) and keeps a layer named
+        "Vegetation" apart from our own collection."""
+        name = layer or NO_LAYER
+        parent = parents.get(name.lower()) if depth < MAX_LAYER_DEPTH else None
+        return target(name, layer_target(parent, depth + 1)[0] if parent else target("Layers")[0],
+                      key=("layer", name.lower()))
+
     proxies = {}  # prototype -> is a collision proxy: one check per model, not per placement
     for placement in placements:
         if placement.kind == "vegetation":
             target("Vegetation", exclude=True)[1].append(placement)
         elif _hidden_in_game(placement, prototype_for, proxies):
             target("Hidden In Game", exclude=True)[1].append(placement)
-        elif placement.kind == "brush":
-            target("Brushes")[1].append(placement)
         elif placement.kind == "destroyed":
             target("Destroyed", exclude=True)[1].append(placement)
         else:
-            _layer_collection(target, placement.layer)[1].append(placement)
+            layer_target(placement.layer)[1].append(placement)
     if others:
-        _add_lights_and_report_others(others, target, report)
+        _add_lights_and_report_others(others, layer_target, report)
 
     # Vehicles and characters first: each is a USD import, which slows with every object already in the scene
     for parsed, matrix, _ in vehicles:
         root_object = vehicle_import.place_vehicle(parsed, matrix, scripts, archetypes,
-                                                   _layer_collection(target, parsed.layer)[0], basedir, report)
+                                                   layer_target(parsed.layer)[0], basedir, report)
         if root_object is not None:
             report.add_imported(parsed.name)
     missing = []
@@ -290,10 +302,34 @@ def _grid_mesh(name, heights, holes, spacing, corner):
     return mesh
 
 
-def _layer_collection(target, layer):
-    entities = target("Entities")[0]
-    name = layer or NO_LAYER
-    return target(name, entities, exclude=name.lower() != MAIN_LAYER)
+def _terrain_objects(data):
+    """terrain.dat's header, tables and object records."""
+    header = terrain_dat.read_header(data)
+    tables = terrain_dat.read_tables(data)
+    return header, tables, terrain_dat.read_objects(data, terrain_dat.skip_terrain(data, tables.end, header), header.version)
+
+
+def layer_list(level_pak_path):
+    """The level dialog's layers: layer_rows over what the mission's entities and terrain.dat's
+    brushes place on each (a terrain.dat this can't read counts no brushes)."""
+    files = level_pak.open_level(level_pak_path)
+    counts = collections.Counter()
+
+    def count(objects):
+        for obj in objects:
+            if obj.layer:
+                counts[obj.layer] += 1
+            count(obj.children)
+
+    count(mission.parse_mission(files.mission) if files.mission else [])
+    if files.terrain is not None:
+        names = level_pak.layer_names(files.leveldata)
+        try:
+            records = _terrain_objects(files.terrain)[2]
+        except ValueError:
+            records = []
+        counts.update(names[r.layer] for r in records if isinstance(r, BrushRecord) and r.layer in names)
+    return layer_rows(level_pak.layer_parents(files.leveldata), counts)
 
 
 def _hidden_in_game(placement, prototype_for, proxies):
@@ -312,7 +348,7 @@ def _hidden_in_game(placement, prototype_for, proxies):
     return proxies[prototype]
 
 
-def _add_lights_and_report_others(others, target, report):
+def _add_lights_and_report_others(others, layer_target, report):
     """Lights (not ambient ones) into their layer's collection; one report line per
     class of entity without a model."""
     skipped = collections.Counter()
@@ -327,7 +363,7 @@ def _add_lights_and_report_others(others, target, report):
         if isinstance(options, dict) and options.get("bAmbientLight") == "1":
             ambient += 1
             continue
-        light = _make_light(obj, _layer_collection(target, obj.layer)[0], report)
+        light = _make_light(obj, layer_target(obj.layer)[0], report)
         light.matrix_world = instancing.to_matrix(world)
     if ambient:
         report.add_skipped("Light", f"{ambient} ambient light{'s' if ambient != 1 else ''} (bAmbientLight) "

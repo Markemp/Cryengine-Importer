@@ -71,15 +71,28 @@ def level_game_dir(level_pak):
         folder = parent
 
 
+def _layers(leveldata):
+    """leveldata.xml's <Layer> elements (none without one). Raises ValueError if it isn't XML."""
+    if not leveldata:
+        return []
+    try:
+        return list(ET.fromstring(leveldata).iter("Layer"))
+    except ET.ParseError as e:
+        raise ValueError(f"leveldata.xml is not XML: {e}") from e
+
+
 def layer_names(leveldata):
     """Layer id -> name from leveldata.xml. Id 0 (shared by every game-mode layer)
     and any id more than one layer uses are left out."""
-    if not leveldata:
-        return {}
     names = {}
-    for layer in ET.fromstring(leveldata).iter("Layer"):
+    for layer in _layers(leveldata):
         names.setdefault(int(layer.get("Id", "0")), []).append(layer.get("Name", ""))
     return {i: n[0] for i, n in names.items() if i != 0 and len(n) == 1}
+
+
+def layer_parents(leveldata):
+    """Layer name -> its parent layer's name, or None, from leveldata.xml (Crysis 3 nests its layers)."""
+    return {layer.get("Name", ""): layer.get("Parent") or None for layer in _layers(leveldata)}
 
 
 def read_matching(pak, wanted):

@@ -41,6 +41,10 @@ NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
+CLIP_START, CLIP_END = 1, 10000  # Metres: an 8 km level in view, without its distant surfaces flickering
+DEFAULT_CLIP_STARTS = (0.01, 0.1)  # Blender's own: a 3D view's, a camera's
+DEFAULT_CLIP_ENDS = (100, 1000)    # The startup scene's camera; every other camera and view
+
 DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for an 8 km level
 
 
@@ -188,7 +192,21 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             if id(placement) not in skipped:
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
+    _see_whole_level()
     return level
+
+
+def _see_whole_level():
+    """Set the 3D views' and the scene camera's clip distances for a level, where they're still Blender's defaults."""
+    views = [area.spaces.active for screen in bpy.data.screens for area in screen.areas if area.type == 'VIEW_3D']
+    camera = bpy.context.scene.camera
+    if camera is not None and camera.type == 'CAMERA':
+        views.append(camera.data)
+    for view in views:
+        if round(view.clip_start, 4) in DEFAULT_CLIP_STARTS:
+            view.clip_start = CLIP_START
+        if view.clip_end in DEFAULT_CLIP_ENDS:
+            view.clip_end = CLIP_END
 
 
 def _ground_cover(level_pak_path, tables, square):

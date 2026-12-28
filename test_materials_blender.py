@@ -55,6 +55,40 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(1.0, bsdf.inputs['Emission Strength'].default_value)
 
 
+class TestFrozenLayer(unittest.TestCase):
+    """MWO's snowed-on FrozenLayerPGI/FrozenLayerWip: Illum without the snow, and without the glow the
+    converter's preview material takes from the .mtl's Emissive."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def build(self, shader, attributes=""):
+        xml = ET.fromstring(f"""<Material Name="concrete" Shader="{shader}" Emissive="0.13,0.13,0.13" {attributes}>
+ <Textures><Texture Map="Diffuse" File="objects/ice/wall_dff.tif"/></Textures></Material>""")
+        material = bpy.data.materials.new("concrete")
+        material.use_nodes = True
+        preview = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        preview.inputs['Emission Color'].default_value = (0.13, 0.13, 0.13, 1)
+        preview.inputs['Emission Strength'].default_value = 1.0
+        self.assertTrue(materials._build_from_mtl(material, xml, "objects/ice/wall.mtl", ".dds"))
+        return next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+
+    def test_it_shows_its_diffuse_without_a_glow(self):
+        for shader in ("FrozenLayerPGI", "FrozenLayerWip"):
+            with self.subTest(shader):
+                bsdf = self.build(shader, 'Opacity="1"')
+                self.assertTrue(bsdf.inputs['Base Color'].is_linked)
+                self.assertEqual(0.0, bsdf.inputs['Emission Strength'].default_value)
+                self.assertFalse(bsdf.inputs['Alpha'].is_linked)
+
+    def test_grates_are_cut_out(self):  # ap_drill_platform.mtl's grate_a
+        self.assertTrue(self.build("FrozenLayerWip", 'Opacity="1" AlphaTest="0.5"').inputs['Alpha'].is_linked)
+
+
 class TestTextureAlpha(unittest.TestCase):
     """Cryengine textures' alpha is data (gloss, glow, a cut-out), never colour coverage: Blender's default
     premultiplies it, and the old Marauder's diffuse (alpha 0 everywhere) rendered black, paint and camos too."""

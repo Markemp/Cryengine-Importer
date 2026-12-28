@@ -182,6 +182,41 @@ class TestImportLevelObjects(LevelTestCase):
         self.assertTrue({"wall", "marker"} <= names)
 
 
+class TestViewDistances(LevelTestCase):
+    """Blender's default clipping hides a level's far side and makes distant surfaces flicker."""
+    def views(self):
+        return [a.spaces.active for s in bpy.data.screens for a in s.areas if a.type == 'VIEW_3D']
+
+    def setUp(self):
+        super().setUp()
+        self.camera = bpy.data.cameras.new("Camera")
+        camera = bpy.data.objects.new("Camera", self.camera)
+        bpy.context.scene.collection.objects.link(camera)
+        bpy.context.scene.camera = camera
+        self.assertTrue(self.views())
+        for view in self.views():
+            view.clip_start, view.clip_end = 0.01, 1000
+
+    def test_the_views_and_the_camera_see_the_whole_level(self):
+        for default_end in (100, 1000):  # The startup scene's camera, and one added later
+            with self.subTest(default_end):
+                self.camera.clip_start, self.camera.clip_end = 0.1, default_end
+                self.run_import(mode='OBJECTS')
+                self.assertEqual({(1, 10000)}, {(v.clip_start, v.clip_end) for v in self.views() + [self.camera]})
+
+    def test_distances_the_user_set_are_kept(self):
+        self.camera.clip_start, self.camera.clip_end = 0.5, 2000
+        for view in self.views():
+            view.clip_end = 500
+        self.run_import(mode='OBJECTS')
+        self.assertEqual((0.5, 2000), (self.camera.clip_start, self.camera.clip_end))
+        self.assertEqual({(1, 500)}, {(v.clip_start, v.clip_end) for v in self.views()})
+
+    def test_a_scene_without_a_camera(self):
+        bpy.context.scene.camera = None
+        self.assertEqual("testlevel", self.run_import(mode='OBJECTS'))
+
+
 class TestImportLevelEntities(LevelTestCase):
     def entities(self, layer):
         return {o.name: o for o in bpy.data.collections[layer].objects}

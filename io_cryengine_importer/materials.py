@@ -312,7 +312,8 @@ def create_nodraw_shader_material(material_xml, material, file_extension):
                 
     return shaderPrincipledBSDF  # Return the shader node for consistency
 
-PBR_SHADERS = {"mech", "mechcockpit", "illum", "monitor"}
+FROZEN_SHADERS = {"frozenlayerpgi", "frozenlayerwip"}  # MWO's snowed-on Illum; the snow and dirt it adds are left out
+PBR_SHADERS = {"mech", "mechcockpit", "illum", "monitor"} | FROZEN_SHADERS
 DETAIL_SCALE = 1 / 0.012  # The base diffuse sits near 0.012 linear; this brings it to about 1 so the paint keeps its color
 
 
@@ -466,7 +467,7 @@ def build_material(material, info, file_extension, paint=None):
         bsdf.inputs['Base Color'].default_value = base
     else:
         tree.links.new(base, bsdf.inputs['Base Color'])
-    if info.shader == "illum":
+    if info.shader == "illum" or info.shader in FROZEN_SHADERS:
         alpha = None
         if info.alpha_test > 0 and "Diffuse" in textures:  # Cut-outs: pixels below it are thrown away
             alpha = _math(tree, 'GREATER_THAN', diffuse.outputs['Alpha'], info.alpha_test)

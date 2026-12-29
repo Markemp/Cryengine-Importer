@@ -458,6 +458,10 @@ class LevelOptions:
         description="Import grass and flowers the editor merged into the level (Crysis 3: up to 1.7 million, "
                     "hidden in the view layer by default)",
         default=True)
+    decals: BoolProperty(
+        name="Roads",
+        description="Import roads, painted lines and tracks, which lie on the terrain",
+        default=True)
     terrain: EnumProperty(
         name="Terrain",
         description="Terrain mesh resolution: metres between grid points",
@@ -504,7 +508,7 @@ class LevelOptions:
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
             convert_models=self.convert_models, characters=self.characters, layers=layers,
-            path=self.filepath)
+            decals=self.decals, path=self.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -529,6 +533,7 @@ class LevelOptions:
         row.prop(self, "region_y")
         layout.prop(self, "vegetation")
         layout.prop(self, "ground_cover")
+        layout.prop(self, "decals")
         layout.prop(self, "entities")
         row = layout.row()
         row.enabled = self.entities

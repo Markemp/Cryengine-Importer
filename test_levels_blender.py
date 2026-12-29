@@ -20,7 +20,7 @@ from test_instancing_blender import BlenderTestCase, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
 from test_vehicles_blender import write_vehicle
 from terrain_fixtures import (bc3_tile, brush_bytes, cover_bytes, header_bytes, kcd2_terrain_bytes, merged_sector_block as block,
-                              node_bytes, terrain_dat_bytes, vegetation_bytes, water_volume_bytes)
+                              node_bytes, road_piece_bytes, terrain_dat_bytes, vegetation_bytes, water_volume_bytes)
 from types import SimpleNamespace
 from unittest import mock
 
@@ -792,6 +792,103 @@ def region_level_terrain(materials=(), water=()):
 
 GROUND_COVER = {"terrain/merged_meshes_sectors/sector_0_0_0.dat":  # Two grass at 0-16 m, one at 96 m
                 block(0, 0, 0, 0, [(0, 0, 0, 64, 0), (32768, 32768, 0, 64, 0)]) + block(6, 6, 0, 0, [(0, 0, 0, 64, 0)])}
+
+
+def road(x0, x1, y0=4, y1=8, z=50.0):
+    """A straight piece of road along x, its points nowhere near the ground."""
+    return [(x0, y0, z), (x0, y1, z), (x1, y0, z), (x1, y1, z)]
+
+
+class TestRoads(LevelTestCase):
+    """Roads, lane lines and patches: strips terrain.dat keeps, laid on the terrain."""
+    LAYERS = b"""<LevelData><Layers><Layer Name="main" Id="1"/><Layer Name="Lighting_AB1" Id="2"/></Layers></LevelData>"""
+
+    def import_roads(self, records, heights=HEIGHTS, flags="%DECAL", opacity="0.5", **options):
+        patch = mock.patch.object(constants, "basedir", self.game)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("dirt", "line"):
+            os.makedirs(os.path.join(self.game, "materials"), exist_ok=True)
+            self.write(f"materials/{name}.mtl", f'''<Material Shader="Illum" StringGenMask="{flags}" Diffuse="1,1,1" Opacity="{opacity}">
+                <Textures><Texture Map="Diffuse" File="textures/{name}.tif"/></Textures></Material>''')
+        self.level_pak(terrain_dat_bytes(materials=["materials/dirt", "materials/line", "materials/gone"], records=records,
+                                         terrain=terrain_leaf(heights), ocean=-100.0), leveldata=self.LAYERS)
+        self.run_import(**{'mode': 'OBJECTS', 'terrain_spacing': 32, 'entities': False, **options})
+        self.assertIsNone(self.report.error)
+
+    def test_pieces_of_one_material_on_a_layer_are_one_object_on_the_ground(self):
+        self.import_roads([road_piece_bytes(road(0, 32)), road_piece_bytes(road(32, 64)), road_piece_bytes(road(0, 8), material=1),
+                           road_piece_bytes(road(0, 8), layer=2)])
+        self.assertEqual({"main Roads": ["dirt", "line"], "Lighting_AB1 Roads": ["dirt.001"]},
+                         {name: sorted(o.name for o in bpy.data.collections[name].objects) for name in ("main Roads", "Lighting_AB1 Roads")})
+        self.assertEqual(["main Roads"], [c.name for c in bpy.data.collections["main"].children])
+        dirt = bpy.data.objects["dirt"]
+        self.assertFalse(dirt.visible_shadow)
+        for v in dirt.data.vertices:  # The ground rises 10 m over 32 m of x, 2 m over 32 m of y
+            self.assertAlmostEqual(10 + v.co.x * 10 / 32 + v.co.y * 2 / 32, v.co.z, delta=0.1)
+            self.assertGreater(v.co.z, 10 + v.co.x * 10 / 32 + v.co.y * 2 / 32 + 0.01)
+        self.assertTrue(all(p.normal.z > 0 for p in dirt.data.polygons))
+        slope = mathutils.Vector((-10 / 32, -2 / 32, 1)).normalized()
+        self.assertTrue(all((n.vector - slope).length < 0.01 for n in dirt.data.corner_normals), dirt.data.corner_normals[0].vector)
+        self.assertEqual((0, 64), (min(v.co.x for v in dirt.data.vertices), max(v.co.x for v in dirt.data.vertices)))
+
+    def test_the_texture_runs_along_the_road(self):
+        self.import_roads([road_piece_bytes(road(0, 16) + road(32, 32)[:2], (0.5, 2.5), (0.5, 2.5))])  # Two strips, half the texture each
+        data = bpy.data.objects["dirt"].data
+        for loop, uv in zip(data.loops, data.uv_layers.active.data):
+            x, y, _ = data.vertices[loop.vertex_index].co
+            self.assertAlmostEqual(0.5 + x / 16, uv.uv[0], places=4)
+            self.assertAlmostEqual(1 - (y - 4) / 4, uv.uv[1], places=4)
+
+    def test_higher_priorities_lie_over_lower_ones(self):
+        self.import_roads([road_piece_bytes(road(0, 8), priority=50), road_piece_bytes(road(0, 8), priority=2, material=1)])
+        height = lambda name: min(v.co.z for v in bpy.data.objects[name].data.vertices)
+        self.assertGreater(height("dirt"), height("line") + 0.002)
+
+    def test_the_ends_of_a_road_fade_where_its_material_takes_vertex_colours(self):
+        points = road(0, 8) + road(16, 24)
+        self.import_roads([road_piece_bytes(points, (0, 3), (0, 9))], flags="%DECAL%VERTCOLORS")  # Its start, not its end
+        data = bpy.data.objects["dirt"].data
+        for vertex, fade in zip(data.vertices, data.attributes["cryengine_fade"].data):
+            self.assertAlmostEqual(min(vertex.co.x / 8, 1), fade.value, places=4)
+        material = data.materials[0]
+        self.assertTrue(any(n.type == 'ATTRIBUTE' and n.attribute_name == "cryengine_fade" for n in material.node_tree.nodes))
+        self.assertEqual('DITHERED', material.surface_render_method)
+
+    def test_following_the_layers_picked_and_the_option(self):
+        from io_cryengine_importer.levels import layer_list
+        records = [road_piece_bytes(road(0, 8)), road_piece_bytes(road(8, 16), layer=2)]
+        self.import_roads(records, layers=["Lighting_AB1"])
+        (dirt,) = [o for o in bpy.data.objects if o.name.startswith("dirt")]
+        self.assertEqual(8, min(v.co.x for v in dirt.data.vertices))
+        self.assertIn(("Lighting_AB1", 0, 1), layer_list(self.pak))
+        self.setUp()
+        self.import_roads(records, decals=False)
+        self.assertEqual([], [o for o in bpy.data.objects if o.name.startswith("dirt")])
+
+    def test_split_textures_are_joined_once_for_all_roads(self):
+        os.makedirs(os.path.join(self.game, "textures"), exist_ok=True)
+        for name in ("dirt.dds.0", "dirt.dds.1", "line.dds.0", "line.dds.1"):
+            self.write(f"textures/{name}", "")
+        with mock.patch("io_cryengine_importer.materials.unsplitter.run", return_value=[]) as run, \
+             mock.patch("io_cryengine_importer.decals.unsplitter_command", return_value=["unsplitter"]):
+            self.import_roads([road_piece_bytes(road(0, 8)), road_piece_bytes(road(0, 8), material=1), road_piece_bytes(road(0, 8), layer=2)])
+        run.assert_called_once()
+        self.assertEqual(["dirt.dds", "line.dds"], [os.path.basename(f) for f in run.call_args.args[1]])
+        self.setUp()
+        for name in ("dirt.dds.0", "dirt.dds.1"):
+            os.makedirs(os.path.join(self.game, "textures"), exist_ok=True)
+            self.write(f"textures/{name}", "")
+        with mock.patch("io_cryengine_importer.decals.unsplitter_command", return_value=None):
+            self.import_roads([road_piece_bytes(road(0, 8))])
+        self.assertTrue(any("DDS-Unsplitter" in w for w in self.report.warnings), self.report.warnings)
+
+    def test_a_missing_material_and_no_terrain_are_reported(self):
+        self.import_roads([road_piece_bytes(road(0, 8), material=2)])
+        self.assertTrue(any("materials/gone" in str(s) for s in self.report.skipped), self.report.skipped)
+        self.setUp()
+        self.import_roads([road_piece_bytes(road(0, 8))], terrain_spacing=None)
+        self.assertTrue(any("roads" in w for w in self.report.warnings), self.report.warnings)
 
 
 def quad(x0, y0, x1, y1, z):

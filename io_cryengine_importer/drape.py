@@ -1,0 +1,105 @@
+"""Laying a level's roads onto its ground: their strips cut out of the terrain mesh.
+
+The engine ignores the heights roads are stored with (up to 4 m off) and lays them on the terrain
+(RoadRenderNode.cpp, public in Lumberyard); so does this, on the terrain as the import meshes it.
+
+No bpy: numpy only.
+"""
+
+from typing import NamedTuple
+
+import numpy as np
+
+
+class Laid(NamedTuple):
+    points: np.ndarray  # (n, 3), the faces' corners one face after another, counter-clockwise from above
+    normals: np.ndarray  # The ground's, smooth over its folds
+    along: np.ndarray   # How far each point is from its strip's start to its end, 0 to 1
+    across: np.ndarray  # and from its first side to its second
+    strip: np.ndarray   # The strip each point is of
+    sizes: np.ndarray   # Corners per face
+
+
+def lay_strips(strips, heights, holes, spacing, corner):
+    """Strips ((n, 4, 3): the two corners of their start, then of their end) cut out of a terrain grid
+    (terrain.height_grid's heights and holes from corner x, y), as _grid_mesh makes it: no quad touching
+    a hole, each split from its first corner to its third."""
+    flat = strips[:, :, :2] - np.asarray(corner, float)
+    edges = np.stack([_edge(flat[:, a], flat[:, b], flat.mean(1)) for a, b in ((0, 1), (2, 3), (0, 2), (1, 3))], axis=1)
+    usable = np.flatnonzero(~np.isnan(edges).any((1, 2)))
+    strip, i, j = _quads_under(flat, usable, spacing, heights.shape)
+    solid = ~(holes[i, j] | holes[i + 1, j] | holes[i + 1, j + 1] | holes[i, j + 1])
+    strip, i, j = strip[solid], i[solid], j[solid]
+    slopes = [_slope(heights, holes, spacing), _slope(heights.T, holes.T, spacing).T]
+    grid = lambda di, dj: np.stack([(i + di) * spacing, (j + dj) * spacing, heights[i + di, j + dj],
+                                    *(slope[i + di, j + dj] for slope in slopes)], axis=1)
+    a, b, c, d = grid(0, 0), grid(1, 0), grid(1, 1), grid(0, 1)
+    faces, strip = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)]).astype(float), np.tile(strip, 2)
+    sizes = np.full(len(faces), 3)
+    for side in range(4):
+        faces, sizes = _cut(faces, sizes, edges[strip, side])
+        kept = sizes > 2
+        faces, sizes, strip = faces[kept], sizes[kept], strip[kept]
+    corners = np.arange(faces.shape[1]) < sizes[:, None]
+    points, owner = faces[corners], np.repeat(strip, sizes)
+    start, end, first, second = (np.maximum(_distance(points, edges[owner, side]), 0) for side in range(4))
+    normals = np.column_stack([points[:, 3:], np.ones(len(points))])
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    points = points[:, :3]
+    share = lambda near, far: near / np.maximum(near + far, 1e-9)
+    points[:, :2] += corner
+    return Laid(points, normals, share(start, end), share(first, second), owner, sizes)
+
+
+def _slope(heights, holes, spacing):
+    """How steeply the grid falls along its first axis at each point: the mean of its two sides', without holes."""
+    fall = np.where(holes[1:] | holes[:-1], 0, heights[:-1] - heights[1:]) / spacing
+    solid = (~(holes[1:] | holes[:-1])).astype(np.float32)
+    both = lambda steps: np.pad(steps, ((1, 0), (0, 0))) + np.pad(steps, ((0, 1), (0, 0)))
+    return both(fall) / np.maximum(both(solid), 1)
+
+
+def _edge(a, b, inside):
+    """The lines through a and b as x, y factors and an offset, positive on inside's side; NaN for no line."""
+    step = b - a
+    length = np.hypot(step[:, 0], step[:, 1])
+    normal = np.stack([-step[:, 1], step[:, 0]], axis=1) / np.where(length > 1e-6, length, np.nan)[:, None]
+    offset = -(normal * a).sum(1)
+    side = (normal * inside).sum(1) + offset
+    return np.column_stack([normal, offset]) * np.where(abs(side) > 1e-6, np.sign(side), np.nan)[:, None]
+
+
+def _distance(points, edges):
+    return points[..., 0] * edges[..., 0] + points[..., 1] * edges[..., 1] + edges[..., 2]
+
+
+def _quads_under(flat, usable, spacing, shape):
+    """(strip, i, j) for every grid quad in the rectangle around each usable strip."""
+    last = np.array(shape) - 2
+    low = np.maximum(np.floor(flat[usable].min(1) / spacing).astype(int), 0)
+    high = np.minimum(np.floor(flat[usable].max(1) / spacing).astype(int), last)
+    size = np.maximum(high - low + 1, 0)
+    count = size[:, 0] * size[:, 1]
+    owner = np.repeat(np.arange(len(usable)), count)
+    step = np.arange(len(owner)) - np.repeat(np.cumsum(count) - count, count)
+    i, j = np.divmod(step, np.maximum(size[owner, 1], 1))
+    return usable[owner], low[owner, 0] + i, low[owner, 1] + j
+
+
+def _cut(faces, sizes, edges):
+    """The part of each convex face (its first sizes corners) on its edge's inner side, what else its corners hold kept."""
+    n, most, held = faces.shape
+    if not n:
+        return faces, sizes
+    index = np.arange(most)[None]
+    valid = index < sizes[:, None]
+    after = np.where(index + 1 < sizes[:, None], index + 1, 0)
+    distance = _distance(faces, edges[:, None])
+    far = np.take_along_axis(distance, after, 1)
+    share = distance / np.where(distance == far, 1, distance - far)
+    crossing = faces + share[..., None] * (np.take_along_axis(faces, after[..., None], 1) - faces)
+    both = np.stack([faces, crossing], 2).reshape(n, most * 2, held)
+    keep = np.stack([valid & (distance >= 0), valid & (distance * far < 0)], 2).reshape(n, most * 2)
+    order = np.argsort(~keep, axis=1, kind="stable")
+    sizes = keep.sum(1)
+    return np.take_along_axis(both, order[..., None], 1)[:, :max(sizes.max(), 1)], sizes

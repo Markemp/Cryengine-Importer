@@ -21,10 +21,10 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, kcd2_terrain_bytes, merged_mesh_bytes, name_field,
-                              node_bytes, octree_node, record_head, road_bytes, tables_bytes, vegetation_bytes,
+                              node_bytes, octree_node, record_head, road_bytes, road_piece_bytes, tables_bytes, vegetation_bytes,
                               water_bytes, water_volume_bytes)
 from io_cryengine_importer.terrain_dat import (TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain,
-                                               read_objects, read_leaves, BrushRecord, TerrainLeaf, VegetationRecord,
+                                               read_objects, read_leaves, BrushRecord, RoadRecord, TerrainLeaf, VegetationRecord,
                                                WaterRecord)
 
 
@@ -159,6 +159,16 @@ class TestRecordSizes(unittest.TestCase):
 
 
 class TestReadObjects(unittest.TestCase):
+    def test_roads(self):
+        points = [(0.0, 0.0, 5.0), (0.0, 4.0, 5.0), (8.0, 0.0, 6.0), (8.0, 4.0, 6.0)]
+        for version in (24, 25):
+            with self.subTest(version=version):
+                data = octree_node([road_piece_bytes(points, (0.5, 2.5), (-3.0, 9.0), priority=50, material=2, layer=4, version=version),
+                                    road_bytes(2, version=version)],  # Too short to have a surface
+                                   version=5 if version == 25 else 4)
+                self.assertEqual([RoadRecord(4, (0, 0, 5, 8, 4, 6), 2, 50, (0.5, 2.5), (-3.0, 9.0), tuple(points))],
+                                 read_objects(data, 0, version=version))
+
     def test_brush_and_vegetation_around_a_road(self):
         data = octree_node([brush_bytes(7, material=2), road_bytes(), vegetation_bytes(4)])
         self.assertEqual(read_objects(data, 0), [

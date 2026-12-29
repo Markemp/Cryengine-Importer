@@ -203,9 +203,21 @@ class WaterRecord:
     points: tuple    # (x, y, z), on the surface
 
 
+@dataclass(frozen=True)
+class RoadRecord:
+    """A piece of a road (a painted line, a patch, a track...), laid on the terrain whatever its points' heights."""
+    layer: int
+    bounds: tuple
+    material: int    # Into TerrainTables.materials
+    priority: int    # The higher is drawn over the lower
+    along: tuple     # The texture's coordinate along the road at the piece's start and end
+    whole: tuple     # and at the whole road's
+    points: tuple    # (x, y, z), two by two across it
+
+
 def read_objects(data, offset, version=24):
-    """Brush, vegetation and water volume records from the object octree at offset, in file order.
-    Decals, roads, clouds, light shapes, voxels and merged meshes are skipped.
+    """Brush, vegetation, water volume and road records from the object octree at offset, in file order.
+    Decals, clouds, light shapes, voxels and merged meshes are skipped.
     Empty for a version whose objects aren't decoded (see OBJECT_VERSIONS)."""
     records = []
     if version in _LAYOUTS and version not in OBJECT_VERSIONS:
@@ -262,6 +274,11 @@ def _read_record(data, offset, layout):
         return VegetationRecord(index, layer, tuple(bounds), (x, y, z), scale, angle)
     if kind == WATER:
         return _read_water(data, offset, layer, tuple(bounds), layout)
+    if kind == ROAD:
+        count, priority, _, material, *along, whole_start, whole_end = struct.unpack_from("<ihhi4f", data, fields)
+        points = tuple(struct.iter_unpack("<3f", data[fields + 28:fields + 28 + 12 * count]))
+        return (RoadRecord(layer, tuple(bounds), material, priority, tuple(along), (whole_start, whole_end), points)
+                if count >= 4 else None)
     return None
 
 

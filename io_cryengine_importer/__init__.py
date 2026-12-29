@@ -465,13 +465,14 @@ class LevelOptions:
         default=True)
     terrain: EnumProperty(
         name="Terrain",
-        description="Terrain mesh resolution: metres between grid points",
+        description="Terrain mesh resolution: metres between grid points. Each step down has four times the quads",
         items=(('NONE', "None", "No terrain"),
                ('32', "32 m", "65 k quads for an 8 km level"),
                ('16', "16 m", "0.26 M quads"),
-               ('8', "8 m", "1 M quads (recommended)"),
-               ('4', "4 m", "4 M quads: slow, about 0.6 GB"),
-               ('2', "2 m (full)", "17 M quads: very slow, about 4 GB")),
+               ('8', "8 m", "1 M quads for an 8 km level: good for cities and setting up a scene"),
+               ('4', "4 m", "4 M quads: for cliffs and rough ground near the camera; close to full detail"),
+               ('2', "2 m (full)", "17 M quads for an 8 km level: slow renders, 2-3 times the memory, a 600 MB .blend. "
+                                   "Fine for small levels (Crysis 3's)")),
         default='8')
     region_radius: FloatProperty(
         name="Region Radius",

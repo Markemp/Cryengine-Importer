@@ -44,10 +44,10 @@ def add_roads(roads, grids, collection_for, report):
     _add(roads, "road", lambda name, pieces, _: _road_mesh(name, pieces, grids), collection_for, report)
 
 
-def add_decals(decals, objects, collection_for, report):
-    """An object per group of gather's in collection_for(layer): cards, or copies of what of objects (those
-    now shown, instances included) lies in the decals' boxes."""
-    grounds = _Grounds(objects) if any(projected for _, _, projected in decals) else None
+def add_decals(decals, grids, objects, collection_for, report):
+    """An object per group of gather's in collection_for(layer): cards, or copies of what lies in the decals'
+    boxes, of the terrain (levels._terrain_grids' meshes) and of objects (those now shown, instances included)."""
+    grounds = _Grounds(grids, objects) if any(projected for _, _, projected in decals) else None
     _add(decals, "decal", lambda name, group, projected: _wrapped_mesh(name, group, grounds) if projected else _card_mesh(name, group),
          collection_for, report)
 
@@ -121,11 +121,12 @@ def _wrapped_mesh(name, decals, grounds):
 
 
 class _Grounds:
-    """What decals can land on: the solid faces of objects and their instances, as now shown."""
+    """What decals can land on: the terrain, and the solid faces of objects and their instances, as now shown."""
 
-    def __init__(self, objects):
+    def __init__(self, grids, objects):
         """Not on what throws no shadow (water, roads, sky) or moves (a character or vehicle)."""
         objects = {o for o in objects if o.visible_shadow and not (o.parent is not None and o.parent.type == 'ARMATURE')}
+        self.grids = grids
         self.placed, low, high = [], [], []
         for instance in bpy.context.evaluated_depsgraph_get().object_instances:
             shown = instance.parent if instance.is_instance else instance.object
@@ -141,12 +142,18 @@ class _Grounds:
 
     def wrapped(self, centre, axes):
         low, high = drape.decal_box(centre, axes)
+        for surface in self._under(low, high):
+            copy = drape.wrap(centre, axes, surface) if surface is not None else None
+            if copy is not None:
+                yield copy
+
+    def _under(self, low, high):
+        for _, heights, holes, spacing, corner in self.grids:
+            yield drape.grid_surface(heights, holes, spacing, corner, low, high)
         for at in np.flatnonzero(((self.low <= high) & (self.high >= low)).all(1)):
             if at not in self.surfaces:
                 self.surfaces[at] = self._surface(*self.placed[at])
-            copy = drape.wrap(centre, axes, self.surfaces[at]) if self.surfaces[at] is not None else None
-            if copy is not None:
-                yield copy
+            yield self.surfaces[at]
 
     def _surface(self, matrix, mesh):
         if mesh not in self.models:

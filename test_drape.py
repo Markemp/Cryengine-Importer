@@ -12,7 +12,7 @@ sys.modules["bpy_extras.io_utils"] = sys.modules["bpy_extras"].io_utils
 
 import numpy as np
 
-from io_cryengine_importer.drape import lay_strips, surface, wrap
+from io_cryengine_importer.drape import grid_surface, lay_strips, surface, wrap
 
 
 def area(points, faces):
@@ -112,6 +112,20 @@ class TestWrap(unittest.TestCase):
         self.assertIsNone(wrap(np.zeros(3), self.AXES[:, [1, 0, 2]] * [1, 1, -1], self.ground()))
         self.assertIsNotNone(wrap(np.zeros(3), self.AXES, self.ground(tilt=1)))
         self.assertIsNone(wrap(np.zeros(3), self.AXES, self.ground(tilt=1.6)))  # Past where the game's fade ends
+
+    def test_the_grounds_faces_under_a_box(self):
+        x, y = np.meshgrid(np.arange(9), np.arange(9), indexing="ij")
+        heights, holes = (x * 1.0).astype(np.float32), np.zeros((9, 9), bool)
+        holes[4, 4] = True
+        found = lambda low, high: grid_surface(heights, holes, 2, (100, 0), np.array(low, float), np.array(high, float))
+        ground = found((101, 1, 0), (105, 3, 9))
+        self.assertEqual((100, 106, 0, 4), (ground.corners[..., 0].min(), ground.corners[..., 0].max(), ground.corners[..., 1].min(), ground.corners[..., 1].max()))
+        self.assertEqual(3 * 2 * 2, len(ground.corners))  # 3 x 2 quads
+        np.testing.assert_allclose(ground.corners[..., 2], (ground.corners[..., 0] - 100) / 2)
+        np.testing.assert_allclose(ground.normals, np.broadcast_to(np.array([-1, 0, 2]) / 5 ** 0.5, ground.normals.shape), atol=1e-6)
+        self.assertIsNone(found((106.5, 6.5, 0), (107, 7, 9)))  # A quad touching the hole
+        self.assertIsNone(found((300, 1, 0), (301, 2, 9)))
+        self.assertIsNone(found((90, 1, 0), (95, 2, 9)))
 
     def test_a_surface_somewhere_else(self):
         self.assertIsNone(wrap(np.array([90.0, 0, 0]), self.AXES, self.ground()))

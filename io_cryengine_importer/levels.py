@@ -132,10 +132,11 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     root = _new_collection(level, bpy.context.scene.collection)
     sun = sky.add_sky(level, tod, root) if tod is not None else None
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
+    ground = set()
     if grids is not None:
-        _add_terrain(*grids, header.ocean_level, root,
-                     _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report),
-                     lambda: _ocean_material(level, tod, sun, basedir, report))
+        ground = _add_terrain(*grids, header.ocean_level, root,
+                              _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report),
+                              lambda: _ocean_material(level, tod, sun, basedir, report))
     cache = {}
 
     def prototype_for(placement):
@@ -220,7 +221,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                 report.add_imported(placement.name)
     if projected:  # On what is there by now
         bpy.context.view_layer.update()
-        level_decals.add_decals(projected, root.all_objects, lambda layer: layer_part(layer, "Decals"), report)
+        level_decals.add_decals(projected, grids[0] if grids is not None else [], set(root.all_objects) - ground, lambda layer: layer_part(layer, "Decals"), report)
     skipped = set(map(id, missing))
     for _, kind_placements in targets.values():
         for placement in kind_placements:
@@ -340,16 +341,17 @@ def _ocean_material(level, tod, sun, basedir, report):
 def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
     """A Terrain collection with each grid as a mesh in material (quads touching a hole dropped)
     and, if some terrain is below the ocean level, a flat Ocean plane out to the horizon, in
-    ocean_material(). Nothing if the terrain is all holes."""
+    ocean_material(). Nothing if the terrain is all holes. Returns the grids' objects."""
     meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
               for name, heights, holes, spacing, corner in grids]
     meshes = [(name, mesh) for name, mesh in meshes if mesh is not None]
     if not meshes:
-        return
+        return set()
     collection = _new_collection("Terrain", root)
-    for name, mesh in meshes:
-        mesh.materials.append(material)
-        collection.objects.link(bpy.data.objects.new(name, mesh))
+    objects = {bpy.data.objects.new(name, mesh) for name, mesh in meshes}
+    for obj in objects:
+        obj.data.materials.append(material)
+        collection.objects.link(obj)
 
     heights, holes, spacing = whole
     if (heights[~holes] < ocean_level).any():
@@ -362,6 +364,7 @@ def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
         ocean.visible_shadow = False
         ocean.location.z = ocean_level
         collection.objects.link(ocean)
+    return objects
 
 
 def _grid_mesh(name, heights, holes, spacing, corner):
@@ -373,8 +376,11 @@ def _grid_mesh(name, heights, holes, spacing, corner):
     if not len(i):
         return None
     # Each quad (i, j)-(i+1, j)-(i+1, j+1)-(i, j+1): counter-clockwise seen from above
-    quads = np.stack([i * ny + j, (i + 1) * ny + j, (i + 1) * ny + j + 1, i * ny + j + 1], axis=1)
-    used, loops = np.unique(quads, return_inverse=True)
+    quads = (i * ny + j).astype(np.int32)[:, None] + np.array([0, ny, ny + 1, 1], np.int32)
+    del i, j
+    points = np.zeros(heights.size, bool)
+    points[quads] = True
+    used, loops = np.flatnonzero(points), (np.cumsum(points, dtype=np.int32) - 1)[quads]
     x, y = np.divmod(used, ny)
     co = np.stack([corner[0] + x * spacing, corner[1] + y * spacing, heights.ravel()[used]], axis=1)
 
@@ -382,7 +388,7 @@ def _grid_mesh(name, heights, holes, spacing, corner):
     mesh.vertices.add(len(used))
     mesh.vertices.foreach_set("co", co.astype(np.float32).ravel())
     mesh.loops.add(loops.size)
-    mesh.loops.foreach_set("vertex_index", loops.astype(np.int32).ravel())
+    mesh.loops.foreach_set("vertex_index", loops.ravel())
     mesh.polygons.add(len(quads))
     mesh.polygons.foreach_set("loop_start", np.arange(0, loops.size, 4, dtype=np.int32))
     mesh.update(calc_edges=True)

@@ -5,11 +5,11 @@ brushes and vegetation and the mission's entities into placements
 (terrain_dat.py, mission.py, placements.py) and places them through the
 shared instancing backend (instancing.py).
 
-<level>
+<level>               (with the level's Sun; its sky is the scene's world)
   <level> Prototypes  (excluded)
   Terrain             (the heightmap as a grid mesh, a 2 m "Terrain detail" mesh over the import
                        region, and an Ocean plane if any terrain is below it)
-  Hidden In Game      (excluded: collision proxies, HiddenInGame / nodraw entities)
+  Hidden In Game      (excluded: collision proxies, terrain shadow casters, HiddenInGame / nodraw entities)
   Vegetation          (excluded)
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
   Layers
@@ -25,8 +25,8 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, terrain, terrain_cover, terrain_dat,
-               terrain_material, weapons, vehicle_import)
+from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
+               terrain_dat, terrain_material, time_of_day, water, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
@@ -35,11 +35,17 @@ from .terrain_dat import BrushRecord
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
+TERRAIN_SHADOW = "terrainshadow"      # MWO's rough terrain copies (ap_terrainshadow_a1.cgf): only cast shadows
 NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
 MAX_LAYER_DEPTH = 16                 # Layer nesting followed at most (guards against a parent loop)
 NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
+
+OCEAN_REACH = 50000  # Metres the ocean goes on past the level: the game's has no end
+CLIP_START, CLIP_END = 1, 100000  # Metres: MWO's mountain backdrops reach 80 km from the far corner
+DEFAULT_CLIP_STARTS = (0.01, 0.1)  # Blender's own: a 3D view's, a camera's
+DEFAULT_CLIP_ENDS = (100, 1000)    # The startup scene's camera; every other camera and view
 
 DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for an 8 km level
 
@@ -74,6 +80,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
         grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
         surfaces = level_pak.surface_types(files.leveldata)
+        tod = time_of_day.read(files.mission)
         others = []
         scripts, archetypes = {}, {}
         if entities:
@@ -115,10 +122,12 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
 
     root = _new_collection(level, bpy.context.scene.collection)
+    sun = sky.add_sky(level, tod, root) if tod is not None else None
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
         _add_terrain(*grids, header.ocean_level, root,
-                     _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report))
+                     _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report),
+                     lambda: _ocean_material(level, tod, sun, basedir, report))
     cache = {}
 
     def prototype_for(placement):
@@ -171,6 +180,13 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                                                collection, basedir, report, items)[1]
     for collection, kind_placements in targets.values():
         models = [p for p in kind_placements if not instancing.is_character(p)]
+        backdrops = [p for p in models if sky.is_sky_model(p)]
+        placed, absent = instancing.place_objects(backdrops, collection, prototype_for)
+        missing += absent
+        for _, backdrop in placed:
+            for obj in (backdrop, *backdrop.children):
+                obj.visible_shadow = obj.visible_diffuse = False
+        models = [p for p in models if not sky.is_sky_model(p)]
         if models:
             missing += place(models, collection, prototype_for)[1]
     if cover:
@@ -188,7 +204,21 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             if id(placement) not in skipped:
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
+    _see_whole_level()
     return level
+
+
+def _see_whole_level():
+    """Set the 3D views' and the scene camera's clip distances for a level, where they're still Blender's defaults."""
+    views = [area.spaces.active for screen in bpy.data.screens for area in screen.areas if area.type == 'VIEW_3D']
+    camera = bpy.context.scene.camera
+    if camera is not None and camera.type == 'CAMERA':
+        views.append(camera.data)
+    for view in views:
+        if round(view.clip_start, 4) in DEFAULT_CLIP_STARTS:
+            view.clip_start = CLIP_START
+        if view.clip_end in DEFAULT_CLIP_ENDS:
+            view.clip_end = CLIP_END
 
 
 def _ground_cover(level_pak_path, tables, square):
@@ -274,10 +304,23 @@ def _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, r
                                   coloured=header.version >= 29)
 
 
-def _add_terrain(grids, whole, ocean_level, root, material):
+def _ocean_material(level, tod, sun, basedir, report):
+    """The ocean's water, in the colour the level's time of day gives it (black without one), following
+    the sun's hour if the level's came in."""
+    material, colour = water.build(f"{level} Ocean", tod.ocean_material if tod is not None else None, basedir, report)
+    if tod is not None and tod.colour("Ocean fog color", tod.start) is not None:
+        shade = lambda hour: [c * tod.exposure(hour) for c in tod.colour("Ocean fog color", hour)]
+        if sun is not None:
+            sky.follow_hour(colour, "default_value", shade, tod, sun)
+        else:
+            colour.default_value = (*shade(tod.start), 1.0)
+    return material
+
+
+def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
     """A Terrain collection with each grid as a mesh in material (quads touching a hole dropped)
-    and, if some terrain is below the ocean level, a flat Ocean plane over the whole
-    level. Nothing if the terrain is all holes."""
+    and, if some terrain is below the ocean level, a flat Ocean plane out to the horizon, in
+    ocean_material(). Nothing if the terrain is all holes."""
     meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
               for name, heights, holes, spacing, corner in grids]
     meshes = [(name, mesh) for name, mesh in meshes if mesh is not None]
@@ -291,9 +334,12 @@ def _add_terrain(grids, whole, ocean_level, root, material):
     heights, holes, spacing = whole
     if (heights[~holes] < ocean_level).any():
         extent = (heights.shape[0] - 1) * spacing
-        water = bpy.data.meshes.new("Ocean")
-        water.from_pydata([(0, 0, 0), (extent, 0, 0), (extent, extent, 0), (0, extent, 0)], [], [(0, 1, 2, 3)])
-        ocean = bpy.data.objects.new("Ocean", water)
+        near, far = -OCEAN_REACH, extent + OCEAN_REACH
+        plane = bpy.data.meshes.new("Ocean")
+        plane.from_pydata([(near, near, 0), (far, near, 0), (far, far, 0), (near, far, 0)], [], [(0, 1, 2, 3)])
+        plane.materials.append(ocean_material())
+        ocean = bpy.data.objects.new("Ocean", plane)
+        ocean.visible_shadow = False
         ocean.location.z = ocean_level
         collection.objects.link(ocean)
 
@@ -355,8 +401,9 @@ def layer_list(level_pak_path):
 
 def _hidden_in_game(placement, prototype_for, proxies):
     """Editor helpers and invisible volumes: HiddenInGame entities, models drawn with
-    the editor's nodraw material, and collision proxies (proxies caches them by prototype)."""
-    if placement.hidden:
+    the editor's nodraw material, terrain shadow casters, and collision proxies (proxies caches
+    them by prototype)."""
+    if placement.hidden or TERRAIN_SHADOW in placement.mesh.lower():
         return True
     material = (placement.material or "").replace("\\", "/")
     if material.rsplit("/", 1)[-1].lower() == NODRAW:

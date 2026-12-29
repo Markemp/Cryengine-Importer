@@ -11,6 +11,7 @@ import unittest
 import zipfile
 
 import bpy
+import mathutils
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import io_cryengine_importer as addon
-from io_cryengine_importer import constants, terrain_material
+from io_cryengine_importer import constants, level_pak, sky, terrain_material, time_of_day
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.levels import import_level
 from io_cryengine_importer.placements import trs_matrix
@@ -175,11 +176,189 @@ class TestImportLevelObjects(LevelTestCase):
         self.assertTrue(self.layer("Hidden In Game").exclude)
         self.assertNotIn("2", bpy.data.collections["main"].objects)
 
+    def test_terrain_shadow_casters_are_hidden_in_game(self):
+        # MWO's ap_terrainshadow_a1.cgf...: rough terrain copies drawn only into shadow maps, white shards if shown
+        path = "objects/skyboxes/ap_terrainshadow/ap_terrainshadow_a1"
+        os.makedirs(os.path.join(self.game, os.path.dirname(path)))
+        self.write(path + ".usda", usda(("ap_terrainshadow_a1", (0, 0, 0))))
+        self.pak = self.level_pak(terrain_dat_bytes(brushes=[path + ".cgf"], records=[brush_bytes(0, matrix=ROCK_A, layer=1)],
+                                                    terrain=terrain_leaf(HEIGHTS)))
+        self.run_import(mode='OBJECTS', entities=False)
+        self.assertIn("ap_terrainshadow_a1", bpy.data.collections["Hidden In Game"].objects)
+        self.assertTrue(self.layer("Hidden In Game").exclude)
+
     def test_editor_only_entities_are_hidden_in_game(self):
         # HiddenInGame="1", and models drawn with the editor's nodraw material
         self.run_import(mode='OBJECTS')
         names = {o.name for o in bpy.data.collections["Hidden In Game"].objects}
         self.assertTrue({"wall", "marker"} <= names)
+
+
+class TestViewDistances(LevelTestCase):
+    """Blender's default clipping hides a level's far side and makes distant surfaces flicker."""
+    def views(self):
+        return [a.spaces.active for s in bpy.data.screens for a in s.areas if a.type == 'VIEW_3D']
+
+    def setUp(self):
+        super().setUp()
+        self.camera = bpy.data.cameras.new("Camera")
+        camera = bpy.data.objects.new("Camera", self.camera)
+        bpy.context.scene.collection.objects.link(camera)
+        bpy.context.scene.camera = camera
+        self.assertTrue(self.views())
+        for view in self.views():
+            view.clip_start, view.clip_end = 0.01, 1000
+
+    def test_the_views_and_the_camera_see_the_whole_level(self):
+        for default_end in (100, 1000):  # The startup scene's camera, and one added later
+            with self.subTest(default_end):
+                self.camera.clip_start, self.camera.clip_end = 0.1, default_end
+                self.run_import(mode='OBJECTS')
+                self.assertEqual({(1, 100000)}, {(v.clip_start, v.clip_end) for v in self.views() + [self.camera]})
+
+    def test_distances_the_user_set_are_kept(self):
+        self.camera.clip_start, self.camera.clip_end = 0.5, 2000
+        for view in self.views():
+            view.clip_end = 500
+        self.run_import(mode='OBJECTS')
+        self.assertEqual((0.5, 2000), (self.camera.clip_start, self.camera.clip_end))
+        self.assertEqual({(1, 500)}, {(v.clip_start, v.clip_end) for v in self.views()})
+
+    def test_a_scene_without_a_camera(self):
+        bpy.context.scene.camera = None
+        self.assertEqual("testlevel", self.run_import(mode='OBJECTS'))
+
+
+SKY_MISSION = """<Mission><Environment><Lighting SunRotation="0" Longitude="90"/></Environment>
+ <TimeOfDay Time="15" TimeStart="15" TimeEnd="15">
+  <Variable Name="Sun color"><Spline Keys="0:(1:0.5:0.25):36,"/></Variable>
+  <Variable Name="Sun color multiplier"><Spline Keys="0:2:36,"/></Variable>
+  <Variable Name="Sky color"><Spline Keys="0:(0.1:0.2:0.3):36,"/></Variable>
+  <Variable Name="Ambient ground color"><Spline Keys="0:(0.3:0.2:0.1):36,"/></Variable>
+  <Variable Name="Night sky: Horizon color"><Spline Keys="0:(1:0:0):36,"/></Variable>
+  <Variable Name="Night sky: Zenith color"><Spline Keys="0:(0:0:1):36,"/></Variable>
+ </TimeOfDay><Objects/></Mission>"""
+
+
+class TestSky(LevelTestCase):
+    """The level's sun and sky at its start time, where the scene still has Blender's default world."""
+    def setUp(self):
+        super().setUp()
+        self.pak = self.level_pak(self.terrain, mission=SKY_MISSION)
+        bpy.context.scene.world = None
+
+    def test_the_sun_shines_from_where_the_level_has_it(self):
+        self.run_import(mode='OBJECTS')
+        sun = bpy.data.collections["testlevel"].objects["testlevel Sun"]
+        self.assertEqual('SUN', sun.data.type)
+        to_sun = sun.matrix_world.to_3x3() @ mathutils.Vector((0, 0, 1))
+        self.assertLess((to_sun - mathutils.Vector((0.70711, 0, 0.70711))).length, 1e-4)
+        self.assertEqual([1, 0.5, 0.25], [round(c, 4) for c in sun.data.color])
+        exposure = time_of_day.read(SKY_MISSION.encode()).exposure(15)
+        self.assertAlmostEqual(2 * math.pi * exposure, sun.data.energy, places=4)
+        background = next(n for n in bpy.context.scene.world.node_tree.nodes if n.type == 'BACKGROUND')
+        self.assertAlmostEqual(exposure, background.inputs['Strength'].default_value, places=4)
+
+    def test_the_sky_is_the_world(self):
+        self.run_import(mode='OBJECTS')
+        world = bpy.context.scene.world
+        self.assertEqual("testlevel Sky", world.name)
+        images = {n.image for n in world.node_tree.nodes if n.type == 'TEX_IMAGE'}
+        self.assertEqual(2, len(images))
+        self.assertTrue(all(image.packed_file for image in images))
+
+    def rendered_sky(self, upwards):
+        """The world's colour looking straight up, or a little above level."""
+        scene = bpy.context.scene
+        for obj in list(bpy.data.objects):
+            if obj.type == 'MESH':
+                bpy.data.objects.remove(obj)
+        camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
+        camera.data.angle = 0.01
+        camera.rotation_euler = (math.pi if upwards else math.pi / 2 + 0.2, 0, 0)
+        scene.collection.objects.link(camera)
+        scene.camera = camera
+        scene.render.engine = 'CYCLES'
+        scene.cycles.samples = 1
+        scene.render.resolution_x = scene.render.resolution_y = 4
+        scene.view_settings.view_transform = 'Raw'
+        scene.render.image_settings.file_format = 'OPEN_EXR'
+        scene.render.filepath = os.path.join(self.game, "sky.exr")
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(scene.render.filepath, check_existing=False)
+        return np.array(image.pixels[:]).reshape(-1, 4)[:, :3].mean(axis=0)
+
+    def test_the_world_looks_as_the_sky_is_worked_out(self):
+        self.pak = self.level_pak(self.terrain, mission=SKY_MISSION.replace("</TimeOfDay>", """
+  <Variable Name="Sky light: Sun intensity"><Spline Keys="0:(1:0.9:0.8):36,"/></Variable>
+  <Variable Name="Sky light: Sun intensity multiplier"><Spline Keys="0:20:36,"/></Variable></TimeOfDay>"""))
+        self.run_import(mode='OBJECTS')
+        world = bpy.context.scene.world
+        tod = time_of_day.read(level_pak.open_level(self.pak).mission)
+        for hour in (15.0, 32.25):  # At a picture of the sky, and between two (the day after)
+            sky.sun_of(world)[sky.HOUR] = hour
+            sky.sun_of(world).update_tag()
+            for upwards, direction in ((True, (0, 0, 1)), (False, (0, math.cos(0.2), math.sin(0.2)))):
+                with self.subTest(hour=hour, upwards=upwards):
+                    expected = tod.sky(np.array([direction], dtype=float), hour % 24)[0] * tod.exposure(hour % 24)
+                    self.assertTrue(np.allclose(expected, self.rendered_sky(upwards), rtol=0.08, atol=0.01),
+                                    (expected, self.rendered_sky(upwards)))
+
+    def test_the_hour_moves_the_sun(self):
+        self.run_import(mode='OBJECTS')
+        sun = sky.sun_of(bpy.context.scene.world)
+        self.assertEqual(15, sun[sky.HOUR])
+        for hour, east, up in ((9.0, -0.70711, 0.70711), (36.0, 0, 1), (15.0, 0.70711, 0.70711)):
+            sun[sky.HOUR] = hour
+            sun.update_tag()
+            bpy.context.view_layer.update()
+            to_sun = sun.matrix_world.to_3x3() @ mathutils.Vector((0, 0, 1))
+            self.assertLess((to_sun - mathutils.Vector((east, 0, up))).length, 1e-3, hour)
+        sun[sky.HOUR] = 18 + 5 / 60  # Dusk: the sun has gone, the moon isn't out
+        sun.update_tag()
+        bpy.context.view_layer.update()
+        self.assertAlmostEqual(0, sun.data.energy, places=3)
+
+    def test_a_world_the_user_set_up_is_kept_and_no_sun_added(self):
+        world = bpy.data.worlds.new("Mine")
+        world.use_nodes = True
+        next(n for n in world.node_tree.nodes if n.type == 'BACKGROUND').inputs[0].default_value = (1, 0, 0, 1)
+        bpy.context.scene.world = world
+        self.run_import(mode='OBJECTS')
+        self.assertEqual(world, bpy.context.scene.world)
+        self.assertNotIn("testlevel Sun", bpy.data.objects)
+
+    def test_shadows_are_halved_to_fit_eevees_memory(self):  # At full size a level's sun loses its shadows
+        eevee = bpy.context.scene.eevee
+        eevee.shadow_resolution_scale = 1
+        self.run_import(mode='OBJECTS')
+        self.assertEqual(0.5, eevee.shadow_resolution_scale)
+        eevee.shadow_resolution_scale = 0.75  # The user's own
+        bpy.context.scene.world = None
+        self.run_import(mode='OBJECTS')
+        self.assertEqual(0.75, eevee.shadow_resolution_scale)
+
+    def test_blenders_default_world_is_replaced(self):
+        bpy.context.scene.world = bpy.data.worlds.new("World")
+        self.run_import(mode='OBJECTS')
+        self.assertEqual("testlevel Sky", bpy.context.scene.world.name)
+
+    def test_a_level_with_no_time_of_day(self):
+        self.pak = self.level_pak(self.terrain)
+        self.run_import(mode='OBJECTS')
+        self.assertIsNone(bpy.context.scene.world)
+
+    def test_sky_models_cast_no_shadow(self):
+        path = "objects/environments/skyboxes/dome"
+        os.makedirs(os.path.join(self.game, os.path.dirname(path)))
+        self.write(path + ".usda", usda(("dome", (0, 0, 0))))
+        self.pak = self.level_pak(terrain_dat_bytes(brushes=[path + ".cgf", "objects/rock.cgf"],
+                                                    records=[brush_bytes(0, matrix=ROCK_A, layer=1), brush_bytes(1, matrix=ROCK_B, layer=1)],
+                                                    terrain=terrain_leaf(HEIGHTS)))
+        self.run_import(mode='INSTANCES')
+        dome = bpy.data.collections["main"].objects["dome"]  # A real object, even among instances
+        self.assertFalse(dome.visible_shadow)
+        self.assertFalse(dome.visible_diffuse)
 
 
 class TestImportLevelEntities(LevelTestCase):
@@ -340,7 +519,44 @@ class TestImportLevelTerrain(LevelTestCase):
         self.run_import(mode='OBJECTS', terrain_spacing=32)
         ocean = self.terrain_objects()["Ocean"]
         self.assertAlmostEqual(ocean.matrix_world.translation.z, 16.0)
-        self.assertEqual(tuple(round(d, 3) for d in ocean.dimensions[:2]), (64.0, 64.0))
+        xs = [(ocean.matrix_world @ v.co).x for v in ocean.data.vertices]
+        self.assertEqual([-50000, 50064], [round(min(xs)), round(max(xs))])  # To the horizon, as in the game
+
+    def water(self, params='NormalsScale="1" Tilling="20" ReflectionScale="0.8" FresnelBias="0.1"', texture=True):
+        """The Ocean's nodes, for a level whose mission names an ocean material."""
+        for folder in ("textures", "materials/ocean"):
+            os.makedirs(os.path.join(self.game, folder), exist_ok=True)
+        self.write("materials/ocean/pier.mtl", f"""<Material Shader="Water"><Textures>
+ <Texture Map="Bumpmap" File="textures/waves_ddn.dds"/></Textures><PublicParams {params}/></Material>""")
+        if texture:
+            self.write("textures/waves_ddn.dds", "dds")
+        self.level_pak(self.terrain, mission="""<Mission><Environment><Ocean Material="Materials/Ocean/pier"/></Environment>
+ <TimeOfDay TimeStart="12" TimeEnd="12"><Variable Name="Sky color"><Spline Keys="0:(1:1:1):36,"/></Variable>
+  <Variable Name="Ocean fog color"><Spline Keys="0:(0.1:0.2:0.3):36,"/></Variable></TimeOfDay><Objects/></Mission>""")
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        (material,) = self.terrain_objects()["Ocean"].data.materials
+        return material.node_tree.nodes
+
+    def test_the_ocean_is_water_in_the_levels_colour(self):
+        nodes = self.water()
+        depths = next(n for n in nodes if n.type == 'EMISSION').inputs['Color'].default_value
+        self.assertEqual([0.1, 0.2, 0.3], [round(c, 4) for c in depths[:3]])
+        mirror = next(n for n in nodes if n.type == 'BSDF_GLOSSY')
+        self.assertAlmostEqual(0.8 * 0.75 * 0.65, mirror.inputs['Color'].default_value[0], places=5)
+        self.assertTrue(mirror.inputs['Normal'].is_linked)
+        scales = sorted(round(n.inputs['Scale'].default_value[0], 4) for n in nodes if n.type == 'MAPPING')
+        self.assertEqual([0.025, 0.1, 0.5], scales)  # Waves of 40 m, 10 m and 2 m
+        facing = next(n for n in nodes if n.type == 'LAYER_WEIGHT')
+        flatter = mirror.inputs['Normal'].links[0].from_node  # The mirror sees flatter waves (ReflectionBumpScale)
+        self.assertNotEqual(facing.inputs['Normal'].links[0].from_node, flatter)
+
+    def test_an_ocean_without_its_wave_texture_is_smooth(self):
+        self.assertFalse(next(n for n in self.water(texture=False) if n.type == 'BSDF_GLOSSY').inputs['Normal'].is_linked)
+
+    def test_an_ocean_with_no_material_is_still_water(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        (material,) = self.terrain_objects()["Ocean"].data.materials
+        self.assertIn('BSDF_GLOSSY', [n.type for n in material.node_tree.nodes])
 
     def test_no_ocean_when_terrain_is_above_it(self):
         self.level_pak(terrain_dat_bytes(terrain=terrain_leaf(HEIGHTS), ocean=5.0))
@@ -399,7 +615,8 @@ class TestImportLevelTerrain(LevelTestCase):
             os.makedirs(os.path.join(self.game, "Materials"), exist_ok=True)
             with open(os.path.join(self.game, "Materials", name + ".mtl"), "w") as f:
                 f.write(xml)
-        os.makedirs(os.path.join(self.game, "textures"), exist_ok=True)
+        for folder in ("textures", "materials/ocean"):
+            os.makedirs(os.path.join(self.game, folder), exist_ok=True)
         for name in ("mud", "mud_ddn", "rock"):
             image = bpy.data.images.new(name, 4, 4)
             image.filepath_raw, image.file_format = os.path.join(self.game, "textures", name + ".dds"), 'PNG'

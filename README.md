@@ -138,9 +138,8 @@ Kingdom Come: Deliverance II also has:
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- Levels' decals, roads and water volumes aren't imported, nor are the objects of Kingdom Come: Deliverance 2's levels.
+- Levels' decals and roads aren't imported, nor are the objects of Kingdom Come: Deliverance 2's levels.
 - Star Citizen: planets and other procedural locations aren't imported. Materials that blend several layers (`LayerBlend`: weapons, components) show their first layer only. Legacy `Prefabs/*.xml` work, but their editor (Designer) meshes are left out.
-- MechWarrior Online materials can look too shiny: the game uses an older specular model than Blender's.
 - Converting runs on Windows only.
 
 ## Reporting issues

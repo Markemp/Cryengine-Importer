@@ -13,7 +13,8 @@ shared instancing backend (instancing.py).
   Vegetation          (excluded)
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
   Layers
-    <layer>           (the layers picked, nested as Crysis 3 nests them: their brushes, entities and lights)
+    <layer>           (the layers picked, nested as Crysis 3 nests them: their brushes, entities, lights,
+                       lakes and rivers)
     No Layer          (what is on none)
   Destroyed           (excluded: destructibles' destroyed models)
   <level> Missing     (boxes for models with no .usda)
@@ -26,12 +27,12 @@ import bpy
 import numpy as np
 
 from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
-               terrain_dat, terrain_material, time_of_day, water, weapons, vehicle_import)
+               terrain_dat, terrain_material, time_of_day, water, water_volumes, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
 from .prefabs import _make_light, override_mtl_path
-from .terrain_dat import BrushRecord
+from .terrain_dat import BrushRecord, WaterRecord
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
@@ -75,7 +76,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         if header.version not in terrain_dat.OBJECT_VERSIONS:
             report.add_warning(f"{level}: only the terrain comes in, as the objects of a terrain.dat version "
                                f"{header.version} (Kingdom Come: Deliverance 2) aren't read yet")
-        placements = placements_from_terrain(tables, records, level_pak.layer_names(files.leveldata))
+        layer_names = level_pak.layer_names(files.leveldata)
+        placements = placements_from_terrain(tables, records, layer_names)
         square = region_square(region_centre, region_radius, header)
         leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
         grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
@@ -90,10 +92,12 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             placements += entity_placements
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]
+        waters = water_volumes.gather(records, tables, layer_names, square)
         if layers is not None:
             picked = {name.lower() for name in layers}
             placements = [p for p in placements if not p.layer or p.layer.lower() in picked]
             others = [other for other in others if not other[0].layer or other[0].layer.lower() in picked]
+            waters = {kind: volumes for kind, volumes in waters.items() if not kind.layer or kind.layer.lower() in picked}
         parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
         cover = _ground_cover(level, level_pak_path, tables, square, report) if ground_cover else []
     except ValueError as e:
@@ -165,6 +169,9 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             target("Destroyed", exclude=True)[1].append(placement)
         else:
             layer_target(placement.layer)[1].append(placement)
+    if waters:
+        water_volumes.add(level, waters, grids[1] if grids is not None else None, tod, sun,
+                          lambda layer: layer_target(layer)[0], basedir, report)
     if others:
         _add_lights_and_report_others(others, layer_target, report)
 
@@ -311,11 +318,7 @@ def _ocean_material(level, tod, sun, basedir, report):
     the sun's hour if the level's came in."""
     material, colour = water.build(f"{level} Ocean", tod.ocean_material if tod is not None else None, basedir, report)
     if tod is not None and tod.colour("Ocean fog color", tod.start) is not None:
-        shade = lambda hour: [c * tod.exposure(hour) for c in tod.colour("Ocean fog color", hour)]
-        if sun is not None:
-            sky.follow_hour(colour, "default_value", shade, tod, sun)
-        else:
-            colour.default_value = (*shade(tod.start), 1.0)
+        sky.shade(colour, lambda hour: [c * tod.exposure(hour) for c in tod.colour("Ocean fog color", hour)], tod, sun)
     return material
 
 
@@ -380,7 +383,7 @@ def _terrain_objects(data):
 
 def layer_list(level_pak_path):
     """The level dialog's layers: layer_rows over what the mission's entities and terrain.dat's
-    brushes place on each (a terrain.dat this can't read counts no brushes)."""
+    brushes and water place on each (a terrain.dat this can't read counts none)."""
     files = level_pak.open_level(level_pak_path)
     counts = collections.Counter()
 
@@ -397,7 +400,7 @@ def layer_list(level_pak_path):
             records = _terrain_objects(files.terrain)[2]
         except ValueError:
             records = []
-        counts.update(names[r.layer] for r in records if isinstance(r, BrushRecord) and r.layer in names)
+        counts.update(names[r.layer] for r in records if isinstance(r, (BrushRecord, WaterRecord)) and r.layer in names)
     return layer_rows(level_pak.layer_parents(files.leveldata), counts)
 
 

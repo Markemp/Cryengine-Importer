@@ -84,6 +84,20 @@ def water_bytes(n1=1, n2=2, version=24):
     return record_head(9, 0, version=version) + body + b"\0" * 12 * (n1 + n2)
 
 
+def water_volume_bytes(points, height, river=False, layer=1, material=0, colour=(0.1, 0.2, 0.3), density=0.5, depth=10.0,
+                       flags=0, version=24):
+    """A lake's outline, or one four-cornered piece of a river, whose surface lies at height."""
+    head = struct.pack("<IQi4f4f", (3 if river else 2) | flags, 77, material, density, *colour, 0.0, 0.0, 1.0, -height)
+    if version == 25:
+        head += struct.pack("<fi3f", 0.4, 0, 0.1, 0.1, 5.0)  # Shadowing and caustics
+    contour = [] if river else points
+    head += struct.pack("<4fi2fi", 0.0, 1.0, 1.0, 1.0, len(points), depth, 2.0, len(contour)) + b"\0" * (4 if version == 25 else 0)
+    xs, ys = zip(*(p[:2] for p in points))
+    bounds = (min(xs), min(ys), height - depth, max(xs), max(ys), height)
+    return (record_head(9, 0, layer, bounds, version) + head
+            + b"".join(struct.pack("<3f", *p) for p in (*points, *contour)))
+
+
 def merged_mesh_bytes(pairs=2):
     """Version 25: a count, a box and that many int pairs."""
     return record_head(23, 0, version=25) + struct.pack("<i6f", pairs, *BOX) + b"\0" * 8 * pairs

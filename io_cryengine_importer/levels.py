@@ -456,7 +456,7 @@ def _is_collision_proxy(prototype):
 
 
 def _add_placeholders(missing, root, level, usd_path, report):
-    """A wireframe box per placement whose model has no .usda (from its world AABB),
+    """A wireframe box, left out of renders, per placement whose model has no .usda (from its world AABB),
     and one report line per model."""
     if not missing:
         return
@@ -468,6 +468,7 @@ def _add_placeholders(missing, root, level, usd_path, report):
         low, high = placement.bounds[:3], placement.bounds[3:]
         box = bpy.data.objects.new(placement.name, mesh)
         box.display_type = 'WIRE'
+        box.hide_render = True
         box.location = [(a + b) / 2 for a, b in zip(low, high)]
         box.scale = [max(b - a, 0.01) for a, b in zip(low, high)]
         collection.objects.link(box)

@@ -433,6 +433,7 @@ class TestImportLevelEntities(LevelTestCase):
         self.assertEqual(tuple(round(v, 4) for v in box.matrix_world.translation), (2, 3, 1))
         self.assertEqual(tuple(round(v, 4) for v in box.dimensions), (4, 6, 2))
         self.assertEqual(box.display_type, 'WIRE')
+        self.assertTrue(box.hide_render)  # Renders draw a wire object solid
         reasons = dict(self.report.skipped)
         self.assertIn("1 placement", reasons["missing"])
 

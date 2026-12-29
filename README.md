@@ -80,7 +80,7 @@ Imports a level's brushes, vegetation, entities and terrain from `Levels/<level>
 - **Entities** adds the mission's models and lights. After you pick the `level.pak`, a second dialog lists the level's layers (nested as the level nests them, with how many objects each places): tick the ones to import. Only `main` is ticked at first; a level with no `main` layer (Crysis 3) imports no brushes or entities until you tick at least one. Each layer comes in as a collection under *Layers* holding its brushes, entities and lights, so you can switch it off in the outliner. To add a layer later, import the level again with just that layer.
 - **Convert Models** converts missing or outdated models first, including the brushes stored inside `level.pak` (they're extracted next to it).
 
-Collision proxies, terrain shadow casters and other never-drawn helpers go into the excluded *Hidden In Game* collection, destroyed versions of destructibles into *Destroyed*, and vegetation starts hidden. Models that have no `.usda` show up as boxes in *<level> Missing*.
+Collision proxies, terrain shadow casters and other never-drawn helpers go into the excluded *Hidden In Game* collection, destroyed versions of destructibles into *Destroyed*, and vegetation starts hidden. Models that have no `.usda` show up as outlined boxes in *<level> Missing*, which renders leave out.
 
 ### Cryengine Character (`.cdf`, `.skin`, `.chr`)
 

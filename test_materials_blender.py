@@ -55,6 +55,100 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(1.0, bsdf.inputs['Emission Strength'].default_value)
 
 
+class TestHighlight(unittest.TestCase):
+    """MWO's and Crysis 3's reflections, as Crysis 3's shaders have them (DeferredShading.cfx, CommonZPass.cfi):
+    Specular x the mask x (FresnelBias + FresnelScale x (1 - facing)^5), measured on a black surface in a white world."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+        self.texture("spec", (0.5, 0.25, 1.0, 0.5))
+        self.texture("diff", (0.0, 0.0, 0.0, 0.25))
+        self.texture("grey", (0.5, 0.5, 0.5, 1.0))
+        scene = bpy.context.scene
+        scene.world = bpy.data.worlds.new("White")
+        scene.world.use_nodes = True
+        background = next(n for n in scene.world.node_tree.nodes if n.type == 'BACKGROUND')
+        background.inputs[0].default_value = (1, 1, 1, 1)
+        scene.render.engine = 'CYCLES'
+        scene.cycles.samples = 16
+        scene.view_settings.view_transform = 'Raw'
+        scene.render.resolution_x = scene.render.resolution_y = 8
+        scene.render.image_settings.file_format = 'OPEN_EXR'
+        scene.render.filepath = os.path.join(self.folder.name, "middle.exr")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def texture(self, name, linear):
+        """An sRGB texture of these linear values (alpha as it is)."""
+        image = bpy.data.images.new(name, 4, 4, alpha=True)
+        srgb = [12.92 * v if v < 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055 for v in linear[:3]]
+        image.pixels = (*srgb, linear[3]) * 16
+        image.filepath_raw, image.file_format = os.path.join(self.folder.name, name + ".dds"), 'PNG'
+        image.save()
+        bpy.data.images.remove(image)
+
+    def reflected(self, tilt=0, flags="", maps=(), attributes='Specular="0.4,0.4,0.4" Opacity="1"', params='FresnelBias="1" FresnelScale="1"'):
+        """What the surface reflects seen tilt degrees off head-on."""
+        textures = "".join(f'<Texture Map="{kind}" File="{name}.tif"/>' for kind, name in maps)
+        xml = ET.fromstring(f"""<Material Name="m" Shader="Illum" StringGenMask="{flags}" Diffuse="0,0,0" Shininess="255" {attributes}>
+ <Textures>{textures}</Textures><PublicParams {params}/></Material>""")
+        material = bpy.data.materials.new("m")
+        self.assertTrue(materials._build_from_mtl(material, xml, "m.mtl", ".dds"))
+        bpy.ops.mesh.primitive_plane_add(size=1000, rotation=(math.radians(tilt), 0, 0))
+        plane = bpy.context.object
+        plane.data.materials.append(material)
+        camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
+        camera.location.z, camera.data.angle = 10, 0.01
+        bpy.context.scene.collection.objects.link(camera)
+        bpy.context.scene.camera = camera
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(bpy.context.scene.render.filepath)
+        red = image.pixels[(4 * 8 + 4) * 4]
+        bpy.data.images.remove(image)
+        bpy.data.objects.remove(plane)
+        return red
+
+    def test_head_on_it_is_specular_by_the_bias_and_grazing_adds_the_scale(self):
+        shallow = (1 - math.cos(math.radians(75))) ** 5
+        for bias, scale in ((1, 1), (0.15, 0.5), (0.5, 2)):
+            with self.subTest(bias=bias, scale=scale):
+                params = f'FresnelBias="{bias}" FresnelScale="{scale}"'
+                self.assertAlmostEqual(0.4 * bias, self.reflected(params=params), delta=0.01)
+                self.assertAlmostEqual(0.4 * (bias + scale * shallow), self.reflected(75, params=params), delta=0.02)
+
+    def test_the_mask_is_the_specular_map_the_diffuse_alpha_or_made_from_the_diffuse(self):
+        both = (("Diffuse", "diff"), ("Specular", "spec"))
+        fresnel = 'FresnelBias="1" FresnelScale="1" '
+        for name, mask, options in (
+                ("map", 0.5, dict(flags="%GLOSS_MAP", maps=both)),
+                ("one channel of the map", 0.25, dict(flags="%GLOSS_MAP", maps=both, params=fresnel + 'SpecMapChannelG="1"')),
+                ("diffuse alpha", 0.25, dict(flags="%GLOSS_DIFFUSEALPHA", maps=both[:1])),
+                ("none", 1.0, dict(maps=both[:1])),
+                ("half from the diffuse", 1 - 0.5 + 0.5 * 1.5 * 0.333, dict(maps=(("Diffuse", "grey"),), params=fresnel + 'GlossFromDiffuseAmount="0.5"'))):
+            with self.subTest(name):
+                self.assertAlmostEqual(0.4 * mask, self.reflected(**options), delta=0.01)
+
+    def test_cut_out_pixels_reflect_nothing(self):
+        self.assertAlmostEqual(1.0, self.reflected(maps=(("Diffuse", "diff"),), attributes='Specular="0.4,0.4,0.4" Opacity="1" AlphaTest="0.5"'), delta=0.05)
+
+    def test_sharpness_is_shininess_by_the_gloss_in_the_maps_alpha(self):
+        for flags, gloss in (("%GLOSS_MAP", 1.0), ("%GLOSS_MAP%SPECULARPOW_GLOSSALPHA", 0.5)):
+            xml = ET.fromstring(f"""<Material Name="m" Shader="Illum" StringGenMask="{flags}" Shininess="255"><Textures>
+              <Texture Map="Specular" File="spec.tif"/></Textures><PublicParams FresnelBias="1"/></Material>""")
+            material = bpy.data.materials.new("m")
+            materials._build_from_mtl(material, xml, "m.mtl", ".dds")
+            group = next(n for n in material.node_tree.nodes if n.type == 'GROUP' and n.node_tree.name == "CryEngine Highlight")
+            self.assertEqual(gloss == 0.5, group.inputs["Gloss"].is_linked)
+
+    def test_other_materials_keep_their_specular(self):
+        xml = ET.fromstring('<Material Name="m" Shader="Illum" Shininess="255"><Textures><Texture Map="Specular" File="spec.tif"/></Textures></Material>')
+        material = bpy.data.materials.new("m")
+        materials._build_from_mtl(material, xml, "m.mtl", ".dds")
+        self.assertIn("CryEngine Specular", [n.node_tree.name for n in material.node_tree.nodes if n.type == 'GROUP'])
+
+
 class TestFrozenLayer(unittest.TestCase):
     """MWO's snowed-on FrozenLayerPGI/FrozenLayerWip: Illum without the snow, and without the glow the
     converter's preview material takes from the .mtl's Emissive."""

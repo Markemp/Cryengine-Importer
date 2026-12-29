@@ -112,6 +112,14 @@ class TestReadMaterial(unittest.TestCase):
         self.assertEqual(info.specular, (0.46, 0.46, 0.46))
         self.assertEqual(info.glow, 2.0)
 
+    def test_the_older_shaders_highlight_settings(self):
+        """MWO and Crysis 3, told apart from KCD2's shader by their Fresnel settings."""
+        info = self.read('<Material Shader="Illum" Shininess="51"><PublicParams FresnelBias="0.15" FresnelScale="0.5" '
+                         'SpecMapChannelG="1" GlossMapChannelB="1" GlossFromDiffuseAmount="0.5"/></Material>')
+        self.assertEqual((0.15, 0.5, 0.2, (0.0, 1.0, 0.0), 1.0, (0.333, 0.0, 1.0, 0.5)), info.highlight)
+        self.assertIsNone(self.read('<Material Shader="Illum" Shininess="51"><PublicParams/></Material>').highlight)
+        self.assertIsNone(self.read('<Material Shader="Illum" Shininess="51"/>').highlight)
+
     def test_a_colour_with_a_channel_left_blank_has_none_of_it(self):
         """MWO's shadow_a.mtl, which Canyon Network's terrain shadow models wear."""
         self.assertEqual((0.0, 0.5, 0.0), self.read('<Material Shader="Illum" Diffuse="0,0.5,"/>').diffuse)

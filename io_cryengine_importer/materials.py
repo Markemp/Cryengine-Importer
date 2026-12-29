@@ -14,7 +14,11 @@ DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
 SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
 
 # blend: an Illum blend layer's BlendFactor, BlendFalloff and BlendLayer2Tiling
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test')
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight')
+
+# The older shaders' reflections (MWO, Crysis 3): gloss is Shininess / 255; spec_channels and gloss_channel pick
+# channels of the specular map; from_diffuse is the brightness, offset, contrast and amount of a mask made from the diffuse
+Highlight = namedtuple('Highlight', 'bias scale gloss spec_channels gloss_channel from_diffuse')
 
 
 def _color(text):
@@ -49,7 +53,19 @@ def read_material(material_xml, mtl=None):
                         (_color(params.get("DirtTint", "1,1,1"))[:3],
                          *(float(params.get(p, 1)) for p in ("DirtStrength", "DirtMapAlphaInfluence", "DirtTiling",
                                                              "DirtGlossFactor"))),
-                        float(attrib.get("Opacity", 0)), float(attrib.get("AlphaTest", 0)))
+                        float(attrib.get("Opacity", 0)), float(attrib.get("AlphaTest", 0)), _highlight(attrib, params))
+
+
+def _highlight(attrib, params):
+    """A material's Highlight, or None: KCD2's and Star Citizen's shaders are physically based and have no Fresnel settings."""
+    if "FresnelBias" not in params:
+        return None
+    number = lambda name, default: float(params.get(name, default))
+    return Highlight(number("FresnelBias", 1), number("FresnelScale", 1), float(attrib.get("Shininess", 10)) / 255,
+                     tuple(number(f"SpecMapChannel{c}", 0) for c in "RGB"), number("GlossMapChannelB", 0),
+                     tuple(number(f"GlossFromDiffuse{name}", default) for name, default in (
+                         ("Brightness", 0.333), ("Offset", 0), ("Contrast", 1), ("Amount", 0))))
+
 
 def _from_mtl(file, mtl):
     """file with a leading ./ (KCD2: most of its .mtls) put in mtl's folder."""
@@ -379,6 +395,24 @@ def _build_specular(tree, given, result):
     tree.links.new(_math(tree, 'SUBTRACT', 1.0, given[1]), result[2])
 
 
+def _build_highlight(tree, given, result):
+    # DeferredShading.cfx: specular x (bias + scale x (1 - facing)^5), over the diffuse. Its normalised Blinn
+    # highlight, exponent 2^(10 gloss + 1), is GGX's of alpha sqrt(2 / (exponent + 2)), Blender's roughness squared.
+    facing = _node(tree, 'ShaderNodeLayerWeight', {'Blend': 0.5, 'Normal': given["Normal"]}).outputs['Facing']
+    fresnel = _math(tree, 'MULTIPLY_ADD', _math(tree, 'POWER', facing, 5.0), given["Scale"], given["Bias"])
+    color = _node(tree, 'ShaderNodeVectorMath', {0: given["Specular"], 'Scale': fresnel}, operation='SCALE').outputs[0]
+    power = _math(tree, 'POWER', 2.0, _math(tree, 'MULTIPLY', given["Gloss"], 10.0))
+    roughness = _math(tree, 'POWER', _math(tree, 'ADD', power, 1.0), -0.25)
+    glossy = _node(tree, 'ShaderNodeBsdfGlossy', {'Color': color, 'Roughness': roughness, 'Normal': given["Normal"]})
+    tree.links.new(_node(tree, 'ShaderNodeAddShader', {0: given["Surface"], 1: glossy.outputs[0]}).outputs[0], result[0])
+
+
+def highlight_group():
+    return _group("CryEngine Highlight", [("Surface", 'NodeSocketShader'), ("Specular", 'NodeSocketColor'), ("Gloss", 'NodeSocketFloat'),
+                                          ("Bias", 'NodeSocketFloat'), ("Scale", 'NodeSocketFloat'), ("Normal", 'NodeSocketVector')],
+                  [("Surface", 'NodeSocketShader')], _build_highlight)
+
+
 def specular_group():
     return _group("CryEngine Specular", [("Specular", 'NodeSocketColor'), ("Gloss", 'NodeSocketFloat')],
                   [("IOR", 'NodeSocketFloat'), ("Tint", 'NodeSocketColor'), ("Roughness", 'NodeSocketFloat')],
@@ -428,16 +462,16 @@ def _multiply(tree, color_socket, color, location):
 
 def build_material(material, info, file_extension, paint=None):
     """A Principled material from the .mtl: Metallic 0 (MWO is spec/gloss),
-    the spec map as IOR and tint, gloss in spec alpha as roughness, rebuilt
-    normals, ALPHAGLOW emission and, for painted materials, the mech's paint. Screens (UI images,
+    the spec map as IOR and tint, gloss in spec alpha as roughness (or, for the older
+    shaders of MWO and Crysis 3, their own highlight), rebuilt normals, ALPHAGLOW emission and, for painted materials, the mech's paint. Screens (UI images,
     and Monitor materials: Crysis 3 screens, MWO neon signs) show their image as is, lit from within."""
     tree = material.node_tree
     tree.nodes.clear()
     bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {'Metallic': 0.0, 'Roughness': 0.5}, location=(300, 300))
-    _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(600, 300))
+    output = _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(800, 300))
     textures, flags = info.textures, info.flags
     base = info.diffuse + (1.0,)
-    dirt = None
+    dirt = diffuse = alpha = normal = None
     if "Diffuse" in textures:
         if utilities.ui_element_name(textures["Diffuse"]):
             diffuse = _screen_image(tree, textures["Diffuse"], file_extension)
@@ -468,7 +502,6 @@ def build_material(material, info, file_extension, paint=None):
     else:
         tree.links.new(base, bsdf.inputs['Base Color'])
     if info.shader == "illum" or info.shader in FROZEN_SHADERS:
-        alpha = None
         if info.alpha_test > 0 and "Diffuse" in textures:  # Cut-outs: pixels below it are thrown away
             alpha = _math(tree, 'GREATER_THAN', diffuse.outputs['Alpha'], info.alpha_test)
         if info.opacity < 1:  # Alpha-blended in the game: glass, decals, signs
@@ -481,7 +514,8 @@ def build_material(material, info, file_extension, paint=None):
             bsdf.inputs['Alpha'].default_value = alpha
         elif alpha is not None:
             tree.links.new(alpha, bsdf.inputs['Alpha'])
-    if "Specular" in textures:
+    older = info.highlight is not None and info.shader != "monitor"
+    if "Specular" in textures and not older:
         spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
         gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
         color = _multiply(tree, spec.outputs['Color'], info.specular, (-550, 250))
@@ -498,7 +532,55 @@ def build_material(material, info, file_extension, paint=None):
             normal = _node(tree, 'ShaderNodeMix', {0: layer.factor, 6: normal, 7: layer.normal}, data_type='RGBA',
                            location=(-500, -100)).outputs[2]
         group = _node(tree, 'ShaderNodeGroup', {0: normal}, node_tree=normal_group(), location=(-250, -100))
-        tree.links.new(group.outputs[0], bsdf.inputs['Normal'])
+        normal = group.outputs[0]
+        tree.links.new(normal, bsdf.inputs['Normal'])
+    if older:
+        _add_highlight(tree, info, bsdf, output, diffuse, dirt, alpha, normal, file_extension)
+
+
+def _add_highlight(tree, info, bsdf, output, diffuse, dirt, alpha, normal, file_extension):
+    """The older shaders' reflection over the diffuse surface: Specular by a mask (the specular map, the diffuse's alpha
+    or one made from the diffuse: CommonZPass.cfi's ApplySpecMask), as sharp as Shininess and the map's gloss say.
+    Crysis 3's deferred buffer keeps only its brightness; its forward pass, and MWO's tinted canopies, its colour."""
+    highlight, flags = info.highlight, info.flags
+    bsdf.inputs['Specular IOR Level'].default_value = 0.0
+    mask, gloss = None, highlight.gloss
+    dot = lambda color, weights: _node(tree, 'ShaderNodeVectorMath', {0: color, 1: weights}, operation='DOT_PRODUCT').outputs['Value']
+    if "Specular" in info.textures:
+        spec = _image(tree, info.textures["Specular"], file_extension, 'sRGB', (-900, 250))
+        mask = spec.outputs['Color']
+        if any(highlight.spec_channels):
+            mask = _math(tree, 'MINIMUM', dot(mask, highlight.spec_channels), 1.0)
+        if "SPECULARPOW_GLOSSALPHA" in flags:
+            gloss = _math(tree, 'MULTIPLY', spec.outputs['Alpha'], gloss)
+        elif highlight.gloss_channel:
+            blue = _node(tree, 'ShaderNodeSeparateColor', {0: spec.outputs['Color']}).outputs[2]
+            gloss = _math(tree, 'MULTIPLY', gloss, _math(tree, 'MULTIPLY_ADD', _math(tree, 'SUBTRACT', blue, 1.0), highlight.gloss_channel, 1.0))
+    elif diffuse is not None and "GLOSS_DIFFUSEALPHA" in flags:
+        mask = diffuse.outputs['Alpha']
+    elif diffuse is not None and highlight.from_diffuse[3]:
+        brightness, offset, contrast, amount = highlight.from_diffuse
+        grey = _math(tree, 'ADD', dot(diffuse.outputs['Color'], (brightness,) * 3), offset, clamp=True)
+        grey = _math(tree, 'MULTIPLY_ADD', grey, contrast, 0.5 - 0.5 * contrast, clamp=True)
+        mask = _math(tree, 'MULTIPLY_ADD', grey, amount, 1.0 - amount, clamp=True)
+    color = info.specular[:3]
+    if mask is not None:
+        color = _multiply(tree, mask, color, (-550, 250))
+    for scale in (dirt.outputs["Specular Scale"] if dirt is not None else None, alpha):
+        if scale is not None:
+            color = _node(tree, 'ShaderNodeVectorMath', {0: color, 'Scale': scale}, operation='SCALE').outputs[0]
+    if normal is None:
+        normal = _node(tree, 'ShaderNodeNewGeometry').outputs['Normal']
+    group = _node(tree, 'ShaderNodeGroup', node_tree=highlight_group(), location=(600, 300))
+    for name, value in (("Surface", bsdf.outputs[0]), ("Specular", color), ("Gloss", gloss), ("Bias", highlight.bias),
+                        ("Scale", highlight.scale), ("Normal", normal)):
+        if isinstance(value, float):
+            group.inputs[name].default_value = value
+        elif isinstance(value, tuple):
+            group.inputs[name].default_value = value + (1.0,)
+        else:
+            tree.links.new(value, group.inputs[name])
+    tree.links.new(group.outputs[0], output.inputs['Surface'])
 
 
 BlendLayer = namedtuple('BlendLayer', 'factor diffuse normal')

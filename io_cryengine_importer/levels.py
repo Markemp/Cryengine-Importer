@@ -80,6 +80,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
         grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
         surfaces = level_pak.surface_types(files.leveldata)
+        detail_ratio = level_pak.detail_distance_ratio(files.mission)
         tod = time_of_day.read(files.mission)
         others = []
         scripts, archetypes = {}, {}
@@ -126,7 +127,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
     if grids is not None:
         _add_terrain(*grids, header.ocean_level, root,
-                     _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report),
+                     _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report),
                      lambda: _ocean_material(level, tod, sun, basedir, report))
     cache = {}
 
@@ -204,17 +205,14 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             if id(placement) not in skipped:
                 report.add_imported(placement.name)
     _add_placeholders(missing, root, level, usd_path, report)
-    _see_whole_level()
+    see_whole_level([bpy.context.scene.camera])
     return level
 
 
-def _see_whole_level():
-    """Set the 3D views' and the scene camera's clip distances for a level, where they're still Blender's defaults."""
+def see_whole_level(cameras):
+    """Set the 3D views' and the camera objects' clip distances for a level, where they're still Blender's defaults."""
     views = [area.spaces.active for screen in bpy.data.screens for area in screen.areas if area.type == 'VIEW_3D']
-    camera = bpy.context.scene.camera
-    if camera is not None and camera.type == 'CAMERA':
-        views.append(camera.data)
-    for view in views:
+    for view in views + [camera.data for camera in cameras if camera is not None and camera.type == 'CAMERA']:
         if round(view.clip_start, 4) in DEFAULT_CLIP_STARTS:
             view.clip_start = CLIP_START
         if view.clip_end in DEFAULT_CLIP_ENDS:
@@ -289,7 +287,7 @@ def _follow_coarse_border(heights, ratio):
         edge[:] = np.interp(steps, steps[::ratio], edge[::ratio])
 
 
-def _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, report):
+def _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report):
     """The terrain's material: the level's colour map (plain earth for a level without a readable one)
     under the detail textures of its surface types (surfaces: their id -> .mtl path)."""
     cover = None
@@ -301,7 +299,7 @@ def _ground_material(level, level_pak_path, leaves, header, surfaces, basedir, r
             report.add_warning(f"{level}: the ground has no colour map: {e}")
     return terrain_material.build(f"{level} Ground", cover, header.sectors_per_side * header.sector_size,
                                   terrain.surface_grid(leaves, header), header.unit_size, surfaces, basedir, report,
-                                  coloured=header.version >= 29)
+                                  coloured=header.version >= 29, detail_ratio=detail_ratio)
 
 
 def _ocean_material(level, tod, sun, basedir, report):

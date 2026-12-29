@@ -22,7 +22,7 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from io_cryengine_importer.level_pak import LevelFiles, extract_entries, level_game_dir, layer_names, layer_parents, open_level, surface_types
+from io_cryengine_importer.level_pak import LevelFiles, detail_distance_ratio, extract_entries, level_game_dir, layer_names, layer_parents, open_level, surface_types
 
 TERRAIN = b"\x18terrain bytes"
 MISSION = b"<Mission/>"
@@ -173,6 +173,12 @@ class TestSurfaceTypes(unittest.TestCase):
                         <SurfaceType Name="b" SurfaceTypeID="3" DetailMaterial=""/></SurfaceTypes></LevelData>"""
         self.assertEqual({0: "Materials/terrain/mud"}, surface_types(leveldata))
         self.assertEqual({}, surface_types(None))
+
+    def test_detail_distance_ratio(self):
+        mission = b'<Mission><Environment><Terrain DetailLayersViewDistRatio="2.5"/></Environment></Mission>'
+        self.assertEqual(2.5, detail_distance_ratio(mission))
+        self.assertEqual(1.0, detail_distance_ratio(b"<Mission><Environment/></Mission>"))  # The engine's default
+        self.assertEqual(1.0, detail_distance_ratio(None))
 
 
 if __name__ == "__main__":

@@ -93,6 +93,11 @@ def surface_types(leveldata):
             for surface in _elements(leveldata, "SurfaceType") if surface.get("DetailMaterial")}
 
 
+def detail_distance_ratio(mission):
+    """How much farther than the engine's default the ground's detail textures reach, from the mission."""
+    return next((float(node.get("DetailLayersViewDistRatio", "1")) for node in _elements(mission, "Terrain")), 1.0)
+
+
 def layer_names(leveldata):
     """Layer id -> name from leveldata.xml. Id 0 (shared by every game-mode layer)
     and any id more than one layer uses are left out."""

@@ -9,7 +9,7 @@ It was built and tested on MechWarrior Online, Kingdom Come: Deliverance II and 
 ## Requirements
 
 - **Blender 5.0+**
-- **Cryengine Converter 2.2.0+** (2.1.2 still reads plain models, but animations and Star Citizen need 2.2.0). The add-on can download and install it for you; see [Setting up the converter](#setting-up-the-converter).
+- **Cryengine Converter 2.2.0+**. Models converted by an older version are converted again as you import them. The add-on can download and install it for you; see [Setting up the converter](#setting-up-the-converter).
 - **An extracted game.** Unpack the game's `.pak` files (they're zip files; 7-Zip works) into one folder, keeping their paths. That folder, the one holding `Objects/`, `Textures/`, `Prefabs/`, `Levels/`, is the *game directory*. Level imports read `level.pak` directly, but the models and textures it refers to must be extracted.
 
 ## Installation

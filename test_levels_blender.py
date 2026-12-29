@@ -530,6 +530,11 @@ class TestImportLevelTerrain(LevelTestCase):
     def terrain_objects(self):
         return bpy.data.collections["Terrain"].objects
 
+    def test_a_spacing_finer_than_the_heightmaps_gives_the_heightmaps(self):
+        self.run_import(mode='OBJECTS', entities=False, terrain_spacing=1)
+        self.assertIsNone(self.report.error)
+        self.assertEqual(32 * 32, len(self.terrain_objects()["Terrain"].data.polygons))  # 2 m over 64 m
+
     def test_terrain_mesh_at_the_chosen_spacing(self):
         self.run_import(mode='OBJECTS', terrain_spacing=32)
         mesh = self.terrain_objects()["Terrain"].data
@@ -667,6 +672,21 @@ class TestImportLevelTerrain(LevelTestCase):
         (weights,) = [n.image for n in nodes if n.type == 'TEX_IMAGE' and n.image.name.endswith("Weights")]
         n = weights.size[0]
         self.assertEqual({(0, 1), (1, 0)}, {tuple(round(v) for v in weights.pixels[i * 4:i * 4 + 2]) for i in (0, n - 1)})
+
+    def test_ground_textures_left_in_pieces(self):
+        """One small enough for its first piece to hold it all is used; without DDS-Unsplitter the others are left out."""
+        split = '<Material Shader="Terrain.Layer"><Textures><Texture Map="Diffuse" File="textures/{}.tif"/></Textures></Material>'
+        self.write_ground_textures(split.format("white"))
+        texture = lambda name: os.path.join(self.game, "textures", name)
+        os.rename(texture("rock.dds"), texture("white.dds.0"))
+        for piece in ("grass.dds.0", "grass.dds.1"):
+            self.write(f"textures/{piece}", "")
+        self.write("Materials/grass.mtl", split.format("grass"))
+        with mock.patch.object(terrain_material, "unsplitter_command", return_value=None):
+            material = terrain_material.build("Ground", None, 100, np.arange(3, dtype=np.uint8).repeat(3).reshape(3, 3), 25,
+                                              {0: "Materials/mud", 1: "Materials/rock", 2: "Materials/grass"}, self.game, self.report)
+        self.assertEqual({"mud", "rock"}, {n.label for n in material.node_tree.nodes if n.type == 'GROUP' and n.label})
+        self.assertTrue(any("DDS-Unsplitter" in w for w in self.report.warnings), self.report.warnings)
 
     SIDE = """<Material Name="{}" Shader="Terrain.Layer"><Textures><Texture Map="Diffuse" File="textures/{}.tif">
         <TexMod TileU="{}" TileV="{}"/></Texture></Textures></Material>"""
@@ -889,6 +909,26 @@ class TestRoads(LevelTestCase):
         self.setUp()
         self.import_roads([road_piece_bytes(road(0, 8))], terrain_spacing=None)
         self.assertTrue(any("roads" in w for w in self.report.warnings), self.report.warnings)
+
+
+class TestGroundImage(BlenderTestCase):
+    def test_pixels_become_an_image_kept_in_the_blend(self):
+        rows, columns = 300, 7  # More rows than are written at a time
+        pixels = np.random.default_rng(1).integers(0, 256, (rows, columns, 3), np.uint8)
+        with mock.patch.object(terrain_material, "PNG_ROWS", 128):
+            image = terrain_material._image("Ground", pixels)
+        self.assertEqual(("Ground", (columns, rows), False, 'sRGB'),
+                         (image.name, tuple(image.size), image.is_float, image.colorspace_settings.name))
+        image.use_fake_user = True  # Nothing uses it: it wouldn't be saved
+        path = os.path.join(self.folder.name, "kept.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        with bpy.data.libraries.load(path) as (there, here):
+            here.images = ["Ground"]
+        (image,) = here.images
+        self.assertIsNotNone(image.packed_file)
+        kept = np.array(image.pixels[:]).reshape(rows, columns, 4)
+        np.testing.assert_array_equal(pixels, np.rint(kept[..., :3] * 255))
 
 
 class TestDecals(LevelTestCase):

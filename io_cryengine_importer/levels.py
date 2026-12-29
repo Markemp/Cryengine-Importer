@@ -56,7 +56,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                  characters=True, layers=None, decals=True):
     """Import a level's terrain, terrain.dat brushes and vegetation and its mission
     entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
-    'INSTANCES'; terrain_spacing in metres, or None for no terrain. A region_radius
+    'INSTANCES'; terrain_spacing in metres (the level's own if that is coarser), or None for no terrain. A region_radius
     above 0 imports only what lies in the square around region_centre (x, y), snapped
     out to whole sectors, and adds full-resolution terrain there. characters False leaves
     out the characters (.cdf) entities place, decals False the roads and decals. layers: the layer names to import (any case;
@@ -79,6 +79,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         layer_names = level_pak.layer_names(files.leveldata)
         placements = placements_from_terrain(tables, records, layer_names)
         square = region_square(region_centre, region_radius, header)
+        if terrain_spacing:  # Some are stored coarser than the default (Crysis 3's EndGame: 32 m)
+            terrain_spacing = max(terrain_spacing, int(header.unit_size))
         leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
         grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
         surfaces = level_pak.surface_types(files.leveldata)

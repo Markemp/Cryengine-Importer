@@ -95,7 +95,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             placements = [p for p in placements if not p.layer or p.layer.lower() in picked]
             others = [other for other in others if not other[0].layer or other[0].layer.lower() in picked]
         parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
-        cover = _ground_cover(level_pak_path, tables, square) if ground_cover else []
+        cover = _ground_cover(level, level_pak_path, tables, square, report) if ground_cover else []
     except ValueError as e:
         report.fail(f"{level}: {e}")
         return None
@@ -219,18 +219,22 @@ def see_whole_level(cameras):
             view.clip_end = CLIP_END
 
 
-def _ground_cover(level_pak_path, tables, square):
+def _ground_cover(level, level_pak_path, tables, square, report):
     """[(placement naming the model, (positions, matrices))] per vegetation type of the
-    level's merged mesh sectors (Crysis 3's grass), only what lies in square."""
+    level's merged mesh sectors (Crysis 3's grass), only what lies in square. Plants of a
+    type the level doesn't list are left out and reported (Canyon has 16, probably of a deleted type)."""
     sectors = level_pak.read_matching(level_pak_path, lambda name: name.startswith(merged_meshes.FOLDER + "sector_"))
-    cover = []
+    cover, unlisted = [], 0
     for index, arrays in sorted(merged_meshes.read_sectors(sectors.values(), square).items()):
         if index >= len(tables.vegetation):
-            raise ValueError(f"ground cover vegetation {index} is past its table ({len(tables.vegetation)} entries)")
+            unlisted += len(arrays[0]) // 3
+            continue
         mesh = tables.vegetation[index]
         name = os.path.splitext(os.path.basename(mesh.replace("\\", "/")))[0]
         cover.append((Placement(mesh=mesh, matrix=(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0), kind="ground cover", name=name),
                       arrays))
+    if unlisted:
+        report.add_warning(f"{level}: {unlisted} ground cover plants left out: their type isn't in the level's list")
     return cover
 
 

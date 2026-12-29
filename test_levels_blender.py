@@ -800,6 +800,15 @@ class TestGroundCover(LevelTestCase):
         self.assertTrue(self.layer("Ground Cover").exclude)
         self.assertEqual(3, len(bpy.data.collections["Vegetation"].objects))  # terrain.dat's own stay apart
 
+    def test_plants_of_an_unlisted_type_are_left_out(self):
+        """Canyon has 16 of a type one past its table."""
+        unlisted = block(1, 0, 0, 99, [(0, 0, 0, 64, 0), (1, 1, 1, 64, 0)])
+        self.level_pak(self.terrain, extra={**GROUND_COVER, "terrain/merged_meshes_sectors/sector_1_0_0.dat": unlisted})
+        self.run_import(mode='OBJECTS')
+        self.assertIsNone(self.report.error)
+        self.assertIn("grass instances", [o.name for o in bpy.data.collections["Ground Cover"].objects])
+        self.assertIn("2 ground cover plants left out", " ".join(self.report.warnings))
+
     def test_ground_cover_can_be_left_out(self):
         self.run_import(mode='OBJECTS', ground_cover=False)
         self.assertNotIn("Ground Cover", bpy.data.collections)

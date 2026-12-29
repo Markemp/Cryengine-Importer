@@ -4,7 +4,7 @@ import math
 import re
 from collections import namedtuple
 import bpy
-from . import clothing_materials, constants, sc_materials, unsplitter, utilities
+from . import clothing_materials, constants, converter, sc_materials, unsplitter, utilities
 from .CryXmlB.CryXmlReader import CryXmlSerializer
 
 default_texture_file = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets\\default_mat_warning.png")
@@ -1217,9 +1217,10 @@ def _clothing_textures(info, regions, basedir):
 
 
 def unsplitter_command():
-    """[DDS-Unsplitter] from the add-on's preference or PATH, or None."""
+    """[DDS-Unsplitter] from the add-on's preference, the converter's folder or PATH, or None."""
     addon = bpy.context.preferences.addons.get(__package__)
-    found = unsplitter.find(addon.preferences.unsplitter_path if addon else "")
+    preferred, converter_path = (addon.preferences.unsplitter_path, addon.preferences.converter_path) if addon else ("", "")
+    found = unsplitter.find(preferred, converter.find_converter(converter_path))
     return [found] if found else None
 
 

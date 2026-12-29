@@ -13,9 +13,11 @@ DOWNLOAD_URL = "https://github.com/Markemp/DDS-Unsplitter/releases"
 SNORM_FORMATS = {81, 84}  # DXGI BC4_SNORM, BC5_SNORM
 
 
-def find(preferred="", which=shutil.which):
-    """DDS-Unsplitter's path: the preference, then PATH. None if neither exists."""
-    return next((p for p in (preferred, which(EXE_NAME)) if p and os.path.isfile(p)), None)
+def find(preferred="", converter=None, which=shutil.which):
+    """DDS-Unsplitter's path: the preference, then the one its installer puts beside the converter (converter:
+    the converter's path), then PATH. None if none exists."""
+    beside = converter and os.path.join(os.path.dirname(converter), EXE_NAME)
+    return next((p for p in (preferred, beside, which(EXE_NAME)) if p and os.path.isfile(p)), None)
 
 
 def needs_fixing(path):

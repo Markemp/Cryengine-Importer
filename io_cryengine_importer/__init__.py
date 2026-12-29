@@ -414,15 +414,16 @@ class CryengineImporterPreferences(bpy.types.AddonPreferences):
     unsplitter_path: StringProperty(
         name="DDS-Unsplitter",
         description="DDS-Unsplitter.exe (1.3.0 or newer), used to make textures Blender can't read (split, SNORM) "
-                    "readable, such as KCD2's clothing atlas. Leave empty to find it on PATH",
+                    "readable, such as KCD2's clothing atlas and Crysis 3's grounds. Leave empty to find it "
+                    "automatically (Cryengine Converter's installer brings it, else PATH)",
         subtype='FILE_PATH')
 
     def draw(self, context):
         layout = self.layout
         layout.prop(self, "unsplitter_path")
-        found_unsplitter = unsplitter.find(self.unsplitter_path)
+        found_unsplitter = unsplitter.find(self.unsplitter_path, converter.find_converter(self.converter_path))
         layout.label(text=f"Using {found_unsplitter}" if found_unsplitter
-                     else f"DDS-Unsplitter not found: get it from {unsplitter.DOWNLOAD_URL}",
+                     else f"DDS-Unsplitter not found: install Cryengine Converter, or get it from {unsplitter.DOWNLOAD_URL}",
                      icon='CHECKMARK' if found_unsplitter else 'INFO')
         layout.prop(self, "converter_path")
         found = converter.find_converter(self.converter_path)

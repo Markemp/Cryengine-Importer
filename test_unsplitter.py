@@ -43,6 +43,18 @@ class UnsplitterTestCase(unittest.TestCase):
 
 
 class TestFind(UnsplitterTestCase):
+    def test_the_converters_own_before_one_on_path(self):
+        """The converter's installer brings it along; an older one on PATH may mix textures up."""
+        folder = os.path.join(self.folder.name, "Cryengine Converter")
+        os.makedirs(folder)
+        beside = self.write(os.path.join("Cryengine Converter", "DDS-Unsplitter.exe"), b"")
+        chosen, on_path = self.write("chosen.exe", b""), self.write("DDS-Unsplitter.exe", b"")
+        converter = os.path.join(folder, "cgf-converter.exe")
+        self.assertEqual(beside, unsplitter.find("", converter, which=lambda name: on_path))
+        self.assertEqual(chosen, unsplitter.find(chosen, converter, which=lambda name: on_path))
+        os.remove(beside)
+        self.assertEqual(on_path, unsplitter.find("", converter, which=lambda name: on_path))
+
     def test_the_preference_then_path(self):
         exe = self.write("DDS-Unsplitter.exe", b"")
         self.assertEqual(exe, unsplitter.find(exe, which=lambda name: None))

@@ -18,7 +18,7 @@ MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_color
 
 
 def _color(text):
-    return tuple(float(v) for v in text.split(","))
+    return tuple(float(v or 0) for v in text.split(","))  # MWO's shadow_a.mtl has "0,0,"
 
 
 # Star Citizen names Illum's maps by slot (as the converter reads them).

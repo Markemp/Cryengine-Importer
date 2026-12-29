@@ -459,8 +459,9 @@ class LevelOptions:
                     "hidden in the view layer by default)",
         default=True)
     decals: BoolProperty(
-        name="Roads",
-        description="Import roads, painted lines and tracks, which lie on the terrain",
+        name="Roads and Decals",
+        description="Import roads, painted lines and tracks, and the cracks, dirt and puddles projected onto the "
+                    "ground and models. They don't follow what you move afterwards",
         default=True)
     terrain: EnumProperty(
         name="Terrain",

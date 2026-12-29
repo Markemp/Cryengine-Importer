@@ -74,6 +74,7 @@ Imports a level's brushes, vegetation, entities and terrain from `Levels/<level>
 - **Time of day**: the *Time of Day* panel (3D view sidebar, Cryengine tab) sets the hour. It moves the sun, hands over to the moon at dusk, and changes the light, the sky and the ocean as the level's own settings do. Click the dot beside *Hour* to keyframe it; past 24 is the next day, so 20 to 30 runs through the night. Maps the game keeps at a fixed hour may have little set for the others. The whole day is saved in the .blend, so it renders without the add-on.
 - **Ocean**: where some of the ground is below the level's ocean height, water in the level's colour runs out to the horizon, with the game's own waves (still, and without foam).
 - **Lakes and rivers** (MWO and Crysis 3) come in on their level layer, clear or murky as in the game: the shallows show the ground, deep water its own colour. In Crysis 3 they're mostly on the `Lighting_...` layers, so tick those too. The depth is measured to the terrain, so water over a bottom built from models may be too clear or too murky. A few Crysis 3 volumes that the game's scripts move, such as Canyon's flood, are left out.
+- **Roads and Decals** (MWO and Crysis 3) brings in roads, painted lines and tracks, and the cracks, dirt and puddles on the ground and models, in `<layer> Roads` and `<layer> Decals` collections you can hide. They're fixed in place: if you move a model, its decals stay behind. Roads need the terrain. If a patch on the ground ends in a hard straight line, import finer terrain: *2 m* (quick for Crysis 3's small levels), or an import region for MWO's.
 - **Viewing distance**: Blender only draws the nearest kilometre by default, so the import sets the 3D views' and the scene camera's *Clip Start* to 1 m and *End* to 100,000 m, unless you've changed them. For cameras you add later, press **Match Cameras to Level** in the sidebar's Time of Day panel, or set the same in the *Camera* properties (*Lens*): otherwise far mountains go missing and distant surfaces flicker. To get close to something small, lower the view's *Clip Start* (sidebar, *View* tab).
 - **Kingdom Come: Deliverance 2** levels bring in their terrain only: their objects aren't read yet.
 - **Region Radius** imports only what lies near a centre point (the 3D cursor by default), so you can bring in part of a large map.
@@ -138,7 +139,7 @@ Kingdom Come: Deliverance II also has:
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- Levels' decals and roads aren't imported, nor are the objects of Kingdom Come: Deliverance 2's levels.
+- The objects of Kingdom Come: Deliverance 2's levels aren't imported, nor are the decals placed in Star Citizen's interiors and stations (those built into its models are).
 - Star Citizen: planets and other procedural locations aren't imported. Materials that blend several layers (`LayerBlend`: weapons, components) show their first layer only. Legacy `Prefabs/*.xml` work, but their editor (Designer) meshes are left out.
 - Converting runs on Windows only.
 

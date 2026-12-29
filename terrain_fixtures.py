@@ -85,6 +85,14 @@ def road_piece_bytes(points, along=(0.0, 1.0), whole=(0.0, 1.0), priority=0, mat
     return record_head(11, 0, layer, bounds, version) + body + b"".join(struct.pack("<3f", *p) for p in points)
 
 
+def decal_bytes(position, radius, axes=(1, 0, 0, 0, 1, 0, 0, 0, 1), projected=True, kind=0, priority=16, material=0, layer=1, version=24):
+    """A decal: axes are its right, up and front as a matrix's columns, by rows."""
+    reach = max(sum(abs(v) for v in axes[i * 3:i * 3 + 3]) for i in range(3)) * radius
+    bounds = (*(v - reach for v in position), *(v + reach for v in position))
+    body = struct.pack("<HBB3f3f9ffiB", kind, projected, 0xCD, *position, *axes[2::3], *axes, radius, material, priority)
+    return record_head(7, 0, layer, bounds, version) + body + b"\0" * (76 - len(body))
+
+
 def water_bytes(n1=1, n2=2, version=24):
     if version == 25:  # Counts at +124 and +136 of a 144-byte head
         body = b"\0" * 84 + struct.pack("<i", n1) + b"\0" * 8 + struct.pack("<i", n2) + b"\0" * 4

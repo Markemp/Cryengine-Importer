@@ -14,7 +14,7 @@ shared instancing backend (instancing.py).
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
   Layers
     <layer>           (the layers picked, nested as Crysis 3 nests them: their brushes, entities, lights,
-                       lakes and rivers; its roads in <layer> Roads)
+                       lakes and rivers; its roads and decals in <layer> Roads and <layer> Decals)
     No Layer          (what is on none)
   Destroyed           (excluded: destructibles' destroyed models)
   <level> Missing     (boxes for models with no .usda)
@@ -32,7 +32,7 @@ from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
 from .prefabs import _make_light, override_mtl_path
-from .terrain_dat import BrushRecord, RoadRecord, WaterRecord
+from .terrain_dat import BrushRecord, DecalRecord, RoadRecord, WaterRecord
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
@@ -59,7 +59,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     'INSTANCES'; terrain_spacing in metres, or None for no terrain. A region_radius
     above 0 imports only what lies in the square around region_centre (x, y), snapped
     out to whole sectors, and adds full-resolution terrain there. characters False leaves
-    out the characters (.cdf) entities place, decals False the roads. layers: the layer names to import (any case;
+    out the characters (.cdf) entities place, decals False the roads and decals. layers: the layer names to import (any case;
     None: all), entities and brushes on no layer always coming in. converter (a
     command list) first converts the models whose .usda is missing or outdated,
     unpacking the level's own brush/N.cgf from the pak. Returns the level name, or
@@ -93,13 +93,14 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]
         waters = water_volumes.gather(records, tables, layer_names, square)
-        roads = level_decals.gather(records, tables, layer_names, square) if decals else {}
+        roads, projected = level_decals.gather(records, tables, layer_names, square) if decals else ({}, {})
         if layers is not None:
             picked = {name.lower() for name in layers}
             placements = [p for p in placements if not p.layer or p.layer.lower() in picked]
             others = [other for other in others if not other[0].layer or other[0].layer.lower() in picked]
             waters = {kind: volumes for kind, volumes in waters.items() if not kind.layer or kind.layer.lower() in picked}
-            roads = {kind: pieces for kind, pieces in roads.items() if not kind[0] or kind[0].lower() in picked}
+            roads, projected = ({kind: group for kind, group in groups.items() if not kind[0] or kind[0].lower() in picked}
+                                for groups in (roads, projected))
         parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
         cover = _ground_cover(level, level_pak_path, tables, square, report) if ground_cover else []
     except ValueError as e:
@@ -217,6 +218,9 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             else:
                 instancing.place_matrices(placement.name, positions, matrices, collection, prototype)
                 report.add_imported(placement.name)
+    if projected:  # On what is there by now
+        bpy.context.view_layer.update()
+        level_decals.add_decals(projected, root.all_objects, lambda layer: layer_part(layer, "Decals"), report)
     skipped = set(map(id, missing))
     for _, kind_placements in targets.values():
         for placement in kind_placements:
@@ -394,7 +398,7 @@ def _terrain_objects(data):
 
 def layer_list(level_pak_path):
     """The level dialog's layers: layer_rows over what the mission's entities and terrain.dat's
-    brushes, water and roads place on each (a terrain.dat this can't read counts none)."""
+    brushes, water, roads and decals place on each (a terrain.dat this can't read counts none)."""
     files = level_pak.open_level(level_pak_path)
     counts = collections.Counter()
 
@@ -411,7 +415,7 @@ def layer_list(level_pak_path):
             records = _terrain_objects(files.terrain)[2]
         except ValueError:
             records = []
-        counts.update(names[r.layer] for r in records if isinstance(r, (BrushRecord, RoadRecord, WaterRecord)) and r.layer in names)
+        counts.update(names[r.layer] for r in records if isinstance(r, (BrushRecord, DecalRecord, RoadRecord, WaterRecord)) and r.layer in names)
     return layer_rows(level_pak.layer_parents(files.leveldata), counts)
 
 

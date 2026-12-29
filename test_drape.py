@@ -12,7 +12,7 @@ sys.modules["bpy_extras.io_utils"] = sys.modules["bpy_extras"].io_utils
 
 import numpy as np
 
-from io_cryengine_importer.drape import lay_strips
+from io_cryengine_importer.drape import lay_strips, surface, wrap
 
 
 def area(points, faces):
@@ -80,6 +80,41 @@ class TestLayStrips(unittest.TestCase):
         middle = laid.points[np.isclose(laid.points[:, 0], laid.points[:, 1])]
         np.testing.assert_allclose(middle[:, 2], 0, atol=1e-6)
         self.assertEqual(1, laid.points[:, 2].max())
+
+
+class TestWrap(unittest.TestCase):
+    """Decals: what lies in a decal's box, copied."""
+    AXES = np.diag([2.0, 2.0, 2.0])
+
+    def ground(self, z=0.0, tilt=0.0):
+        """A 40 m square floor of 1 m quads, rising by tilt a metre of x."""
+        x, y = np.meshgrid(np.arange(-20, 21), np.arange(-20, 21), indexing="ij")
+        points = np.stack([x, y, z + x * tilt], 2).reshape(-1, 3).astype(float)
+        i, j = (v.ravel() for v in np.meshgrid(np.arange(40), np.arange(40), indexing="ij"))
+        a, b, c, d = i * 41 + j, (i + 1) * 41 + j, (i + 1) * 41 + j + 1, i * 41 + j + 1
+        normal = np.array([-tilt, 0, 1]) / np.hypot(tilt, 1)
+        corners = points[np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])]
+        return surface(corners, np.broadcast_to(normal, corners.shape))
+
+    def test_only_the_faces_reaching_into_the_box(self):
+        copy = wrap(np.array([0.5, 0.5, 0]), self.AXES, self.ground())
+        self.assertEqual((-2, 3), (copy.points[:, 0].min(), copy.points[:, 0].max()))  # Whole faces: the image's edge cuts them
+        self.assertEqual(50 * 3, len(copy.points))
+        np.testing.assert_allclose(copy.place, (copy.points - [0.5, 0.5, 0]) / 2)
+        self.assertEqual({(0, 0, 1)}, {tuple(n) for n in copy.normals})
+
+    def test_it_reaches_less_far_in_front_than_behind(self):
+        for z, reached in ((0.5, True), (0.7, False), (-1.0, True), (-1.1, False)):  # 0.3 and 0.527 of 2 m
+            with self.subTest(z=z):
+                self.assertEqual(reached, wrap(np.zeros(3), self.AXES, self.ground(z)) is not None)
+
+    def test_faces_turned_away_are_left_out(self):
+        self.assertIsNone(wrap(np.zeros(3), self.AXES[:, [1, 0, 2]] * [1, 1, -1], self.ground()))
+        self.assertIsNotNone(wrap(np.zeros(3), self.AXES, self.ground(tilt=1)))
+        self.assertIsNone(wrap(np.zeros(3), self.AXES, self.ground(tilt=1.6)))  # Past where the game's fade ends
+
+    def test_a_surface_somewhere_else(self):
+        self.assertIsNone(wrap(np.array([90.0, 0, 0]), self.AXES, self.ground()))
 
 
 if __name__ == "__main__":

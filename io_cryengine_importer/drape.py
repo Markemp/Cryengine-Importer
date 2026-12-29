@@ -1,4 +1,5 @@
-"""Laying a level's roads onto its ground: their strips cut out of the terrain mesh.
+"""Laying a level's roads onto its ground (their strips cut out of the terrain mesh) and wrapping its decals
+round what they cover (copies of the faces in their boxes).
 
 The engine ignores the heights roads are stored with (up to 4 m off) and lays them on the terrain
 (RoadRenderNode.cpp, public in Lumberyard); so does this, on the terrain as the import meshes it.
@@ -18,6 +19,51 @@ class Laid(NamedTuple):
     across: np.ndarray  # and from its first side to its second
     strip: np.ndarray   # The strip each point is of
     sizes: np.ndarray   # Corners per face
+
+
+BEHIND, IN_FRONT = 0.527, 0.3  # How far a decal's image reaches from its middle, in its half sizes
+FACING = 0.55                  # The least a face may face it (a cosine): D3DDeferredShading.cpp, DeferredShading.cfx
+
+
+class Surface(NamedTuple):
+    corners: np.ndarray  # (n, 3, 3): triangles' corners
+    normals: np.ndarray  # and their normals
+    low: np.ndarray      # (3, n): each triangle's box
+    high: np.ndarray
+
+
+class Copy(NamedTuple):
+    points: np.ndarray   # Three by three, a triangle each
+    normals: np.ndarray
+    place: np.ndarray    # Where in the decal's box: right, up and front, -1 to 1
+
+
+def surface(corners, normals):
+    return Surface(corners, normals, corners.min(1).T.astype(np.float32), corners.max(1).T.astype(np.float32))
+
+
+def decal_box(centre, axes):
+    """The world box around what a decal reaches; axes: its right, up and front half sizes as columns."""
+    side = abs(axes[:, 0]) + abs(axes[:, 1])
+    ends = np.stack([axes[:, 2] * IN_FRONT, axes[:, 2] * -BEHIND])
+    return centre - side + ends.min(0), centre + side + ends.max(0)
+
+
+def wrap(centre, axes, surface):
+    """The surface's triangles that reach into a decal's box and face it, whole; None without any."""
+    low, high = decal_box(centre, axes)
+    near = np.ones(surface.low.shape[1], bool)
+    for axis in range(3):
+        near &= (surface.low[axis] <= high[axis]) & (surface.high[axis] >= low[axis])
+    near = np.flatnonzero(near)
+    corners, normals = surface.corners[near], surface.normals[near]
+    place = (corners - centre) @ np.linalg.inv(axes).T
+    first, last = place.min(1), place.max(1)
+    front = axes[:, 2] / np.linalg.norm(axes[:, 2])
+    kept = ((first < [1, 1, IN_FRONT]) & (last > [-1, -1, -BEHIND])).all(1) & ((normals @ front) > FACING).any(1)
+    if not kept.any():
+        return None
+    return Copy(*(v[kept].reshape(-1, 3) for v in (corners, normals, place)))
 
 
 def lay_strips(strips, heights, holes, spacing, corner):

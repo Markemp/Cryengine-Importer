@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 
 EXE_NAME = "cgf-converter.exe" if os.name == "nt" else "cgf-converter"
-MINIMUM_VERSION = (2, 1, 2)  # The first converter that stamps its version into .usda files
+MINIMUM_VERSION = (2, 2, 0)  # Older ones put models of one mesh where their node stands, which the game ignores
 ANIMATION_MINIMUM_VERSION = (2, 2, 0)  # -animdb: converting all of a character's databases at once can run out of memory
 SC_MINIMUM_VERSION = (2, 2, 0)  # Star Citizen: vertex colours (paint wear) and every material layer's textures
 INSTALL_FOLDER = os.path.join("Programs", "Cryengine Converter")  # Under %LOCALAPPDATA%: the installer's per-user default

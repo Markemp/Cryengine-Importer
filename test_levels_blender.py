@@ -12,6 +12,7 @@ import zipfile
 
 import bpy
 import mathutils
+from mathutils import Matrix
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -24,7 +25,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import io_cryengine_importer as addon
-from io_cryengine_importer import constants, level_pak, sky, terrain_material, time_of_day
+from io_cryengine_importer import constants, level_pak, sky, terrain_cover, terrain_material, time_of_day
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.levels import import_level
 from io_cryengine_importer.placements import trs_matrix
@@ -223,6 +224,16 @@ class TestViewDistances(LevelTestCase):
         self.run_import(mode='OBJECTS')
         self.assertEqual((0.5, 2000), (self.camera.clip_start, self.camera.clip_end))
         self.assertEqual({(1, 500)}, {(v.clip_start, v.clip_end) for v in self.views()})
+
+    def test_cameras_added_later_can_be_matched(self):
+        added = [bpy.data.cameras.new("Added") for _ in range(2)]
+        for camera in added:
+            bpy.context.scene.collection.objects.link(bpy.data.objects.new("Added", camera))
+        added[1].clip_end = 300
+        bpy.utils.register_class(addon.MatchCameras)
+        self.addCleanup(bpy.utils.unregister_class, addon.MatchCameras)
+        self.assertEqual({'FINISHED'}, bpy.ops.scene.cryengine_match_cameras())
+        self.assertEqual([(1, 100000), (1, 300)], [(c.clip_start, c.clip_end) for c in added])
 
     def test_a_scene_without_a_camera(self):
         bpy.context.scene.camera = None
@@ -638,11 +649,69 @@ class TestImportLevelTerrain(LevelTestCase):
         n = weights.size[0]
         self.assertEqual({(0, 1), (1, 0)}, {tuple(round(v) for v in weights.pixels[i * 4:i * 4 + 2]) for i in (0, n - 1)})
 
-    def test_materials_with_a_side_for_each_axis_are_box_projected(self):
-        side = '<Material Name="{0}" Shader="Terrain.Layer"><Textures><Texture Map="Diffuse" File="textures/rock.tif"/></Textures></Material>'
-        nodes = self.ground_layers("<Material><SubMaterials>" + "".join(side.format(a) for a in "xyz") + "</SubMaterials></Material>")
-        self.assertEqual({'mud.dds': 'FLAT', 'mud_ddn.dds': 'FLAT', 'rock.dds': 'BOX'},
-                         {os.path.basename(n.image.filepath): n.projection for n in nodes if n.type == 'TEX_IMAGE' and not n.image.packed_file})
+    SIDE = """<Material Name="{}" Shader="Terrain.Layer"><Textures><Texture Map="Diffuse" File="textures/{}.tif">
+        <TexMod TileU="{}" TileV="{}"/></Texture></Textures></Material>"""
+
+    def test_cliffs_wear_their_own_side_of_a_material(self):
+        sides = self.SIDE.format("x", "rock", 0.01, 0.01) + self.SIDE.format("y", "rock", 0.01, 0.01) + self.SIDE.format("z", "mud", 0.05, 0.05)
+        nodes = self.ground_layers(f"<Material><SubMaterials>{sides}</SubMaterials></Material>")
+        layers = {n.label: n for n in nodes if n.type == 'GROUP' and n.label}
+        self.assertEqual({"mud", "rock", "rock Cliff"}, set(layers))
+        textures = {label: layer.inputs["Detail"].links[0].from_node for label, layer in layers.items()}
+        self.assertEqual({"mud": ("mud.dds", 'FLAT'), "rock": ("mud.dds", 'FLAT'), "rock Cliff": ("rock.dds", 'BOX')},
+                         {label: (os.path.basename(n.image.filepath), n.projection) for label, n in textures.items()})
+        self.assertAlmostEqual(0.01, textures["rock Cliff"].inputs[0].links[0].from_node.inputs['Scale'].default_value[0])
+
+    def ground_colour(self, tilt, height, ratio=1.0):
+        """The colour a 10 m square of a made-up ground renders in from height metres above it:
+        green detail where flat, blue on cliffs, red where only the colour map shows."""
+        os.makedirs(os.path.join(self.game, "Materials"), exist_ok=True)
+        os.makedirs(os.path.join(self.game, "textures"), exist_ok=True)
+        with open(os.path.join(self.game, "Materials", "rock.mtl"), "w") as f:
+            f.write("<Material><SubMaterials>" + self.SIDE.format("x", "blue", 1, 1) + self.SIDE.format("y", "blue", 1, 1)
+                    + self.SIDE.format("z", "green", 1, 1) + "</SubMaterials></Material>")
+        for name, colour in (("blue", (0, 0.5, 1, 1)), ("green", (0, 1, 0.5, 1))):
+            image = bpy.data.images.new(name, 4, 4)
+            image.pixels = colour * 16
+            image.filepath_raw, image.file_format = os.path.join(self.game, "textures", name + ".dds"), 'PNG'
+            image.save()
+            bpy.data.images.remove(image)
+        cover = terrain_cover.Cover(np.full((4, 4, 3), (255, 0, 0), np.uint8), 1.0)
+        material = terrain_material.build("Ground", cover, 100, np.zeros((4, 4), np.uint8), 25, {0: "Materials/rock"},
+                                          self.game, self.report, detail_ratio=ratio)
+        shader = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        output = next(n for n in material.node_tree.nodes if n.type == 'OUTPUT_MATERIAL')
+        glow = material.node_tree.nodes.new('ShaderNodeEmission')
+        material.node_tree.links.new(shader.inputs['Base Color'].links[0].from_socket, glow.inputs[0])
+        material.node_tree.links.new(glow.outputs[0], output.inputs['Surface'])
+        bpy.ops.mesh.primitive_plane_add(size=10)
+        plane = bpy.context.object
+        plane.data.transform(Matrix.Translation((50, 50, 0)) @ Matrix.Rotation(tilt, 4, 'Y'))
+        plane.data.materials.append(material)
+        camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
+        camera.location = (50, 50, height)
+        camera.data.clip_end, camera.data.angle = 100000, 2 / height
+        scene = bpy.context.scene
+        scene.collection.objects.link(camera)
+        scene.camera, scene.view_settings.view_transform = camera, 'Raw'
+        scene.render.resolution_x = scene.render.resolution_y = 8
+        scene.render.image_settings.file_format = 'OPEN_EXR'
+        scene.render.filepath = os.path.join(self.game, "ground.exr")
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(scene.render.filepath)
+        middle = tuple(round(v, 1) for v in image.pixels[(4 * 8 + 4) * 4:][:3])
+        bpy.data.objects.remove(plane)
+        return middle
+
+    def test_ground_detail_goes_by_slope_and_fades_with_distance(self):
+        flat, steep = 0, math.radians(60)
+        near, cliff = self.ground_colour(flat, 20), self.ground_colour(steep, 20)
+        self.assertGreater(near[1], near[2])
+        self.assertGreater(cliff[2], cliff[1])
+        self.assertEqual((1.0, 0.0, 0.0), self.ground_colour(flat, 200))       # Flat ground's ends at 128 m
+        self.assertEqual(near, self.ground_colour(flat, 200, ratio=10))        # times the level's ratio
+        self.assertEqual(cliff, self.ground_colour(steep, 200))                # Cliffs' at 2048 m
+        self.assertEqual((1.0, 0.0, 0.0), self.ground_colour(steep, 3000))
 
     def test_a_missing_ground_material_is_reported(self):
         self.level_pak(self.terrain, leveldata=self.SURFACES)
@@ -668,16 +737,17 @@ class TestImportLevelTerrain(LevelTestCase):
         os.makedirs(os.path.join(self.game, "Materials"), exist_ok=True)
         for path in paths.values():
             with open(os.path.join(self.game, path + ".mtl"), "w") as f:
-                f.write('<Material><Textures><Texture Map="Diffuse" File="d.tif"/><Texture Map="Bumpmap" File="d.tif"/></Textures></Material>')
+                f.write('<Material><Textures><Texture Map="Diffuse" File="%s.tif"/><Texture Map="Bumpmap" File="n%s.tif"/></Textures></Material>' % (path, path[10:]))
         image = bpy.data.images.new("d", 4, 4)
-        image.filepath_raw, image.file_format = os.path.join(self.game, "d.dds"), 'PNG'
-        image.save()
+        for file in [f"{path}.dds" for path in paths.values()] + [f"n{path[10:]}.dds" for path in paths.values()]:
+            image.filepath_raw, image.file_format = os.path.join(self.game, file), 'PNG'
+            image.save()
         grid = np.full((40, 40), 255, np.uint8)
         for i in paths:
             grid[i, :i + 1] = i  # The higher, the more used
         material = terrain_material.build("Ground", None, 80, grid, 2, paths, self.game, self.report)
         nodes = material.node_tree.nodes
-        self.assertLessEqual(sum(n.type == 'TEX_IMAGE' for n in nodes), terrain_material.MAX_IMAGES)
+        self.assertLessEqual(len({n.image for n in nodes if n.type == 'TEX_IMAGE'}), terrain_material.MAX_IMAGES)
         self.assertIn("m39", {n.label for n in nodes})
         self.assertNotIn("m0", {n.label for n in nodes})
 

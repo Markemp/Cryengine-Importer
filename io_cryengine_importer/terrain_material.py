@@ -19,7 +19,8 @@ from .terrain import NO_SURFACE
 EARTH = (0.09, 0.07, 0.05)  # Linear; a level without a colour map
 PER_IMAGE = 3               # Surface types per weight image, one a channel
 MAX_IMAGES = 28             # EEVEE takes 32 textures a material, some its own: past this, normal maps are left out
-MAX_SURFACES = 20           # and, of a level's surface types, the least used (KCD2 has up to 39)
+                            # and, of a level's surface types, the least used (KCD2 has up to 39)
+FLAT_REACH, CLIFF_REACH = 128.0, 2048.0  # Metres at which the engine's detail textures have faded out
 
 
 @dataclass(frozen=True)
@@ -32,14 +33,16 @@ class _Surface:
     strength: float
     fade: float      # Metres at which the colour map has replaced the texture (KCD2)
     tint: tuple
-    box: bool        # Projected along each axis (a .mtl with x, y and z submaterials), for cliffs
+    side: str        # "flat" or "cliff": the slopes it's for (a .mtl with x, y and z submaterials); "" for all
 
 
-def build(name, cover, extent, surface_grid, unit, surfaces, basedir, report, coloured=False):
+def build(name, cover, extent, surface_grid, unit, surfaces, basedir, report, coloured=False,
+          detail_ratio=1.0):
     """A material for terrain meshes in world coordinates. cover: a terrain_cover.Cover over
     extent metres from the origin, or None for plain earth. surface_grid: terrain.surface_grid's
     ids, a point every unit metres; surfaces: id -> .mtl path without its extension.
-    coloured: the detail textures are the ground's colours (KCD2), not greys that shade the colour map."""
+    coloured: the detail textures are the ground's colours (KCD2), not greys that shade the colour map.
+    detail_ratio: how many times the engine's default distance the greys reach."""
     material = bpy.data.materials.new(name)
     material.use_nodes = True
     tree = material.node_tree
@@ -51,12 +54,14 @@ def build(name, cover, extent, surface_grid, unit, surfaces, basedir, report, co
         base = _multiply(tree, image.outputs['Color'], (cover.multiplier,) * 3, (0, 0))
 
     layers = _surfaces(name, surface_grid, surfaces, basedir, report)
-    weights = _weights(tree, name, position, surface_grid, unit, layers)
-    spare = MAX_IMAGES - (cover is not None) - -(-len(layers) // PER_IMAGE) - len(layers)
+    weights = _weights(tree, name, position, surface_grid, unit, list(dict.fromkeys(surface.id for surface in layers)))
+    shares = _shares(tree, None if coloured else detail_ratio)
+    spare = MAX_IMAGES - _images_needed(layers)
     colour, bumps = base, None
-    for surface, weight in zip(layers, weights):
+    for surface in layers:
+        weight = _math(tree, 'MULTIPLY', weights[surface.id], shares[surface.side])
         detail = _texture(tree, position, _detail_texture(surface.diffuse, 'sRGB' if coloured else 'Non-Color'), surface.tiling,
-                          **({'projection': 'BOX', 'projection_blend': 0.3} if surface.box else {}))
+                          **({'projection': 'BOX', 'projection_blend': 0.3} if surface.side == "cliff" else {}))
         layer = _node(tree, 'ShaderNodeGroup', node_tree=_coloured_layer_group() if coloured else _layer_group(),
                       label=surface.name)
         for socket, value in (("Colour", colour), ("Base", base), ("Detail", detail.outputs['Color']), ("Weight", weight),
@@ -82,35 +87,50 @@ def build(name, cover, extent, surface_grid, unit, surfaces, basedir, report, co
 def _surfaces(name, surface_grid, surfaces, basedir, report):
     """The surface types the grid uses, most used first, with their textures ready for Blender."""
     ids, counts = np.unique(surface_grid[surface_grid != NO_SURFACE], return_counts=True)
-    found, missing, files = [], [], set()
+    found, missing = [], []
     for surface_id in ids[np.argsort(-counts)].tolist():
         if surface_id not in surfaces:
             continue
-        surface = _read_surface(surface_id, surfaces[surface_id], basedir)
-        if surface is None:
+        sides = _read_surface(surface_id, surfaces[surface_id], basedir)
+        if not sides:
             missing.append(surfaces[surface_id])
             continue
-        found.append(surface)
-        files |= {f for f in (surface.diffuse, surface.normal) if f}
-        if len(found) == MAX_SURFACES:
+        if _images_needed(found + sides) > MAX_IMAGES:
             break
+        found += sides
     if missing:
         report.add_warning(f"{name}: no material or texture for {', '.join(missing)}")
-    unreadable = _fix_textures(files, unsplitter_command())
+    unreadable = _fix_textures({f for surface in found for f in (surface.diffuse, surface.normal) if f}, unsplitter_command())
     if unreadable:
         report.add_warning(f"{name}: {len(unreadable)} textures Blender can't read (split or SNORM); install "
                            f"DDS-Unsplitter ({unsplitter.DOWNLOAD_URL}) and set it in the add-on preferences")
     return found
 
 
+def _images_needed(layers):
+    """How many textures the layers take without their normal maps: the colour map, the weights and the diffuse maps."""
+    return 1 - (-len({surface.id for surface in layers}) // PER_IMAGE) + len({surface.diffuse for surface in layers})
+
+
 def _read_surface(surface_id, path, basedir):
+    """A surface type's layers: one, or a flat and a cliff one if its .mtl has a side for each axis
+    (cliffs facing y take the x side's too: they rarely differ). None or [] if it has nothing to show."""
     mtl = path + ".mtl"
     file = material_source_file(mtl, basedir)
     root = _read_mtl(file) if file and os.path.isfile(file) else None
     if root is None:
         return None
     sides = root.findall("SubMaterials/Material")
-    xml = next((s for s in sides if s.get("Name") == "z"), sides[0]) if sides else root
+    if not sides:
+        return [layer for layer in (_read_layer(surface_id, path, root, "", basedir),) if layer]
+    by_axis = {side.get("Name"): side for side in reversed(sides)}
+    pairs = (("flat", by_axis.get("z")), ("cliff", by_axis.get("x", by_axis.get("y"))))
+    layers = (_read_layer(surface_id, path, xml, side, basedir) for side, xml in pairs if xml is not None)
+    return [layer for layer in layers if layer]
+
+
+def _read_layer(surface_id, path, xml, side, basedir):
+    mtl = path + ".mtl"
     info = read_material(xml, mtl)
     diffuse = _texture_file(info.textures.get("Diffuse"), basedir)
     if diffuse is None:
@@ -119,9 +139,11 @@ def _read_surface(surface_id, path, basedir):
     tiling = tiling.attrib if tiling is not None else {}
     params = xml.find("PublicParams")
     params = params.attrib if params is not None else {}
-    return _Surface(surface_id, os.path.basename(path), diffuse, None if sides else _texture_file(info.textures.get("Bumpmap"), basedir),
+    return _Surface(surface_id, os.path.basename(path) + (" Cliff" if side == "cliff" else ""), diffuse,
+                    None if side else _texture_file(info.textures.get("Bumpmap"), basedir),
                     (float(tiling.get("TileU", 1)), float(tiling.get("TileV", 1))),
-                    float(params.get("DetailTextureStrength", 1)), 100 * float(params.get("SecondPassDistance", 1)), tuple(info.diffuse[:3]) + (1.0,), bool(sides))
+                    float(params.get("DetailTextureStrength", 1)), 100 * float(params.get("SecondPassDistance", 1)),
+                    tuple(info.diffuse[:3]) + (1.0,), side)
 
 
 def _texture_file(texture, basedir):
@@ -132,22 +154,42 @@ def _texture_file(texture, basedir):
     return file if os.path.isfile(file) or os.path.isfile(file + ".0") else None
 
 
-def _weights(tree, name, position, surface_grid, unit, layers):
-    """A 0-1 socket per layer: where the grid has its surface type, blended between points as the
+def _shares(tree, ratio):
+    """Side -> how much of a layer for it shows here: by which way the ground mostly faces and, unless
+    ratio is None, by the distance, as Crysis 3's Terrain.cfx has it. Fading out hides the tiling."""
+    facing = _vector(tree, 'ABSOLUTE', _node(tree, 'ShaderNodeNewGeometry').outputs['Normal'])
+    x, y, z = _node(tree, 'ShaderNodeSeparateXYZ', {0: facing}).outputs
+    steeper = _math(tree, 'SUBTRACT', _math(tree, 'MAXIMUM', x, y), z)
+    cliff = _math(tree, 'MULTIPLY_ADD', steeper, 5.0, 0.5, clamp=True)  # Softened, as between the game's vertices
+    flat = _math(tree, 'SUBTRACT', 1.0, cliff)
+    if ratio is None:
+        return {"": 1.0, "flat": flat, "cliff": cliff}
+
+    def near(reach):
+        distance = _node(tree, 'ShaderNodeCameraData').outputs['View Distance']
+        share = _math(tree, 'DIVIDE', distance, max(reach * ratio, 0.001), clamp=True)
+        return _math(tree, 'SUBTRACT', 1.0, _math(tree, 'POWER', share, 4.0))
+
+    return {"": near(FLAT_REACH), "flat": _math(tree, 'MULTIPLY', flat, near(FLAT_REACH)),
+            "cliff": _math(tree, 'MULTIPLY', cliff, near(CLIFF_REACH))}
+
+
+def _weights(tree, name, position, surface_grid, unit, ids):
+    """Surface type id -> a 0-1 socket: where the grid has it, blended between points as the
     game blends them between vertices."""
     side = surface_grid.shape[0]
     scale = 1 / (side * unit)
     sockets = []
-    for start in range(0, len(layers), PER_IMAGE):
+    for start in range(0, len(ids), PER_IMAGE):
         pixels = np.zeros((side, side, 3), np.uint8)
-        for channel, surface in enumerate(layers[start:start + PER_IMAGE]):
-            pixels[..., channel] = (surface_grid.T == surface.id) * 255
+        for channel, surface_id in enumerate(ids[start:start + PER_IMAGE]):
+            pixels[..., channel] = (surface_grid.T == surface_id) * 255
         image = _image(f"{name} Weights", pixels)
         image.colorspace_settings.name = 'Non-Color'
         # Half a pixel along: a pixel's centre is a grid point
         texture = _texture(tree, position, image, (scale, scale), offset=0.5 / side, extension='EXTEND')
         sockets += _node(tree, 'ShaderNodeSeparateColor', {0: texture.outputs['Color']}).outputs[:3]
-    return sockets
+    return dict(zip(ids, sockets))
 
 
 def _layer_group():

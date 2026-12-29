@@ -1310,6 +1310,17 @@ class VehiclePanel(bpy.types.Panel):
                     box.prop(root, f'["{key}"]', text=text, slider=True)
 
 
+class MatchCameras(bpy.types.Operator):
+    """Set every camera and 3D view still at Blender's default clip distances to see the whole level, distant mountains included"""
+    bl_idname = "scene.cryengine_match_cameras"
+    bl_label = "Match Cameras to Level"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        Cryengine_Importer.levels.see_whole_level(context.scene.objects)
+        return {'FINISHED'}
+
+
 class SkyPanel(bpy.types.Panel):
     bl_label = "Time of Day"
     bl_idname = "CRYENGINE_PT_sky"
@@ -1326,6 +1337,7 @@ class SkyPanel(bpy.types.Panel):
         self.layout.use_property_split = True
         self.layout.use_property_decorate = True  # The dot that keyframes it
         self.layout.prop(sun, f'["{sky.HOUR}"]', text="Hour", slider=True)
+        self.layout.operator(MatchCameras.bl_idname)
 
 
 class MaterialSetsPanel(bpy.types.Panel):
@@ -1789,6 +1801,7 @@ classes = (
      SCShipPanel,
      VehicleLights,
      VehiclePanel,
+     MatchCameras,
      SkyPanel,
      ApplyMaterialSet,
      PaintPreset,

@@ -6,7 +6,9 @@ Everything is laid out in the terrain meshes' own (world) coordinates, so no UV 
 """
 
 import os
-from dataclasses import dataclass
+import struct
+import zlib
+from dataclasses import dataclass, replace
 
 import bpy
 import numpy as np
@@ -20,6 +22,7 @@ EARTH = (0.09, 0.07, 0.05)  # Linear; a level without a colour map
 PER_IMAGE = 3               # Surface types per weight image, one a channel
 MAX_IMAGES = 28             # EEVEE takes 32 textures a material, some its own: past this, normal maps are left out
                             # and, of a level's surface types, the least used (KCD2 has up to 39)
+PNG_ROWS = 256              # Rows of an image compressed at a time
 FLAT_REACH, CLIFF_REACH = 128.0, 2048.0  # Metres at which the engine's detail textures have faded out
 
 
@@ -104,7 +107,9 @@ def _surfaces(name, surface_grid, surfaces, basedir, report):
     if unreadable:
         report.add_warning(f"{name}: {len(unreadable)} textures Blender can't read (split or SNORM); install "
                            f"DDS-Unsplitter ({unsplitter.DOWNLOAD_URL}) and set it in the add-on preferences")
-    return found
+    # Those still in pieces are in no file Blender could open
+    return [surface if surface.normal and os.path.isfile(surface.normal) else replace(surface, normal=None)
+            for surface in found if os.path.isfile(surface.diffuse)]
 
 
 def _images_needed(layers):
@@ -147,11 +152,13 @@ def _read_layer(surface_id, path, xml, side, basedir):
 
 
 def _texture_file(texture, basedir):
-    """A texture's .dds on disk (maybe still split, its header in .dds.0), or None."""
+    """A texture's .dds on disk (maybe still split, its header in .dds.0, which is all there is of a tiny one), or None."""
     if not texture:
         return None
     file = os.path.normpath(os.path.join(basedir, os.path.splitext(texture)[0] + ".dds"))
-    return file if os.path.isfile(file) or os.path.isfile(file + ".0") else None
+    if not os.path.isfile(file) and os.path.isfile(file + ".0"):
+        return file if os.path.isfile(file + ".1") else file + ".0"
+    return file if os.path.isfile(file) else None
 
 
 def _shares(tree, ratio):
@@ -266,11 +273,30 @@ def _detail_texture(file, colorspace='Non-Color'):
 
 
 def _image(name, pixels):
-    """The pixels ([y][x] RGB bytes) as an image packed into the .blend: it's in no file of its own."""
+    """The pixels ([y][x] RGB bytes) as an image packed into the .blend: it's in no file of its own.
+    Packed as a PNG: setting its pixels takes 16 bytes each, 4 GB for KCD2's 16,384 px colour map."""
     height, width = pixels.shape[:2]
     image = bpy.data.images.new(name, width, height, alpha=False)
-    rgba = np.ones((height, width, 4), np.float32)
-    rgba[..., :3] = pixels / np.float32(255)
-    image.pixels.foreach_set(rgba.ravel())
-    image.pack()
+    data = _png(pixels)
+    image.pack(data=data, data_len=len(data))
+    image.source = 'FILE'
     return image
+
+
+def _png(pixels):
+    """[y][x] RGB bytes as a PNG file, whose rows run from the top down."""
+    height, width = pixels.shape[:2]
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(data, zlib.crc32(kind)))
+    packer = zlib.compressobj(1)
+    parts = []
+    pixels = pixels[::-1]
+    above = np.zeros((1, width, 3), np.uint8)
+    for start in range(0, height, PNG_ROWS):
+        rows = pixels[start:start + PNG_ROWS]
+        lines = np.full((len(rows), 1 + width * 3), 2, np.uint8)  # Filter 2: each byte less the one above
+        lines[:, 1:] = (rows - np.concatenate([above, rows[:-1]])).reshape(len(rows), -1)
+        parts.append(packer.compress(lines))
+        above = rows[-1:]
+    parts.append(packer.flush())
+    return b"".join((b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0)),
+                     chunk(b"IDAT", b"".join(parts)), chunk(b"IEND", b"")))

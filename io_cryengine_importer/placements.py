@@ -11,7 +11,7 @@ import posixpath
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-from .terrain_dat import BrushRecord, WaterRecord
+from .terrain_dat import BrushRecord, VegetationRecord
 
 
 @dataclass
@@ -253,7 +253,7 @@ def placements_from_terrain(tables, records, layer_names):
     unlayered brushes) and unknown ids give no layer."""
     placements = []
     for record in records:
-        if isinstance(record, WaterRecord):  # water_volumes.py's
+        if not isinstance(record, (BrushRecord, VegetationRecord)):  # water_volumes.py's and decals.py's
             continue
         brush = isinstance(record, BrushRecord)
         table = tables.brushes if brush else tables.vegetation

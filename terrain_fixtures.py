@@ -72,8 +72,25 @@ def vegetation_bytes(index, position=(10.0, 20.0, 5.0), scale=1.5, angle=64, bou
 
 
 def road_bytes(vertices=2, version=24):
-    body = struct.pack("<i", vertices) + b"\0" * 24 + struct.pack(f"<{vertices * 3}f", *range(vertices * 3))
-    return record_head(11, 0, version=version) + body
+    return road_piece_bytes([(3 * i, 3 * i + 1, 3 * i + 2) for i in range(vertices)], along=(0, 0), whole=(0, 0),
+                            layer=3, bounds=BOX, version=version)
+
+
+def road_piece_bytes(points, along=(0.0, 1.0), whole=(0.0, 1.0), priority=0, material=0, layer=1, bounds=None, version=24):
+    """A piece of road: points two by two across it, along the texture's coordinate at its two ends
+    and whole at the ends of the road it is a piece of."""
+    if bounds is None:
+        bounds = (*map(min, zip(*points)), *map(max, zip(*points)))
+    body = struct.pack("<ihhi4f", len(points), priority, 0, material, *along, *whole)
+    return record_head(11, 0, layer, bounds, version) + body + b"".join(struct.pack("<3f", *p) for p in points)
+
+
+def decal_bytes(position, radius, axes=(1, 0, 0, 0, 1, 0, 0, 0, 1), projected=True, kind=0, priority=16, material=0, layer=1, version=24):
+    """A decal: axes are its right, up and front as a matrix's columns, by rows."""
+    reach = max(sum(abs(v) for v in axes[i * 3:i * 3 + 3]) for i in range(3)) * radius
+    bounds = (*(v - reach for v in position), *(v + reach for v in position))
+    body = struct.pack("<HBB3f3f9ffiB", kind, projected, 0xCD, *position, *axes[2::3], *axes, radius, material, priority)
+    return record_head(7, 0, layer, bounds, version) + body + b"\0" * (76 - len(body))
 
 
 def water_bytes(n1=1, n2=2, version=24):

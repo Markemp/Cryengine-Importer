@@ -20,11 +20,11 @@ sys.modules["bpy_extras.io_utils"] = bpy_extras_mock.io_utils
 sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
-from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, kcd2_terrain_bytes, merged_mesh_bytes, name_field,
-                              node_bytes, octree_node, record_head, road_bytes, tables_bytes, vegetation_bytes,
+from terrain_fixtures import (BOX, MATRIX, brush_bytes, decal_bytes, header_bytes, kcd2_header_bytes, kcd2_terrain_bytes, merged_mesh_bytes, name_field,
+                              node_bytes, octree_node, record_head, road_bytes, road_piece_bytes, tables_bytes, vegetation_bytes,
                               water_bytes, water_volume_bytes)
 from io_cryengine_importer.terrain_dat import (TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain,
-                                               read_objects, read_leaves, BrushRecord, TerrainLeaf, VegetationRecord,
+                                               read_objects, read_leaves, BrushRecord, DecalRecord, RoadRecord, TerrainLeaf, VegetationRecord,
                                                WaterRecord)
 
 
@@ -159,16 +159,37 @@ class TestRecordSizes(unittest.TestCase):
 
 
 class TestReadObjects(unittest.TestCase):
+    def test_roads(self):
+        points = [(0.0, 0.0, 5.0), (0.0, 4.0, 5.0), (8.0, 0.0, 6.0), (8.0, 4.0, 6.0)]
+        for version in (24, 25):
+            with self.subTest(version=version):
+                data = octree_node([road_piece_bytes(points, (0.5, 2.5), (-3.0, 9.0), priority=50, material=2, layer=4, version=version),
+                                    road_bytes(2, version=version)],  # Too short to have a surface
+                                   version=5 if version == 25 else 4)
+                self.assertEqual([RoadRecord(4, (0, 0, 5, 8, 4, 6), 2, 50, (0.5, 2.5), (-3.0, 9.0), tuple(points))],
+                                 read_objects(data, 0, version=version))
+
     def test_brush_and_vegetation_around_a_road(self):
         data = octree_node([brush_bytes(7, material=2), road_bytes(), vegetation_bytes(4)])
         self.assertEqual(read_objects(data, 0), [
             BrushRecord(index=7, layer=3, bounds=BOX, matrix=MATRIX, material=2),
             VegetationRecord(index=4, layer=3, bounds=BOX, position=(10.0, 20.0, 5.0), scale=1.5, angle=64)])
 
+    def test_decals(self):
+        turned = (0, 0, 1, 2, 0, 0, 0, 1, 0)
+        for version in (24, 25):
+            with self.subTest(version=version):
+                records = [decal_bytes((1, 2, 3), 10, turned, priority=5, material=2, layer=4, version=version),
+                           decal_bytes((1, 2, 3), 10, projected=False, version=version),
+                           decal_bytes((1, 2, 3), 10, projected=False, kind=2, version=version)]
+                self.assertEqual(116 if version == 25 else 120, len(records[0]))
+                first, flat, onto_objects = read_objects(octree_node(records, version=5 if version == 25 else 4), 0, version=version)
+                self.assertEqual(DecalRecord(4, (-19, -18, -17, 21, 22, 23), 2, 5, True, (1, 2, 3), (0, 0, 10, 20, 0, 0, 0, 10, 0)), first)
+                self.assertEqual([False, True], [flat.projected, onto_objects.projected])
+
     def test_skipped_types(self):
-        decal = record_head(7, 0) + b"\0" * 76
         cloud = record_head(12, 0) + b"\0" * 28
-        data = octree_node([decal, water_bytes(), cloud, brush_bytes(1)])
+        data = octree_node([water_bytes(), cloud, brush_bytes(1)])
         self.assertEqual([r.index for r in read_objects(data, 0)], [1])
 
     def test_water_volumes(self):
@@ -229,10 +250,9 @@ class TestVersion25(unittest.TestCase):
         self.assertEqual([l.offset for l in read_leaves(b"".join(nodes), 0, header)], [1.0])
 
     def test_brushes_and_vegetation_among_skipped_records(self):
-        decal = record_head(7, 0, version=25) + b"\0" * 76
         light_shape = record_head(22, 0, version=25) + b"\0" * 52
         voxel = struct.pack("<i6fi", 5, *BOX, 100)
-        data = octree_node([brush_bytes(7, material=2, version=25), decal, road_bytes(3, version=25),
+        data = octree_node([brush_bytes(7, material=2, version=25), road_bytes(3, version=25),
                             water_bytes(2, 1, version=25), light_shape, merged_mesh_bytes(3), voxel,
                             vegetation_bytes(4, version=25)], version=5)
         self.assertEqual(read_objects(data, 0, version=25), [

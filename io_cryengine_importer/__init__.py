@@ -458,15 +458,22 @@ class LevelOptions:
         description="Import grass and flowers the editor merged into the level (Crysis 3: up to 1.7 million, "
                     "hidden in the view layer by default)",
         default=True)
+    decals: BoolProperty(
+        name="Roads and Decals",
+        description="Import roads, painted lines and tracks, and the cracks, dirt and puddles projected onto the "
+                    "ground and models. They don't follow what you move afterwards",
+        default=True)
     terrain: EnumProperty(
         name="Terrain",
-        description="Terrain mesh resolution: metres between grid points",
+        description="Terrain mesh resolution: metres between grid points. Each step down has four times the quads. "
+                    "A level stored coarser than this comes in as stored",
         items=(('NONE', "None", "No terrain"),
                ('32', "32 m", "65 k quads for an 8 km level"),
                ('16', "16 m", "0.26 M quads"),
-               ('8', "8 m", "1 M quads (recommended)"),
-               ('4', "4 m", "4 M quads: slow, about 0.6 GB"),
-               ('2', "2 m (full)", "17 M quads: very slow, about 4 GB")),
+               ('8', "8 m", "1 M quads for an 8 km level: good for cities and setting up a scene"),
+               ('4', "4 m", "4 M quads: for cliffs and rough ground near the camera; close to full detail"),
+               ('2', "2 m", "Full detail in MechWarrior Online and Crysis 3. 17 M quads for an 8 km level: slow renders, 2-3 times the memory, a 600 MB .blend. "
+                                   "Fine for small levels (Crysis 3's)")),
         default='8')
     region_radius: FloatProperty(
         name="Region Radius",
@@ -504,7 +511,7 @@ class LevelOptions:
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
             convert_models=self.convert_models, characters=self.characters, layers=layers,
-            path=self.filepath)
+            decals=self.decals, path=self.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -529,6 +536,7 @@ class LevelOptions:
         row.prop(self, "region_y")
         layout.prop(self, "vegetation")
         layout.prop(self, "ground_cover")
+        layout.prop(self, "decals")
         layout.prop(self, "entities")
         row = layout.row()
         row.enabled = self.entities

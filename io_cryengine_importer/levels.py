@@ -14,7 +14,7 @@ shared instancing backend (instancing.py).
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
   Layers
     <layer>           (the layers picked, nested as Crysis 3 nests them: their brushes, entities, lights,
-                       lakes and rivers)
+                       lakes and rivers; its roads and decals in <layer> Roads and <layer> Decals)
     No Layer          (what is on none)
   Destroyed           (excluded: destructibles' destroyed models)
   <level> Missing     (boxes for models with no .usda)
@@ -26,13 +26,13 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
+from . import (conversion, converter as cry_converter, decals as level_decals, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
                terrain_dat, terrain_material, time_of_day, water, water_volumes, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
                          with_archetype_models)
 from .prefabs import _make_light, override_mtl_path
-from .terrain_dat import BrushRecord, WaterRecord
+from .terrain_dat import BrushRecord, DecalRecord, RoadRecord, WaterRecord
 
 LEVEL_PREFIX = "%level%/"
 COLLISION_PROXY = "collision_proxy"  # Designer collision volumes' .mtl (Materials/designtools/collision_proxy_*.mtl)
@@ -53,13 +53,13 @@ DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for
 
 def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, ground_cover=True, entities=True,
                  terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None,
-                 characters=True, layers=None):
+                 characters=True, layers=None, decals=True):
     """Import a level's terrain, terrain.dat brushes and vegetation and its mission
     entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
-    'INSTANCES'; terrain_spacing in metres, or None for no terrain. A region_radius
+    'INSTANCES'; terrain_spacing in metres (the level's own if that is coarser), or None for no terrain. A region_radius
     above 0 imports only what lies in the square around region_centre (x, y), snapped
     out to whole sectors, and adds full-resolution terrain there. characters False leaves
-    out the characters (.cdf) entities place. layers: the layer names to import (any case;
+    out the characters (.cdf) entities place, decals False the roads and decals. layers: the layer names to import (any case;
     None: all), entities and brushes on no layer always coming in. converter (a
     command list) first converts the models whose .usda is missing or outdated,
     unpacking the level's own brush/N.cgf from the pak. Returns the level name, or
@@ -79,6 +79,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         layer_names = level_pak.layer_names(files.leveldata)
         placements = placements_from_terrain(tables, records, layer_names)
         square = region_square(region_centre, region_radius, header)
+        if terrain_spacing:  # Some are stored coarser than the default (Crysis 3's EndGame: 32 m)
+            terrain_spacing = max(terrain_spacing, int(header.unit_size))
         leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
         grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
         surfaces = level_pak.surface_types(files.leveldata)
@@ -93,11 +95,14 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]
         waters = water_volumes.gather(records, tables, layer_names, square)
+        roads, projected = level_decals.gather(records, tables, layer_names, square) if decals else ({}, {})
         if layers is not None:
             picked = {name.lower() for name in layers}
             placements = [p for p in placements if not p.layer or p.layer.lower() in picked]
             others = [other for other in others if not other[0].layer or other[0].layer.lower() in picked]
             waters = {kind: volumes for kind, volumes in waters.items() if not kind.layer or kind.layer.lower() in picked}
+            roads, projected = ({kind: group for kind, group in groups.items() if not kind[0] or kind[0].lower() in picked}
+                                for groups in (roads, projected))
         parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
         cover = _ground_cover(level, level_pak_path, tables, square, report) if ground_cover else []
     except ValueError as e:
@@ -129,10 +134,11 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     root = _new_collection(level, bpy.context.scene.collection)
     sun = sky.add_sky(level, tod, root) if tod is not None else None
     prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
+    ground = set()
     if grids is not None:
-        _add_terrain(*grids, header.ocean_level, root,
-                     _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report),
-                     lambda: _ocean_material(level, tod, sun, basedir, report))
+        ground = _add_terrain(*grids, header.ocean_level, root,
+                              _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report),
+                              lambda: _ocean_material(level, tod, sun, basedir, report))
     cache = {}
 
     def prototype_for(placement):
@@ -159,6 +165,11 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         return target(name, layer_target(parent, depth + 1)[0] if parent else target("Layers")[0],
                       key=("layer", name.lower()))
 
+    def layer_part(layer, name):
+        """A collection of its own in a layer's, to hide it apart."""
+        collection = layer_target(layer)[0]
+        return target(f"{collection.name} {name}", collection)[0]
+
     proxies = {}  # prototype -> is a collision proxy: one check per model, not per placement
     for placement in placements:
         if placement.kind == "vegetation":
@@ -172,6 +183,10 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     if waters:
         water_volumes.add(level, waters, grids[1] if grids is not None else None, tod, sun,
                           lambda layer: layer_target(layer)[0], basedir, report)
+    if roads and grids is None:
+        report.add_warning(f"{level}: its roads are left out, as they lie on the terrain, which isn't imported")
+    elif roads:
+        level_decals.add_roads(roads, grids[0], lambda layer: layer_part(layer, "Roads"), report)
     if others:
         _add_lights_and_report_others(others, layer_target, report)
 
@@ -206,6 +221,9 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             else:
                 instancing.place_matrices(placement.name, positions, matrices, collection, prototype)
                 report.add_imported(placement.name)
+    if projected:  # On what is there by now
+        bpy.context.view_layer.update()
+        level_decals.add_decals(projected, grids[0] if grids is not None else [], set(root.all_objects) - ground, lambda layer: layer_part(layer, "Decals"), report)
     skipped = set(map(id, missing))
     for _, kind_placements in targets.values():
         for placement in kind_placements:
@@ -325,16 +343,17 @@ def _ocean_material(level, tod, sun, basedir, report):
 def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
     """A Terrain collection with each grid as a mesh in material (quads touching a hole dropped)
     and, if some terrain is below the ocean level, a flat Ocean plane out to the horizon, in
-    ocean_material(). Nothing if the terrain is all holes."""
+    ocean_material(). Nothing if the terrain is all holes. Returns the grids' objects."""
     meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
               for name, heights, holes, spacing, corner in grids]
     meshes = [(name, mesh) for name, mesh in meshes if mesh is not None]
     if not meshes:
-        return
+        return set()
     collection = _new_collection("Terrain", root)
-    for name, mesh in meshes:
-        mesh.materials.append(material)
-        collection.objects.link(bpy.data.objects.new(name, mesh))
+    objects = {bpy.data.objects.new(name, mesh) for name, mesh in meshes}
+    for obj in objects:
+        obj.data.materials.append(material)
+        collection.objects.link(obj)
 
     heights, holes, spacing = whole
     if (heights[~holes] < ocean_level).any():
@@ -347,6 +366,7 @@ def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
         ocean.visible_shadow = False
         ocean.location.z = ocean_level
         collection.objects.link(ocean)
+    return objects
 
 
 def _grid_mesh(name, heights, holes, spacing, corner):
@@ -358,8 +378,11 @@ def _grid_mesh(name, heights, holes, spacing, corner):
     if not len(i):
         return None
     # Each quad (i, j)-(i+1, j)-(i+1, j+1)-(i, j+1): counter-clockwise seen from above
-    quads = np.stack([i * ny + j, (i + 1) * ny + j, (i + 1) * ny + j + 1, i * ny + j + 1], axis=1)
-    used, loops = np.unique(quads, return_inverse=True)
+    quads = (i * ny + j).astype(np.int32)[:, None] + np.array([0, ny, ny + 1, 1], np.int32)
+    del i, j
+    points = np.zeros(heights.size, bool)
+    points[quads] = True
+    used, loops = np.flatnonzero(points), (np.cumsum(points, dtype=np.int32) - 1)[quads]
     x, y = np.divmod(used, ny)
     co = np.stack([corner[0] + x * spacing, corner[1] + y * spacing, heights.ravel()[used]], axis=1)
 
@@ -367,7 +390,7 @@ def _grid_mesh(name, heights, holes, spacing, corner):
     mesh.vertices.add(len(used))
     mesh.vertices.foreach_set("co", co.astype(np.float32).ravel())
     mesh.loops.add(loops.size)
-    mesh.loops.foreach_set("vertex_index", loops.astype(np.int32).ravel())
+    mesh.loops.foreach_set("vertex_index", loops.ravel())
     mesh.polygons.add(len(quads))
     mesh.polygons.foreach_set("loop_start", np.arange(0, loops.size, 4, dtype=np.int32))
     mesh.update(calc_edges=True)
@@ -383,7 +406,7 @@ def _terrain_objects(data):
 
 def layer_list(level_pak_path):
     """The level dialog's layers: layer_rows over what the mission's entities and terrain.dat's
-    brushes and water place on each (a terrain.dat this can't read counts none)."""
+    brushes, water, roads and decals place on each (a terrain.dat this can't read counts none)."""
     files = level_pak.open_level(level_pak_path)
     counts = collections.Counter()
 
@@ -400,7 +423,7 @@ def layer_list(level_pak_path):
             records = _terrain_objects(files.terrain)[2]
         except ValueError:
             records = []
-        counts.update(names[r.layer] for r in records if isinstance(r, (BrushRecord, WaterRecord)) and r.layer in names)
+        counts.update(names[r.layer] for r in records if isinstance(r, (BrushRecord, DecalRecord, RoadRecord, WaterRecord)) and r.layer in names)
     return layer_rows(level_pak.layer_parents(files.leveldata), counts)
 
 

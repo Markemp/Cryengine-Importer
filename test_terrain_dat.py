@@ -22,9 +22,10 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from terrain_fixtures import (BOX, MATRIX, brush_bytes, header_bytes, kcd2_header_bytes, kcd2_terrain_bytes, merged_mesh_bytes, name_field,
                               node_bytes, octree_node, record_head, road_bytes, tables_bytes, vegetation_bytes,
-                              water_bytes)
+                              water_bytes, water_volume_bytes)
 from io_cryengine_importer.terrain_dat import (TerrainHeader, TerrainTables, read_header, read_tables, skip_terrain,
-                                               read_objects, read_leaves, BrushRecord, TerrainLeaf, VegetationRecord)
+                                               read_objects, read_leaves, BrushRecord, TerrainLeaf, VegetationRecord,
+                                               WaterRecord)
 
 
 VEGETATION = ("objects/vegetation/grass_a.cgf", "objects/vegetation/tree_b.cgf")
@@ -169,6 +170,21 @@ class TestReadObjects(unittest.TestCase):
         cloud = record_head(12, 0) + b"\0" * 28
         data = octree_node([decal, water_bytes(), cloud, brush_bytes(1)])
         self.assertEqual([r.index for r in read_objects(data, 0)], [1])
+
+    def test_water_volumes(self):
+        lake = [(0.0, 0.0, 5.3), (8.0, 0.0, 5.0), (8.0, 6.0, 5.0)]
+        piece = [(0.0, 0.0, 7.0), (0.0, 4.0, 7.0), (9.0, 0.0, 7.0), (9.0, 4.0, 7.0)]
+        for version in (24, 25):
+            with self.subTest(version=version):
+                data = octree_node([water_volume_bytes(lake, 5.0, material=2, layer=4, flags=0x10000, version=version),
+                                    water_volume_bytes(piece, 7.0, river=True, flags=0x20000, version=version)],
+                                   version=5 if version == 25 else 4)
+                first, second = read_objects(data, 0, version=version)
+                self.assertEqual((WaterRecord, False, 4, 2, 0.5, True),
+                                 (type(first), first.river, first.layer, first.material, first.density, first.sunlit))
+                self.assertEqual([0.1, 0.2, 0.3], [round(c, 5) for c in first.colour])
+                self.assertEqual(((0.0, 0.0, 5.0), (8.0, 0.0, 5.0), (8.0, 6.0, 5.0)), first.points)  # Brought onto the surface
+                self.assertEqual((True, False, tuple(piece)), (second.river, second.sunlit, second.points))
 
     def test_children_follow_their_parent_in_mask_order(self):
         child_a = octree_node([brush_bytes(2)], children=0b10)

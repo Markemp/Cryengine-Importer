@@ -112,6 +112,10 @@ class TestReadMaterial(unittest.TestCase):
         self.assertEqual(info.specular, (0.46, 0.46, 0.46))
         self.assertEqual(info.glow, 2.0)
 
+    def test_a_colour_with_a_channel_left_blank_has_none_of_it(self):
+        """MWO's shadow_a.mtl, which Canyon Network's terrain shadow models wear."""
+        self.assertEqual((0.0, 0.5, 0.0), self.read('<Material Shader="Illum" Diffuse="0,0.5,"/>').diffuse)
+
     def test_color_multipliers_default_to_white_and_glow_to_off(self):
         info = self.read('<Material Shader="Illum"/>')
         self.assertEqual((info.diffuse, info.specular, info.glow), ((1.0, 1.0, 1.0), (1.0, 1.0, 1.0), 0.0))

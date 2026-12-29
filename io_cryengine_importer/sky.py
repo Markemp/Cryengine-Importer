@@ -88,6 +88,14 @@ def follow_hour(owner, path, values, tod, sun):
         curve.update()
 
 
+def shade(socket, colour, tod, sun):
+    """Give a colour socket colour(hour), following the sun if the level's came in."""
+    if sun is not None:
+        follow_hour(socket, "default_value", colour, tod, sun)
+    else:
+        socket.default_value = (*colour(tod.start), 1.0)
+
+
 def _table_hours(tod):
     """The hours to look the day up at: evenly, and where the sun and moon change over (all at once, in the dark)."""
     changes = np.array([hour for first, last in (tod.dawn, tod.dusk)

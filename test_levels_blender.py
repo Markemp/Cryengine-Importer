@@ -20,7 +20,7 @@ from test_instancing_blender import BlenderTestCase, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
 from test_vehicles_blender import write_vehicle
 from terrain_fixtures import (bc3_tile, brush_bytes, cover_bytes, header_bytes, kcd2_terrain_bytes, merged_sector_block as block,
-                              node_bytes, terrain_dat_bytes, vegetation_bytes)
+                              node_bytes, terrain_dat_bytes, vegetation_bytes, water_volume_bytes)
 from types import SimpleNamespace
 from unittest import mock
 
@@ -507,6 +507,24 @@ class TestImportLevelFailures(LevelTestCase):
         self.assertIn("terrain.dat", self.report.error)
 
 
+def rendered_middle(folder, eye, angle):
+    """The colour in the middle of the view straight down from eye."""
+    camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
+    camera.location = eye
+    camera.data.clip_end, camera.data.angle = 100000, angle
+    scene = bpy.context.scene
+    scene.collection.objects.link(camera)
+    scene.camera, scene.view_settings.view_transform = camera, 'Raw'
+    scene.render.resolution_x = scene.render.resolution_y = 8
+    scene.render.image_settings.file_format = 'OPEN_EXR'
+    scene.render.filepath = os.path.join(folder, "middle.exr")
+    bpy.ops.render.render(write_still=True)
+    image = bpy.data.images.load(scene.render.filepath)
+    middle = tuple(image.pixels[(4 * 8 + 4) * 4:][:3])
+    bpy.data.images.remove(image)
+    return middle
+
+
 class TestImportLevelTerrain(LevelTestCase):
     def terrain_objects(self):
         return bpy.data.collections["Terrain"].objects
@@ -688,18 +706,7 @@ class TestImportLevelTerrain(LevelTestCase):
         plane = bpy.context.object
         plane.data.transform(Matrix.Translation((50, 50, 0)) @ Matrix.Rotation(tilt, 4, 'Y'))
         plane.data.materials.append(material)
-        camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
-        camera.location = (50, 50, height)
-        camera.data.clip_end, camera.data.angle = 100000, 2 / height
-        scene = bpy.context.scene
-        scene.collection.objects.link(camera)
-        scene.camera, scene.view_settings.view_transform = camera, 'Raw'
-        scene.render.resolution_x = scene.render.resolution_y = 8
-        scene.render.image_settings.file_format = 'OPEN_EXR'
-        scene.render.filepath = os.path.join(self.game, "ground.exr")
-        bpy.ops.render.render(write_still=True)
-        image = bpy.data.images.load(scene.render.filepath)
-        middle = tuple(round(v, 1) for v in image.pixels[(4 * 8 + 4) * 4:][:3])
+        middle = tuple(round(v, 1) for v in rendered_middle(self.game, (50, 50, height), 2 / height))
         bpy.data.objects.remove(plane)
         return middle
 
@@ -773,16 +780,92 @@ def curved_leaf(x, y):
                       height_range=0.001, samples=samples)
 
 
-def region_level_terrain():
+def region_level_terrain(materials=(), water=()):
     """A 128 m level of 2 x 2 curved sectors with a rock in the first and the last."""
     quadtree = node_bytes() + b"".join(curved_leaf(x, y) for x in (0, 64) for y in (0, 64))
-    return terrain_dat_bytes(brushes=["objects/rock.cgf"], vegetation=["objects/grass.cgf"], sectors_per_side=2, ocean=-100.0, terrain=quadtree,
+    return terrain_dat_bytes(brushes=["objects/rock.cgf"], vegetation=["objects/grass.cgf"], materials=materials,
+                             sectors_per_side=2, ocean=-100.0, terrain=quadtree,
                              records=[brush_bytes(0, matrix=trs_matrix((32, 32, 0), None, None), layer=1),
-                                      brush_bytes(0, matrix=trs_matrix((96, 96, 0), None, None), layer=1)])
+                                      brush_bytes(0, matrix=trs_matrix((96, 96, 0), None, None), layer=1), *water])
 
 
 GROUND_COVER = {"terrain/merged_meshes_sectors/sector_0_0_0.dat":  # Two grass at 0-16 m, one at 96 m
                 block(0, 0, 0, 0, [(0, 0, 0, 64, 0), (32768, 32768, 0, 64, 0)]) + block(6, 6, 0, 0, [(0, 0, 0, 64, 0)])}
+
+
+def quad(x0, y0, x1, y1, z):
+    return [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]
+
+
+class TestWaterVolumes(LevelTestCase):
+    """Lakes and rivers, which terrain.dat keeps as outlines and four-cornered pieces."""
+    LAYERS = b"""<LevelData><Layers><Layer Name="main" Id="1"/><Layer Name="Lighting_AB1" Id="2"/></Layers></LevelData>"""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.game, "materials"))
+
+    def import_water(self, records, heights=HEIGHTS, holes=(), **options):
+        self.write("materials/lake.mtl", """<Material Shader="Water"><PublicParams NormalsScale="0" ReflectionScale="0"
+            FresnelBias="0" SoftIntersectionFactor="1"/></Material>""")
+        self.write("materials/river.mtl", '<Material Shader="Watervolume"><PublicParams Tilling="0.25"/></Material>')
+        self.level_pak(terrain_dat_bytes(materials=["materials/lake", "materials/river"], records=records,
+                                         terrain=terrain_leaf(heights, holes), ocean=-100.0), leveldata=self.LAYERS)
+        self.run_import(**{'mode': 'OBJECTS', 'terrain_spacing': 32, 'entities': False, **options})
+        self.assertIsNone(self.report.error)
+
+    def test_pieces_of_one_water_on_a_layer_are_one_object(self):
+        piece = lambda x: [(x, 0, 9), (x, 4, 9), (x + 8, 0, 9), (x + 8, 4, 9)]
+        self.import_water([water_volume_bytes(piece(0), 9, river=True, material=1), water_volume_bytes(piece(8), 9, river=True, material=1),
+                           water_volume_bytes(quad(0, 20, 10, 30, 12)[::-1], 12), water_volume_bytes(quad(20, 20, 30, 30, 12), 12, layer=2)])
+        layers = {c.name: c for c in self.layer("Layers").children}
+        self.assertEqual({"main": ["lake", "river"], "Lighting_AB1": ["lake.001"]},
+                         {name: sorted(o.name for o in layer.collection.objects) for name, layer in layers.items()})
+        river = bpy.data.objects["river"].data
+        self.assertEqual((2, 64.0), (len(river.polygons), sum(p.area for p in river.polygons)))
+        for name in ("lake", "river"):
+            self.assertEqual({(0, 0, 1)}, {tuple(round(c) for c in p.normal) for p in bpy.data.objects[name].data.polygons})
+        self.assertEqual({12.0}, {round(v.co.z, 3) for v in bpy.data.objects["lake"].data.vertices})
+        self.assertFalse(bpy.data.objects["lake"].visible_shadow)
+        self.assertIs(bpy.data.objects["lake"].data.materials[0], bpy.data.objects["lake.001"].data.materials[0])
+
+    def test_water_follows_the_layers_picked_and_is_counted_in_the_list(self):
+        from io_cryengine_importer.levels import layer_list
+        self.import_water([water_volume_bytes(quad(0, 0, 10, 10, 12), 12), water_volume_bytes(quad(20, 20, 30, 30, 12), 12, layer=2)],
+                          layers=["Lighting_AB1"])
+        (lake,) = [o for o in bpy.data.objects if o.name.startswith("lake")]
+        self.assertEqual(20.0, min(v.co.x for v in lake.data.vertices))
+        self.assertIn(("Lighting_AB1", 0, 1), layer_list(self.pak))
+
+    def test_only_water_reaching_into_the_region(self):
+        self.write("materials/lake.mtl", '<Material Shader="Water"/>')
+        self.level_pak(region_level_terrain(materials=["materials/lake"], water=[
+            water_volume_bytes(quad(0, 0, 10, 10, 12), 12), water_volume_bytes(quad(50, 50, 80, 80, 12), 12)]))
+        self.run_import(mode='OBJECTS', terrain_spacing=32, region_centre=(100, 100), region_radius=10)
+        (lake,) = [o for o in bpy.data.objects if o.name.startswith("lake")]
+        self.assertEqual([50.0, 80.0], [f(v.co.x for v in lake.data.vertices) for f in (min, max)])
+
+    def seen_from_above(self, density=0.5, ground=8.0, holes=()):
+        """What a lake at 12 m over flat red ground shows from straight above: its own colour is blue."""
+        self.import_water([water_volume_bytes(quad(0, 0, 64, 64, 12), 12, colour=(0, 0, 1), density=density)], heights=[[ground] * 3] * 3, holes=holes)
+        (terrain,) = [o for o in bpy.data.objects if o.name == "Terrain"]
+        red = bpy.data.materials.new("Red")
+        red.use_nodes = True
+        red.node_tree.nodes.clear()
+        glow, output = (red.node_tree.nodes.new(kind) for kind in ('ShaderNodeEmission', 'ShaderNodeOutputMaterial'))
+        glow.inputs[0].default_value = (1, 0, 0, 1)
+        red.node_tree.links.new(glow.outputs[0], output.inputs[0])
+        terrain.data.materials[0] = red
+        return rendered_middle(self.game, (16, 16, 60), 0.01)
+
+    def test_the_bottom_shows_by_the_depth_and_murkiness(self):
+        for name, clarity, options in (("4 m deep", 0.25, {}), ("clearer", 2 ** -0.4, {'density': 0.1}),
+                                       ("shallower", 2 ** -0.5, {'ground': 11.0})):
+            with self.subTest(name):
+                self.setUp()
+                red, _, blue = self.seen_from_above(**options)
+                self.assertAlmostEqual(clarity, red, delta=0.05)
+                self.assertAlmostEqual(1 - clarity, blue, delta=0.05)
 
 
 class TestGroundCover(LevelTestCase):

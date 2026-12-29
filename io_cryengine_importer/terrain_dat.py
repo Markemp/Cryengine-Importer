@@ -187,9 +187,25 @@ class VegetationRecord:
     angle: int       # Raw byte; rotation about Z, assumed angle / 255 * 360 degrees (not verified)
 
 
+RIVER = 3                             # A water volume's type (2 a lake), its low 16 bits
+NOT_SUNLIT = 1 << 17                  # Bit 16 only says there is no fog for a camera underneath
+
+
+@dataclass(frozen=True)
+class WaterRecord:
+    river: bool      # points are a river piece's four corners (0-1 one end, 2-3 the other), else a lake's outline
+    layer: int
+    bounds: tuple
+    material: int    # Into TerrainTables.materials
+    colour: tuple    # Linear; what the water fades to with depth
+    density: float   # How murky: 2 ** -(density * metres) of what lies behind is seen
+    sunlit: bool     # Its colour takes the sun's
+    points: tuple    # (x, y, z), on the surface
+
+
 def read_objects(data, offset, version=24):
-    """Brush and vegetation records from the object octree at offset, in file order.
-    Decals, water volumes, roads, clouds, light shapes, voxels and merged meshes are skipped.
+    """Brush, vegetation and water volume records from the object octree at offset, in file order.
+    Decals, roads, clouds, light shapes, voxels and merged meshes are skipped.
     Empty for a version whose objects aren't decoded (see OBJECT_VERSIONS)."""
     records = []
     if version in _LAYOUTS and version not in OBJECT_VERSIONS:
@@ -244,7 +260,23 @@ def _read_record(data, offset, layout):
     if kind == VEGETATION:
         x, y, z, scale, _brightness, angle = struct.unpack_from("<4f2B", data, fields)
         return VegetationRecord(index, layer, tuple(bounds), (x, y, z), scale, angle)
+    if kind == WATER:
+        return _read_water(data, offset, layer, tuple(bounds), layout)
     return None
+
+
+def _read_water(data, offset, layer, bounds, layout):
+    """Its points are brought straight up or down onto its plane, as the engine does. None for what
+    the engine doesn't draw either: no area, or a surface standing upright."""
+    head, first, _ = layout.water
+    kind, _, material, density, *colour, nx, ny, nz, d = struct.unpack_from("<IQi8f", data, offset + layout.fields)
+    (count,) = struct.unpack_from("<i", data, offset + first)
+    river = kind & 0xFFFF == RIVER
+    if nz <= 1e-4 or (count != 4 if river else count < 3):
+        return None
+    points = tuple((x, y, -(d + nx * x + ny * y) / nz)
+                   for x, y, _ in struct.iter_unpack("<3f", data[offset + head:offset + head + 12 * count]))
+    return WaterRecord(river, layer, bounds, material, tuple(colour), density, not kind & NOT_SUNLIT, points)
 
 
 def _pad4(n):

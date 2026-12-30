@@ -1,5 +1,5 @@
 """Star Citizen object containers for tests: .socpak zips like the game's and .soc files with
-brush and instance records. No bpy."""
+brush and decal records. No bpy."""
 
 import struct
 import zipfile
@@ -31,10 +31,11 @@ def brush_record(index, matrix, tail=b"\0" * 32):
             + struct.pack("<12d", *matrix) + bytes(16) + tail)
 
 
-def instance_record(index, quat, position, scale, tail=b"\0" * 8):
-    """An instance: lead 16, bounding box, model index, rotation (x, y, z, w), position and uniform scale."""
-    return (struct.pack("<I", 16) + BOX + struct.pack("<I4sHH", 0, bytes(4), index, 0x6464)
-            + struct.pack("<8d", *quat, *position, scale) + tail)
+def decal_record(material, quat, position, radius, depth=126, priority=16):
+    """A decal: lead 16, bounding box, rotation (x, y, z, w), position and radius, then its material's index,
+    a flag, its depth (a byte: 126 is 0.5) and its priority."""
+    return (struct.pack("<I", 16) + BOX + struct.pack("<I4sHH", 0, bytes(4), 0, 0x6464)
+            + struct.pack("<8d", *quat, *position, radius) + struct.pack("<HBBI", material, 0, depth, priority))
 
 
 def soc_file(models, records, materials=(), palettes=(), entities=None):

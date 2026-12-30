@@ -917,7 +917,7 @@ def sc_ship_names(path):
 
 
 def import_socpak(context, *, use_dds=True, use_tif=False, auto_save_file=True, convert_models=True,
-                  child_containers=True, lights=True, path):
+                  child_containers=True, lights=True, decals=True, path):
     """Import a Star Citizen object container (.socpak) on its own, with the containers it places
     if child_containers. Entities get their class's model from the game folder's Game2.dcb."""
     report = ImportReport()
@@ -939,7 +939,7 @@ def import_socpak(context, *, use_dds=True, use_tif=False, auto_save_file=True, 
         converter = (converter_command(context, report, minimum=cry_converter.SC_MINIMUM_VERSION,
                                        purpose="convert Star Citizen models") if convert_models else None)
         name = sc_containers.import_socpak(path, basedir, report, dcb=dcb, converter=converter,
-                                           children=child_containers, lights=lights)
+                                           children=child_containers, lights=lights, decals=decals)
     finally:
         if dcb is not None:
             dcb.close()
@@ -949,9 +949,9 @@ def import_socpak(context, *, use_dds=True, use_tif=False, auto_save_file=True, 
 
 
 def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True, convert_models=True, interiors=True,
-                   lights=True, path, ship):
+                   lights=True, decals=True, path, ship):
     """Import a Star Citizen ship or ground vehicle with its default loadout, and its object
-    containers if interiors (with their lights if lights). path is the game's Game2.dcb, in its Data folder (the game folder)."""
+    containers if interiors (with their lights if lights and decals if decals). path is the game's Game2.dcb, in its Data folder (the game folder)."""
     report = ImportReport()
     try:
         dcb = dataforge.open_dataforge(path)
@@ -966,7 +966,7 @@ def import_sc_ship(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         converter = (converter_command(context, report, minimum=cry_converter.SC_MINIMUM_VERSION,
                                        purpose="convert Star Citizen models") if convert_models else None)
         name = sc_ship_import.import_ship(dcb, ship, basedir, report, converter=converter, interiors=interiors,
-                                            lights=lights)
+                                            lights=lights, decals=decals)
         model = sc_entities.entity_model(dcb, ship) if name else None
     if auto_save_file and model and not bpy.path.abspath("//"):
         blend_path = os.path.join(basedir, os.path.dirname(model.geometry), name + ".blend")

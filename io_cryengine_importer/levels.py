@@ -223,7 +223,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                 report.add_imported(placement.name)
     if projected:  # On what is there by now
         bpy.context.view_layer.update()
-        level_decals.add_decals(projected, grids[0] if grids is not None else [], set(root.all_objects) - ground, lambda layer: layer_part(layer, "Decals"), report)
+        still = {o for o in root.all_objects if o.parent is None or o.parent.type != 'ARMATURE'}  # Not characters and vehicles
+        level_decals.add_decals(projected, grids[0] if grids is not None else [], still - ground, lambda layer: layer_part(layer, "Decals"), report)
     skipped = set(map(id, missing))
     for _, kind_placements in targets.values():
         for placement in kind_placements:

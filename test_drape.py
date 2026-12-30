@@ -112,6 +112,7 @@ class TestWrap(unittest.TestCase):
         self.assertIsNone(wrap(np.zeros(3), self.AXES[:, [1, 0, 2]] * [1, 1, -1], self.ground()))
         self.assertIsNotNone(wrap(np.zeros(3), self.AXES, self.ground(tilt=1)))
         self.assertIsNone(wrap(np.zeros(3), self.AXES, self.ground(tilt=1.6)))  # Past where the game's fade ends
+        self.assertIsNotNone(wrap(np.zeros(3), self.AXES, self.ground(tilt=1.6), facing=0.1))  # A Star Citizen decal's own
 
     def test_the_grounds_faces_under_a_box(self):
         x, y = np.meshgrid(np.arange(9), np.arange(9), indexing="ij")

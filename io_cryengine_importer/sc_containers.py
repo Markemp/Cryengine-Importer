@@ -3,18 +3,22 @@
 A container's brushes go in its collection, as Geometry Nodes instances or as objects; the
 entities it places (doors, seats, props) in an "Entities" child collection, as instances too
 except an entity whose class has items of its own (a cabinet's extinguisher), which comes in as
-objects carrying them; its lights in a "Lights" child collection (see sc_lights).
+objects carrying them; its lights in a "Lights" child collection (see sc_lights); its decals
+(rust, puddles, markings) in a "Decals" one, once everything they can land on is there (see decals).
 
 A .socpak imported on its own (import_socpak) comes in under an empty named after it, with its
 child containers in nested collections, as objects or, past placements.INSTANCES_THRESHOLD, instances.
 """
 
+import collections  # the standard library's: the add-on's own is .collections
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import bpy
+import mathutils
+import numpy as np
 
-from . import instancing, placements, sc_animations, sc_entities, sc_items, sc_lights, socpak, utilities
+from . import decals as image_decals, instancing, placements, sc_animations, sc_entities, sc_items, sc_lights, socpak, utilities
 from .collections import _find_layer_collection
 from .placements import Placement
 from .prefabs import override_mtl_path
@@ -37,12 +41,13 @@ class Entity:
 
 @dataclass
 class Container:
-    """What a .socpak holds: brushes, entities that show a model, lights and child containers."""
+    """What a .socpak holds: brushes, entities that show a model, lights, child containers and decals."""
     file: str
     brushes: list
     entities: list
     lights: list
     children: list
+    decals: list
 
     def models(self):
         """The game paths of every model it places, its entities' items' included."""
@@ -57,7 +62,7 @@ class Container:
                                                            e.items).items()}
 
 
-def read_container(dcb, path, file, lights=True, classes=None):
+def read_container(dcb, path, file, lights=True, classes=None, decals=True):
     """The Container at path (file: its game path). Entity classes come from the DataForge
     database dcb (None: only entities naming their own model, without items); classes caches
     them across calls. Entities with no model (sounds, rooms, shapes: most of them) are left out.
@@ -78,9 +83,11 @@ def read_container(dcb, path, file, lights=True, classes=None):
         geometry = entity.geometry or (model.geometry if model else "")
         if geometry:
             entities.append(Entity(entity, geometry, model.material if model else "", items))
-    return Container(file, [b for data in socs for b in socpak.soc_brushes(data)], entities,
+    objects = [socpak.soc_objects(data) for data in socs]
+    return Container(file, [b for brushes, _ in objects for b in brushes], entities,
                      [light for data in socs for light in socpak.soc_lights(data)] if lights else [],
-                     socpak.container_children(own_xml) if own_xml else [])
+                     socpak.container_children(own_xml) if own_xml else [],
+                     [d for _, found in objects for d in found] if decals else [])
 
 
 class Prototypes:
@@ -182,13 +189,41 @@ def place_container(dcb, container, collection, where, parent, prototypes, based
     return count, len(container.lights)
 
 
-def import_socpak(path, basedir, report, dcb=None, converter=None, children=True, lights=True):
+def add_decals(placed, objects, report):
+    """The decals of placed, [(Container, its collection, its world matrix, parent(obj))], each container's in a
+    "Decals" child collection: copies of what they cover among objects, whichever container that is in. They
+    stay off what moves (doors, elevators)."""
+    found = [(at, decal) for at, (container, *_) in enumerate(placed) for decal in container.decals]
+    groups = collections.defaultdict(list)
+    for (at, decal), lift in zip(found, image_decals.stacked([d.priority for _, d in found])):
+        where = np.array(placed[at][2])
+        axes = where[:3, :3] @ np.reshape(decal.axes, (3, 3))
+        moved = replace(decal, position=tuple(where[:3, :3] @ decal.position + where[:3, 3]), axes=tuple(axes.ravel()))
+        groups[at, decal.material, True].append((moved, lift))
+    targets = {}
+
+    def collection_for(at):
+        if at not in targets:
+            targets[at] = bpy.data.collections.new(f"{placed[at][1].name} Decals")
+            placed[at][1].children.link(targets[at])
+        return targets[at]
+
+    if groups:
+        bpy.context.view_layer.update()
+        # A door's armature hangs on something; a ship's own doesn't, and its hull takes decals
+        still = {o for o in objects if o.parent is None or o.parent.parent is None or sc_animations.CLIPS_PROPERTY not in o.parent}
+        for at, obj in image_decals.add_decals(groups, [], still, collection_for, report):
+            placed[at][3](obj)
+            obj.matrix_world = mathutils.Matrix()
+
+
+def import_socpak(path, basedir, report, dcb=None, converter=None, children=True, lights=True, decals=True):
     """Import the .socpak at path (under the game folder basedir) and, if children, the containers
     it places, recursively. dcb (the DataForge database, or None) gives entities their class's model
     and items. converter (a command list) first converts the models whose .usda is missing or
     outdated. Returns the root empty's name."""
     tree = _read_tree(dcb, path, os.path.relpath(path, basedir).replace("\\", "/"), basedir, report, children,
-                      lights)
+                      lights, decals)
     models = {m for container, _, _ in tree for m in container.models()}
     mtls = {m: mtl for container, _, _ in tree for m, mtl in container.materials().items()}
     sc_items.convert_models(basedir, sorted(models), mtls, converter, report)
@@ -201,32 +236,34 @@ def import_socpak(path, basedir, report, dcb=None, converter=None, children=True
     count = sum(len(c.brushes) + sum(not e.is_object() for e in c.entities) for c, _, _ in tree)
     instances = placements.use_instances('AUTO', count)
     prototypes = Prototypes(root, basedir, report)
-    collections = {-1: None}
+    made, placed_containers = {-1: None}, []
     for index, (container, matrix, parent_index) in enumerate(tree):
         if parent_index < 0:
             collection = root
         else:
             collection = bpy.data.collections.new(os.path.splitext(os.path.basename(container.file))[0])
-            collections[parent_index].children.link(collection)
-        collections[index] = collection
+            made[parent_index].children.link(collection)
+        made[index] = collection
+        placed_containers.append((container, collection, instancing.to_matrix(matrix), lambda obj: setattr(obj, "parent", host)))
         placed, lit = place_container(dcb, container, collection, instancing.to_matrix(matrix),
                                       lambda obj: setattr(obj, "parent", host), prototypes, basedir, report, instances,
                                       converter)
         if lit:
             host[sc_lights.STATE_PROPERTY] = "default"
         report.add_imported(f"{collection.name} ({placed} objects, {lit} lights)")
+    add_decals(placed_containers, set(root.all_objects), report)
     prototypes.report_missing()
     if any(sc_animations.CLIPS_PROPERTY in o for o in host.children_recursive):
         host[sc_animations.CLIPS_PROPERTY] = []  # Its parts are its animated models' (the ship panel lists them)
     return host.name
 
 
-def _read_tree(dcb, path, file, basedir, report, children, lights):
+def _read_tree(dcb, path, file, basedir, report, children, lights, decals):
     """[(Container, 3x4 matrix in the root's space, parent's index or -1)], parents first."""
     tree, classes, pending = [], {}, [(path, file, placements.IDENTITY, -1)]
     while pending:
         path, file, matrix, parent = pending.pop(0)
-        container = read_container(dcb, path, file, lights, classes)
+        container = read_container(dcb, path, file, lights, classes, decals)
         tree.append((container, matrix, parent))
         for child in container.children if children else ():
             child_path = utilities.find_file(basedir, child.file)

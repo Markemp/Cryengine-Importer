@@ -18,11 +18,9 @@ LOCAL_HEADER_SIZE = 30
 INCLUDED_OBJECTS = 0x10
 ENTITIES = 0x4
 NAME_SLOT = 256
-# Instance records (quaternion, position, uniform scale) carry no model index (always 0) and their
-# boxes never fit the first model: what they place is unknown, so they are only stepped over.
-BRUSH, INSTANCE = 1, 16
-# A record's fixed part; a tail of varying, undecoded length follows it.
-RECORD_CORE = {BRUSH: 176, INSTANCE: 128}
+BRUSH, DECAL = 1, 16
+# A record's fixed part; a brush's is followed by a tail of varying, undecoded length.
+RECORD_CORE = {BRUSH: 176, DECAL: 136}
 LIMIT = 1e7  # metres; anything larger is not a placement
 
 
@@ -69,6 +67,16 @@ class Brush:
     """A model placed in a container: game path and 3x4 matrix (rows of rotation/scale, translation last)."""
     model: str
     matrix: tuple
+
+
+@dataclass(frozen=True)
+class SocDecal:
+    """An image projected onto whatever lies in its box: its .mtl's game path (no extension), its middle, its right,
+    up and front half sizes as a 3x3 matrix's columns (by rows), and its priority (the higher is drawn over the lower)."""
+    material: str
+    position: tuple
+    axes: tuple
+    priority: int
 
 
 @dataclass(frozen=True)
@@ -127,11 +135,11 @@ def container_children(xml):
             for c in root.findall("ChildObjectContainers/Child") if c.get("name")]
 
 
-def soc_brushes(data):
-    """The brushes and instances in a .soc's IncludedObjects chunk. Records carry a tail whose
-    length varies and isn't decoded, so after each one the walk moves on to the next valid record."""
+def soc_objects(data):
+    """(brushes, decals) in a .soc's IncludedObjects chunk. Brushes carry a tail whose
+    length varies and isn't decoded, so after each record the walk moves on to the next valid one."""
     chunk = _chunk(data, INCLUDED_OBJECTS)
-    return _included_objects(data, chunk[0]) if chunk else []
+    return _included_objects(data, chunk[0]) if chunk else ([], [])
 
 
 def soc_entities(data):
@@ -249,21 +257,24 @@ def _included_objects(data, at):
     models = _names(data, at + 8, model_count)
     at += 8 + model_count * NAME_SLOT
     materials, palettes = struct.unpack_from("<HH", data, at)
+    decal_materials = _names(data, at + 4, materials)
     at += 4 + (materials + palettes) * NAME_SLOT + 28  # material and tint palette names, then 7 unknown words
     length, = struct.unpack_from("<I", data, at)
     at += 4
     end = at + length
-    brushes = []
+    brushes, decals = [], []
     while at < end:
         found = _record(data, at, end, model_count)
         if found is None:
             at += 4
             continue
-        kind, index, matrix = found
+        kind, index, placed = found
         if kind == BRUSH:
-            brushes.append(Brush(game_path(models[index]), matrix))
+            brushes.append(Brush(game_path(models[index]), placed))
+        elif index < materials:
+            decals.append(SocDecal(game_path(decal_materials[index]), *placed))
         at += RECORD_CORE[kind]
-    return brushes
+    return brushes, decals
 
 
 def _sane(values):
@@ -271,7 +282,8 @@ def _sane(values):
 
 
 def _record(data, at, end, model_count):
-    """(kind, model index, matrix; None for an instance) if a plausible record starts here, else None."""
+    """(kind, model index, matrix), or (kind, material index, (position, axes, priority)) for a decal, if a
+    plausible record starts here, else None."""
     if at + 4 > end:
         return None
     kind, = struct.unpack_from("<I", data, at)
@@ -280,10 +292,10 @@ def _record(data, at, end, model_count):
     box = struct.unpack_from("<6d", data, at + 4)
     if not _sane(box) or not any(box) or any(box[i] > box[i + 3] for i in range(3)):
         return None
-    index, = struct.unpack_from("<H", data, at + 60)
-    if index >= model_count:
-        return None
     if kind == BRUSH:
+        index, = struct.unpack_from("<H", data, at + 60)
+        if index >= model_count:
+            return None
         matrix = struct.unpack_from("<12d", data, at + 64)
         if not _sane(matrix):
             return None
@@ -294,7 +306,11 @@ def _record(data, at, end, model_count):
     values = struct.unpack_from("<8d", data, at + 64)
     if not _sane(values):
         return None
-    x, y, z, w, px, py, pz, scale = values
-    if abs(math.sqrt(x * x + y * y + z * z + w * w) - 1) > 1e-3 or not 1e-4 < scale < 1e4:
+    x, y, z, w, *position, radius = values
+    if abs(math.sqrt(x * x + y * y + z * z + w * w) - 1) > 1e-3 or not 1e-4 < radius < 1e4:
         return None
-    return kind, index, None
+    index, _, depth, priority = struct.unpack_from("<HBBI", data, at + 128)
+    turned = trs_matrix(None, (w, x, y, z), None)
+    # The depth byte spans 0.01 to 1 (23, 48, 74, 100 and 126, the usual ones, are 0.1 to 0.5) of the radius
+    halves = radius, radius, radius * (0.01 + 0.99 * depth / 255)
+    return kind, index, (tuple(position), tuple(turned[4 * row + column] * halves[column] for row in range(3) for column in range(3)), priority)

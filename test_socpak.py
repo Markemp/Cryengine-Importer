@@ -29,9 +29,9 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 from io_cryengine_importer.socpak import (LightState, SocChild, container_children, extract_meshes, read_socpak, SocEntity,
-                                          soc_brushes, soc_entities, soc_lights)
+                                          soc_entities, soc_lights, soc_objects)
 
-from socpak_fixtures import (IDENTITY, LIGHT_GROUP, LONE_LIGHT, OFF, brush_record, entities, instance_record, light_xml,
+from socpak_fixtures import (IDENTITY, LIGHT_GROUP, LONE_LIGHT, OFF, brush_record, decal_record, entities, light_xml,
                              soc_file, write_socpak)
 
 
@@ -102,7 +102,7 @@ class SocBrushesTests(unittest.TestCase):
         moved = (0, -1, 0, 5, 1, 0, 0, 6, 0, 0, 1, 7)
         data = soc_file(["objects/a.cgf", "objects/b.cgf"], [brush_record(1, moved), brush_record(0, IDENTITY)],
                         materials=["objects/a.mtl"], palettes=["Libs/Foundry/Records/TintPalettes/default"])
-        brushes = soc_brushes(data)
+        brushes, _ = soc_objects(data)
         self.assertEqual(["objects/b.cgf", "objects/a.cgf"], [b.model for b in brushes])
         self.assertEqual(moved, brushes[0].matrix)
 
@@ -110,20 +110,29 @@ class SocBrushesTests(unittest.TestCase):
         data = soc_file(["a.cgf", "b.cgf"], [brush_record(0, IDENTITY, tail=b"\0" * 16),
                                              brush_record(1, IDENTITY, tail=b"\x08\0\xff\xff" + bytes(40)),
                                              brush_record(0, IDENTITY, tail=b"")])
-        self.assertEqual(["a.cgf", "b.cgf", "a.cgf"], [b.model for b in soc_brushes(data)])
+        self.assertEqual(["a.cgf", "b.cgf", "a.cgf"], [b.model for b in soc_objects(data)[0]])
 
-    def test_instance_records_are_stepped_over_not_placed(self):
-        # Kind-16 records carry no model index (always 0, in every container sampled) and their
-        # boxes never fit the first model: placing it gave hangars stray copies of their first model.
-        half = math.sqrt(0.5)
-        data = soc_file(["certificate.cgf", "wall.cgf"], [brush_record(1, IDENTITY),
-                                                          instance_record(0, (0, 0, half, half), (1, 2, 3), 2.0),
-                                                          brush_record(0, IDENTITY)])
-        self.assertEqual(["wall.cgf", "certificate.cgf"], [b.model for b in soc_brushes(data)])
+    def test_a_decal_has_its_material_and_box(self):
+        half = math.sqrt(0.5)  # A quarter turn about x: it faces -y
+        data = soc_file(["certificate.cgf", "wall.cgf"], [
+            brush_record(1, IDENTITY), decal_record(1, (half, 0, 0, half), (1, 2, 3), 2.0, depth=255, priority=20),
+            decal_record(0, (0, 0, 0, 1), (4, 5, 6), 1.0), brush_record(0, IDENTITY)],
+            materials=["materials/decals/rust", "data/materials/decals/oil"])
+        brushes, (oil, rust) = soc_objects(data)
+        self.assertEqual(["wall.cgf", "certificate.cgf"], [b.model for b in brushes])
+        self.assertEqual(("materials/decals/oil", (1, 2, 3), 20), (oil.material, oil.position, oil.priority))
+        for expected, value in zip((2, 0, 0, 0, 0, -2, 0, 2, 0), oil.axes):
+            self.assertAlmostEqual(expected, value, places=6)
+        self.assertEqual("materials/decals/rust", rust.material)
+        self.assertAlmostEqual(0.5, rust.axes[8], places=2)  # Half as deep as it is wide
+
+    def test_a_decal_naming_no_material_is_left_out(self):
+        data = soc_file(["wall.cgf"], [decal_record(3, (0, 0, 0, 1), (0, 0, 0), 1.0), brush_record(0, IDENTITY)], materials=["a"])
+        self.assertEqual((1, []), (len(soc_objects(data)[0]), soc_objects(data)[1]))
 
     def test_a_soc_without_brushes_has_none(self):
         data = struct.pack("<4sIII", b"CrCh", 0x746, 0, 16)
-        self.assertEqual([], soc_brushes(data))
+        self.assertEqual(([], []), soc_objects(data))
 
 
 GEOM_ENTITY = """<Entity Name="notebook-002" Pos="1,2,3" Rotate="0.70710678,0,0,0.70710678" Scale="2,2,2"
@@ -163,11 +172,11 @@ class SocEntitiesTests(unittest.TestCase):
         xml = GEOM_ENTITY.replace("objects/props/notebook.cgf", "data/Data/objects/props/notebook.cgf")
         notebook, = soc_entities(soc_file([], [], entities=entities(xml)))
         self.assertEqual("objects/props/notebook.cgf", notebook.geometry)
-        brush, = soc_brushes(soc_file(["Data/objects/a.cgf"], [brush_record(0, IDENTITY)]))
+        (brush,), _ = soc_objects(soc_file(["Data/objects/a.cgf"], [brush_record(0, IDENTITY)]))
         self.assertEqual("objects/a.cgf", brush.model)
 
     def test_a_designer_brushs_doubled_slash_is_collapsed(self):
-        brush, = soc_brushes(soc_file(["ObjectContainers/PU/hangar//Brush/designer_72.cgf"], [brush_record(0, IDENTITY)]))
+        (brush,), _ = soc_objects(soc_file(["ObjectContainers/PU/hangar//Brush/designer_72.cgf"], [brush_record(0, IDENTITY)]))
         self.assertEqual("ObjectContainers/PU/hangar/Brush/designer_72.cgf", brush.model)
 
     def test_only_top_level_entities_count(self):

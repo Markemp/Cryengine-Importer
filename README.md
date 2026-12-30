@@ -1,8 +1,8 @@
 # Cryengine Importer
 
-Cryengine Importer is a Blender add-on that brings Cryengine game assets into Blender: single models, prefabs, whole levels, characters, MechWarrior Online mechs and Star Citizen ships, with their materials, skeletons and animations. It reads the USD (`.usda`) files written by [Cryengine Converter](https://github.com/Markemp/Cryengine-Converter), and most importers run the converter for you.
+Cryengine Importer is a Blender add-on that brings Cryengine game assets into Blender: single models, prefabs, whole levels, characters, MechWarrior Online mechs, Star Citizen ships and Crysis 3 vehicles, with their materials, skeletons and animations. It reads the USD (`.usda`) files written by [Cryengine Converter](https://github.com/Markemp/Cryengine-Converter), and most importers run the converter for you.
 
-It was built and tested on MechWarrior Online, Kingdom Come: Deliverance II and Star Citizen; other Cryengine games mostly work for models, prefabs and levels.
+It was built and tested on MechWarrior Online, Kingdom Come: Deliverance II, Star Citizen and Crysis 3 Remastered; other Cryengine games mostly work for models, prefabs and levels.
 
 **Version 4.0 needs Blender 5.0 or newer.** Blender 5 removed Collada, so 4.0 moved from Collada (`.dae`) to USD. For Blender 4.x, use the 3.1 release of the add-on with Collada output from the converter.
 
@@ -51,6 +51,13 @@ It also imports a Star Citizen object container (`.socpak`: hangars, stations, s
 - **Lights** brings in its lights, switchable between normal and emergency in the *Star Citizen Ship* panel.
 - Animated parts (doors, elevators) come in with their clips, switchable in the same panel.
 
+For a Crysis 3 vehicle on its own, pick its script in `Scripts/Entities/Vehicles/Implementations/Xml`. The vehicles that levels and prefabs place come in the same way: rigged, with their lights off. With one selected, the **Vehicle** panel (3D view sidebar, Cryengine tab) has:
+
+- **Lights**: a switch for each group (Headlights, Brake, Reverse, Warning).
+- **Steer** and **Distance**, which rolls the wheels, a **Suspension** slider for each wheel, and **Yaw** and **Pitch** for each turret, within the game's limits. They can all be keyframed.
+
+The vehicle's own clips (helicopter rotors, alien gunship wings) come in as actions, and its paints are in the *Material Sets* panel.
+
 **Convert Models** converts missing or outdated models first.
 
 ### Mech (`.cdf`, MechWarrior Online)
@@ -79,6 +86,8 @@ Imports a level's brushes, vegetation, entities and terrain from `Levels/<level>
 - **Kingdom Come: Deliverance 2** levels bring in their terrain only: their objects aren't read yet.
 - **Region Radius** imports only what lies near a centre point (the 3D cursor by default), so you can bring in part of a large map.
 - **Entities** adds the mission's models and lights. After you pick the `level.pak`, a second dialog lists the level's layers (nested as the level nests them, with how many objects each places): tick the ones to import. Only `main` is ticked at first; a level with no `main` layer (Crysis 3) imports no brushes or entities until you tick at least one. Each layer comes in as a collection under *Layers* holding its brushes, entities and lights, so you can switch it off in the outliner. To add a layer later, import the level again with just that layer.
+- **Characters** brings in the soldiers, aliens, animals and cutscene actors the level places, with their skeletons; Crysis 3's soldiers hold their weapons. They take a long time to load (60 to 120 in most Crysis 3 levels), so turn it off if you don't need them.
+- **Ground Cover** brings in Crysis 3's grass and flowers as instances, in a *Ground Cover* collection that starts hidden.
 - **Convert Models** converts missing or outdated models first, including the brushes stored inside `level.pak` (they're extracted next to it).
 
 Collision proxies, terrain shadow casters and other never-drawn helpers go into the excluded *Hidden In Game* collection, destroyed versions of destructibles into *Destroyed*, and vegetation starts hidden. Models that have no `.usda` show up as outlined boxes in *<level> Missing*, which renders leave out.

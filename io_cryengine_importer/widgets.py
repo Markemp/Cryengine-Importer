@@ -32,8 +32,8 @@ def create_widget(armature, bone_name, bone_transform_name=None):
         if wgts_obj:
             obj.parent = wgts_obj
             
-        # Link to collection
-        widget_collection = bpy.data.collections.get(constants.WIDGETS_COLLECTION)
+        # Link to collection: a mech's own Widgets, else the scene's (characters' rigs)
+        widget_collection = collections.mech_part(armature, constants.WIDGETS_COLLECTION) or bpy.data.collections.get(constants.WIDGETS_COLLECTION)
         if not widget_collection:
             widget_collection = bpy.data.collections.new(constants.WIDGETS_COLLECTION)
             bpy.context.scene.collection.children.link(widget_collection)

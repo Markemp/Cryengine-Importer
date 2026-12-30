@@ -45,7 +45,7 @@ from . import material_sets
 from . import cast, cutscenes, human_rig
 from . import materials, unsplitter
 from .import_report import ImportReport
-from .placements import descendants
+from .placements import chosen_by_default, descendants
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
@@ -576,7 +576,7 @@ class LevelImporter(LevelOptions, bpy.types.Operator, ImportHelper):
         if self.layers:
             return self.import_level(context, [name for name in self.layers.split(";") if name])
         if bpy.app.background:  # A script naming no layers: the dialog's default
-            return self.import_level(context, [MAIN_LAYER])
+            return self.import_level(context, chosen_by_default(Cryengine_Importer.levels.layer_list(self.filepath), MAIN_LAYER))
         try:
             return bpy.ops.import_scene.cryengine_level_layers('INVOKE_DEFAULT', filepath=self.filepath,
                                                                **self.level_options())
@@ -619,7 +619,7 @@ class CRYENGINE_UL_level_layers(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row()
         row.separator(factor=2.0 * item.depth)
-        row.prop(item, "chosen", text=f"{item.name} ({item.count})")
+        row.prop(item, "chosen", text=f"{item.name.rsplit('/', 1)[-1]} ({item.count})")  # KCD2's are paths
 
 
 class LevelLayerPicker(LevelOptions, bpy.types.Operator):

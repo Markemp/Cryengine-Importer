@@ -135,8 +135,18 @@ def descendants(depths, index):
     return result
 
 
+def chosen_by_default(rows, main):
+    """The names of layer_rows' rows the dialog starts with: the main layer (any case) and those under it."""
+    chosen = set()
+    for index, (name, _, _) in enumerate(rows):
+        if name.lower() == main:
+            chosen |= {index, *descendants([depth for _, depth, _ in rows], index)}
+    return [rows[index][0] for index in sorted(chosen)]
+
+
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
-EDITOR_CLASSES = {"GhostDummy"}  # Entities only the editor draws (KCD2's NPC pose mannequins)
+EDITOR_CLASSES = {"GhostDummy", "InteractionTrigger", "ActionTrigger"}  # Entities only the editor draws (KCD2's NPC pose mannequins, boxes to act in)
+EDITOR_MODELS = "objects/special/"  # Its stand-ins for what has no model: boxes, spheres
 
 
 def region_square(centre, radius, header):
@@ -225,7 +235,8 @@ def flatten(objects):
     placements, others = [], []
     for obj, enclosing, groups in entries:
         matrix = world(obj, enclosing)
-        hidden = obj.hidden_in_game or obj.entity_class in EDITOR_CLASSES
+        hidden = (obj.hidden_in_game or obj.entity_class in EDITOR_CLASSES
+                  or (obj.geometry_path or "").replace("\\", "/").lower().startswith(EDITOR_MODELS))
         if obj.geometry_path:
             placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
                                         kind="brush" if obj.type == "Brush" else "entity",

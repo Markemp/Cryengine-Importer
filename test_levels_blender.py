@@ -735,7 +735,6 @@ class TestImportLevelTerrain(LevelTestCase):
         z = sorted({round(v.co.z, 2) for v in self.terrain_objects()["Terrain"].data.vertices})
         self.assertEqual((2.0, 5.0), (z[0], z[-1]))
         self.assertIsNone(self.report.error)
-        self.assertIn("aren't read yet", " ".join(self.report.warnings))
         (material,) = self.terrain_objects()["Terrain"].data.materials
         (layer,) = [n for n in material.node_tree.nodes if n.label == "mud"]
         self.assertEqual(150, layer.inputs["Fade"].default_value)  # Its SecondPassDistance, 1.5
@@ -1113,11 +1112,13 @@ class TestKcd2Objects(LevelTestCase):
                 ("fort", [], [("gate", [model_bytes(0, trs_matrix((50, 2, 3), None, None))], [])])]),
             ("vegetation_0", [plant_bytes(0, 1, 1), plant_bytes(1, 2, 2), plant_bytes(1, 3, 3)], []))
 
-    def write_level(self, *groups):
+    def write_level(self, *groups, layers=()):
+        """layers: {file name: its entities' XML}, as the game keeps them beside the mission."""
         tree, data = hlods_bytes(("root", [], groups))
+        files = {f"layers/{name}.xml": f"<Objects>{entities}</Objects>" for name, entities in dict(layers).items()}
         self.level_pak(kcd2_terrain_bytes([(0, 0)] * 4, b"\x00", vegetation=["objects/grass.cgf", "objects/natural/vegetation/leaves/leaves_a.cgf"],
                                           brushes=["objects/rock.cgf"]),
-                       extra={"terrain/hlods.xml": tree, "terrain/hlods.dat": data}, mission="<Mission><Objects/></Mission>")
+                       extra={"terrain/hlods.xml": tree, "terrain/hlods.dat": data, **files}, mission="<Mission><Objects/></Mission>")
 
     def test_models_come_in_by_the_games_groups(self):
         self.run_import(mode='OBJECTS', terrain_spacing=32, layers=["main"])  # What a script naming no layers gets
@@ -1138,6 +1139,72 @@ class TestKcd2Objects(LevelTestCase):
     def test_plants_can_be_left_out(self):
         self.run_import(mode='OBJECTS', terrain_spacing=32, vegetation=False)
         self.assertFalse({"Vegetation", "Fallen Leaves"} & set(bpy.data.collections.keys()))
+
+    ENTITIES = {
+        "_common_1": """<Entity Name="chest" EntityClass="Stash" EntityId="1" Layer="_common_1" EditorLayer="Main/town/inn" Pos="1,2,3">
+              <Properties object_Model="objects/rock.cgf"/></Entity>
+            <Entity Name="cup" EntityClass="GeomEntity" EntityId="2" ParentId="1" EditorLayer="Main/town/inn" Pos="0,0,1" Geometry="objects/rock.cgf"/>
+            <Entity Name="trigger" EntityClass="InteractionTrigger" EntityId="3" EditorLayer="Main/town/inn" Pos="9,9,9">
+              <Properties object_Model="objects/special/box.cgf"/></Entity>""",
+        "cin_1": """<Entity Name="prop" EntityClass="GeomEntity" EntityId="4" EditorLayer="cinematics/m1/intro" Geometry="objects/rock.cgf"/>"""}
+
+    def layered(self):
+        self.write_level(("Main", [model_bytes(0, trs_matrix((5, 6, 7), None, None))], []), layers=self.ENTITIES)
+
+    def test_the_layer_files_entities_come_in_by_editor_layer(self):
+        os.makedirs(os.path.join(self.game, "objects/special"))
+        self.write("objects/special/box.usda", usda(("box", (0, 0, 0))))
+        self.layered()
+        self.run_import(mode='OBJECTS', terrain_spacing=32, layers=["Main", "Main/town", "Main/town/inn"])
+        main = bpy.data.collections["Layers"].children["Main"]
+        self.assertEqual({(5, 6, 7)}, {tuple(o.location) for o in main.objects})  # With the models placed by group
+        self.assertEqual({"chest": (1, 2, 3), "cup": (1, 2, 4)},
+                         {o.name: tuple(o.matrix_world.translation) for o in main.children["town"].children["inn"].objects})
+        self.assertEqual(["trigger"], [o.name for o in bpy.data.collections["Hidden In Game"].objects])
+        self.assertNotIn("prop", bpy.data.objects)
+
+    def test_the_layer_list_is_the_editors_tree(self):
+        from io_cryengine_importer.levels import layer_list
+        self.layered()
+        self.assertEqual([("cinematics", 0, 1), ("cinematics/m1", 1, 1), ("cinematics/m1/intro", 2, 1),
+                          ("Main", 0, 3), ("Main/town", 1, 3), ("Main/town/inn", 2, 3)], layer_list(self.pak))
+
+    def light(self, properties, blocks=""):
+        """What a light 1 m over a white floor gives it, straight below."""
+        self.write_level(("Main", [], []), layers={"_enviro_1": f"""<Entity Name="lamp" EntityClass="Light" EntityId="1" EditorLayer="Main"
+            Pos="0,0,51" Rotate="0.7071068,0,0.7071068,0"><Properties {properties}>{blocks}</Properties></Entity>"""})  # Its x axis down
+        self.run_import(mode='OBJECTS', terrain_spacing=None, layers=["Main"])
+        lamp = bpy.data.objects.get("lamp")
+        if lamp is None:
+            return None, 0
+        bpy.context.scene.world = None
+        for sun in [o for o in bpy.data.objects if o.type == 'LIGHT' and o != lamp]:
+            bpy.data.objects.remove(sun)
+        bpy.ops.mesh.primitive_plane_add(size=2, location=(0, 0, 50))
+        floor = bpy.data.materials.new("floor")
+        shader = next(n for n in floor.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        shader.inputs['Base Color'].default_value, shader.inputs['Specular IOR Level'].default_value = (1, 1, 1, 1), 0
+        bpy.context.object.data.materials.append(floor)
+        return lamp, rendered_middle(self.game, (0, 0, 60), 0.01)[0]
+
+    def test_lights_are_as_bright_as_the_games(self):
+        """Its multiplier is the brightness 1 m away (GetPhysicalBulbLightAttenuationWH), in the sun's unit."""
+        colour = '<Color clrDiffuse="1,1,1" fDiffuseMultiplier="0.5"/>'
+        for kind, blocks in (('POINT', ""), ('SPOT', '<Projector texture_Texture="textures/lantern.tif" fProjectorFov="130"/>'),
+                             ('AREA', '<Shape bAreaLight="1" fPlaneWidth="0.1" fPlaneHeight="0.1"/>')):
+            with self.subTest(kind):
+                lamp, seen = self.light('Radius="4" fAttenuationBulbSize="0.05"', colour + blocks)
+                self.assertEqual(kind, lamp.data.type)
+                self.assertAlmostEqual(0.5, seen, delta=0.05)
+                self.assertEqual((True, 4.0), (lamp.data.use_custom_distance, lamp.data.cutoff_distance))
+                self.assertFalse(lamp.data.use_shadow)
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def test_lights_that_are_no_light_are_left_out(self):
+        for properties, blocks in (('bActive="0"', ""), ("", '<Options bAmbient="1"/>'), ("", '<Options bFakeLight="1"/>'),
+                                   ("", '<Options bAffectsVolumetricFogOnly="1"/>')):
+            with self.subTest(properties + blocks):
+                self.assertIsNone(self.light(properties, blocks)[0])
 
     def test_unreadable_objects_leave_the_terrain(self):
         self.write_level(("Main", [b"\x09" + bytes(103)], []))
@@ -1473,6 +1540,12 @@ class TestLevelOperator(LevelTestCase):
                                                       layers="incursion", auto_save_file=False)
         self.assertEqual(result, {'FINISHED'})
         self.assertEqual(["incursion"], [c.name for c in bpy.data.collections["Layers"].children])
+
+    def test_without_a_window_main_brings_its_children(self):
+        leveldata = b'<LevelData><Layers><Layer Name="Main" Id="1"/><Layer Name="incursion" Id="2" Parent="Main"/></Layers></LevelData>'
+        self.level_pak(self.terrain, leveldata=leveldata)
+        bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', terrain='NONE', auto_save_file=False)
+        self.assertIn("incursion", bpy.data.collections)
 
     def test_without_a_window_or_layers_only_main(self):
         # A script that names no layers gets the dialog's default

@@ -28,7 +28,7 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, decals as level_decals, hlods, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
+from . import (conversion, converter as cry_converter, decals as level_decals, hlods, instancing, kcd2_lights, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
                terrain_dat, terrain_material, time_of_day, water, water_volumes, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (IDENTITY, Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, stem, use_instances,
@@ -45,6 +45,7 @@ NO_LAYER = "No Layer"
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
+PATH_LAYERS = 29  # From this terrain.dat version (KCD2) entities name their layer by its path in the editor's tree
 OCEAN_REACH = 50000  # Metres the ocean goes on past the level: the game's has no end
 CLIP_START, CLIP_END = 1, 100000  # Metres: MWO's mountain backdrops reach 80 km from the far corner
 DEFAULT_CLIP_STARTS = (0.01, 0.1)  # Blender's own: a 3D view's, a camera's
@@ -75,10 +76,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             return None
         data = files.terrain
         header, tables, records = _terrain_objects(data)
-        if header.version >= 29:
-            report.add_warning(f"{level}: its lights, doors and furniture aren't read yet "
-                               f"(Kingdom Come: Deliverance 2)")
-        layer_names = level_pak.layer_names(files.leveldata)
+        layer_names = level_pak.layer_names(files.leveldata) if header.version < PATH_LAYERS else {}
         placements = placements_from_terrain(tables, records, layer_names)
         square = region_square(region_centre, region_radius, header)
         if terrain_spacing:  # Some are stored coarser than the default (Crysis 3's EndGame: 32 m)
@@ -92,7 +90,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         scripts, archetypes = {}, {}
         if entities:
             scripts, archetypes = vehicle_import.catalogue(basedir)  # Crysis 3's AI take their character from archetypes
-            entity_placements, others = flatten(with_archetype_models(mission.parse_mission(files.mission), archetypes))
+            found = mission.parse_mission(files.mission) + mission.parse_objects(level_pak.object_files(level_pak_path))
+            entity_placements, others = flatten(with_archetype_models(found, archetypes))
             placements += entity_placements
         placements = [p for p in placements if in_region(p.matrix, square)]
         others = [other for other in others if in_region(other[1], square)]
@@ -108,7 +107,9 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
         grouped, plants = _grouped_objects(level, level_pak_path, tables, square, report)
         placements += grouped  # After the layers are picked: these are on none
-        titles = _group_titles(grouped, parents)
+        titles = {}
+        if header.version >= PATH_LAYERS:
+            titles = _nest({p.layer for p in placements if p.layer} | {o[0].layer for o in others if o[0].layer}, parents)
         fields = [("Ground Cover", *found) for found in _ground_cover(level, level_pak_path, tables, square, report)] if ground_cover else []
         fields += [("Fallen Leaves" if hlods.is_litter(placement.mesh) else "Vegetation", placement, arrays)
                    for placement, arrays in plants] if vegetation else []
@@ -195,7 +196,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     elif roads:
         level_decals.add_roads(roads, grids[0], lambda layer: layer_part(layer, "Roads"), report)
     if others:
-        _add_lights_and_report_others(others, layer_target, report)
+        _add_lights_and_report_others(others, layer_target, report, header.version >= PATH_LAYERS)
 
     # Vehicles and characters first: each is a USD import, which slows with every object already in the scene
     for parsed, matrix, _ in vehicles:
@@ -285,11 +286,11 @@ def _grouped_objects(level, level_pak_path, tables, square, report):
     return placements, [(_field_of(tables.vegetation[index], "vegetation"), arrays) for index, arrays in plants.items()]
 
 
-def _group_titles(placements, parents):
-    """{group path in lower case: its collection's name} of the grouped objects' groups, each added
-    to parents (as layers' are) under the group holding it."""
+def _nest(paths, parents):
+    """KCD2's layers and groups are named by their path ("Main/city/gate"): adds each to parents (as
+    layers' are) under the one holding it. Returns {path in lower case: its last part, its collection's name}."""
     titles = {}
-    for path in {p.layer for p in placements if p.layer}:
+    for path in sorted(paths):
         while path and path.lower() not in titles:
             parent, _, titles[path.lower()] = path.rpartition("/")
             parents[path.lower()] = parent or None
@@ -450,15 +451,22 @@ def layer_list(level_pak_path):
                 counts[obj.layer] += 1
             count(obj.children)
 
-    count(mission.parse_mission(files.mission) if files.mission else [])
+    count(mission.parse_mission(files.mission) + mission.parse_objects(level_pak.object_files(level_pak_path)))
+    parents = level_pak.layer_parents(files.leveldata)
     if files.terrain is not None:
         names = level_pak.layer_names(files.leveldata)
         try:
-            records = _terrain_objects(files.terrain)[2]
+            header, _, records = _terrain_objects(files.terrain)
+            if header.version >= PATH_LAYERS:
+                names, parents = {}, {}  # Its roads' and decals' layers are the game's own, with GUIDs for names
+                for path in list(counts):
+                    while path:
+                        parents[path] = path.rpartition("/")[0] or None
+                        path = parents[path]
         except ValueError:
             records = []
         counts.update(names[r.layer] for r in records if isinstance(r, (BrushRecord, DecalRecord, RoadRecord, WaterRecord)) and r.layer in names)
-    return layer_rows(level_pak.layer_parents(files.leveldata), counts)
+    return layer_rows(parents, counts)
 
 
 def _hidden_in_game(placement, prototype_for, proxies):
@@ -478,7 +486,7 @@ def _hidden_in_game(placement, prototype_for, proxies):
     return proxies[prototype]
 
 
-def _add_lights_and_report_others(others, layer_target, report):
+def _add_lights_and_report_others(others, layer_target, report, physical_lights=False):
     """Lights (not ambient ones) into their layer's collection; one report line per
     class of entity without a model."""
     skipped = collections.Counter()
@@ -490,8 +498,15 @@ def _add_lights_and_report_others(others, layer_target, report):
             skipped[obj.entity_class] += 1
             continue
         options = obj.properties.get("Options")
-        if isinstance(options, dict) and options.get("bAmbientLight") == "1":
+        if isinstance(options, dict) and "1" in (options.get("bAmbientLight"), options.get("bAmbient")):
             ambient += 1
+            continue
+        if physical_lights:
+            if kcd2_lights.is_seen(obj.properties):
+                kcd2_lights.add(obj, instancing.to_matrix(world), layer_target(obj.layer)[0])
+                report.add_imported(f"Light/{obj.name}")
+            else:
+                skipped["Light"] += 1
             continue
         light = _make_light(obj, layer_target(obj.layer)[0], report)
         light.matrix_world = instancing.to_matrix(world)

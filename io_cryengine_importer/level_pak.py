@@ -16,6 +16,7 @@ TERRAIN = "terrain/terrain.dat"
 MISSION = "mission_mission0.xml"
 LEVELDATA = "leveldata.xml"
 COVER = "terrain/cover.ctc"
+OBJECTS, LAYERS = "objects_mission0.xml", "layers/"
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,11 @@ def open_level(level_pak):
         if os.path.isfile(terrain_pak):
             found[TERRAIN] = _read_entries(terrain_pak, (TERRAIN,))[TERRAIN]
     return LevelFiles(terrain=found[TERRAIN], mission=found[MISSION], leveldata=found[LEVELDATA])
+
+
+def object_files(level_pak):
+    """KCD2's entities: objects_mission0.xml and a file per layer (none in other games)."""
+    return read_matching(level_pak, lambda name: name == OBJECTS or name.startswith(LAYERS) and name.endswith(".xml")).values()
 
 
 def terrain_cover(level_pak):

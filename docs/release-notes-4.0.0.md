@@ -1,18 +1,32 @@
 # Cryengine Importer 4.0
 
-4.0 is a rewrite for **Blender 5.0+**. Blender 5 dropped Collada, so the add-on now reads the USD (`.usda`) output of [Cryengine Converter](https://github.com/Markemp/Cryengine-Converter) **2.2.0**. It was built and tested on MechWarrior Online, Kingdom Come: Deliverance II and Star Citizen.
+4.0 is a rewrite for **Blender 5.0+**. Blender 5 dropped Collada, so the add-on now reads the USD (`.usda`) output of [Cryengine Converter](https://github.com/Markemp/Cryengine-Converter) **2.2.0**. It was built and tested on MechWarrior Online, Kingdom Come: Deliverance II, Star Citizen and Crysis 3 Remastered.
 
 ## Breaking changes
 
 - Needs **Blender 5.0 or newer**. On Blender 4.x, keep using 3.1 with Collada output.
-- Models must be converted to `.usda` (Cryengine Converter 2.2.0). The add-on can download and install the converter for you (Preferences → **Install Cryengine Converter**), and most importers convert what they need themselves.
+- Models must be converted to `.usda` by Cryengine Converter **2.2.0**. The add-on can download and install the converter for you (Preferences → **Install Cryengine Converter**), and most importers convert what they need themselves, including models from an older version.
 
 ## New importers
 
-- **Cryengine Level** (`level.pak`): brushes, vegetation, mission entities, lights and terrain, read straight from the pak. Big levels use Geometry Nodes instances, and a region radius brings in only part of a map. The level's own sun and sky light it, at the hour it starts, and its ocean, lakes and rivers are water. A Time of Day panel changes the hour, and can be keyframed to run a day into night. The 3D views and the scene's camera are set to see the whole map (clip distances 1 m to 100,000 m) if they still have Blender's defaults. Crysis 3 levels work too. Characters the level places (soldiers, animals, cutscene actors) come in with their skeletons. Crysis 3's grass and flowers (up to 1.7 million in a level) come in as instances in a Ground Cover collection, hidden until you switch it on. Crysis 3's vehicles (buggies, the ICV, helicopters, the VTOL) come in whole, built from their vehicle scripts, with the modification and paint the level gives them.
+- **Cryengine Level** (`level.pak`): whole MWO and Crysis 3 levels, read straight from the pak, and the terrain of KCD2's. See [Levels](#levels).
 - **Cryengine Character** (`.cdf`, `.skin`, `.chr`): one armature with its skins and nested characters, KCD2 facial poses as shape keys.
 - **Cryengine Character Animations**: pick a character's animation databases and folders of loose clips; the add-on converts and imports them as actions, facial clips on the head's shape keys.
 - **Star Citizen Ship** (`Game2.dcb`): any of the 859 ships and ground vehicles, with its default loadout, paints, landing gear, interiors and lights.
+
+## Levels
+
+- **Pick your layers**: after you choose a `level.pak`, a dialog lists the level's layers. Each one you tick comes in as a collection of its own. Crysis 3 levels start with none ticked, so tick at least one.
+- **Big levels** use Geometry Nodes instances, and **Region Radius** brings in only part of a map. Trees and bushes start hidden, to keep the view fast.
+- **Ground**: the terrain wears the level's own colours and detail textures, with separate textures on cliffs. You choose how fine it is, from 32 m down to 2 m.
+- **Roads and decals**: roads, painted lines, tracks, cracks, dirt and puddles, on the ground and on models.
+- **Sun, sky and time of day**: the level's own sun and sky, at the hour it starts. The *Time of Day* panel changes the hour, and you can keyframe it to run a day into night.
+- **Water**: the ocean, lakes and rivers, clear or murky as in the game.
+- **Viewing distance**: the 3D views and the scene's camera are set to see the whole map if they still have Blender's defaults. **Match Cameras to Level** does the same for cameras you add later.
+- **Crysis 3**:
+  - Characters come in with their skeletons, soldiers holding their weapons. Turn **Characters** off for a faster import.
+  - Props and vehicles come in too, vehicles with the paint and modification the level gives them.
+  - Grass and flowers (up to 1.7 million in a level) are instances in a *Ground Cover* collection, hidden until you switch it on.
 
 ## Mechs (MechWarrior Online)
 
@@ -28,9 +42,11 @@
 
 ## Materials
 
-- Full `.mtl` materials for every importer: Illum, MWO mech paint, glass, decals, MWO snow/moss blend layers, Star Citizen HardSurface layers with their palettes and wear.
+- Full `.mtl` materials for every importer: Illum, MWO mech paint, glass, decals, MWO snow/moss blend layers, Crysis 3 car paints and screens, cut-outs (fences, grates, wires), Star Citizen HardSurface layers with their palettes and wear.
+- MWO and Crysis 3 materials reflect light the way those games do, so roads and walls no longer turn white at low angles.
 - **Material Sets** panel: MWO camos and paint colours with the game's presets, Star Citizen paints, and sibling material variants (snow, night, wet, damaged...).
-- KCD2 clothing in its game colours (the material atlas; see the README for the one-time setup with DDS-Unsplitter 1.3.1).
+- KCD2 clothing in its game colours (the material atlas; see the README for the one-time setup).
+- Split textures that no model names (ground, roads, decals, clothing) are put together by [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter), which now comes with the converter's installer.
 
 ## Prefabs and Star Citizen containers
 
@@ -54,6 +70,7 @@
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- Levels' decals and roads aren't imported. Kingdom Come: Deliverance 2 levels bring in their textured terrain only, not their objects.
-- Star Citizen planets aren't imported; layer-blended materials show their first layer only.
+- Kingdom Come: Deliverance II levels bring in their textured terrain only, not their objects, roads or decals.
+- Levels have no fog, and water is still. Decals stay where they are if you move the model under them.
+- Star Citizen planets aren't imported, nor are the decals placed in its interiors and stations; layer-blended materials show their first layer only.
 - Converting runs on Windows only.

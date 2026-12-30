@@ -27,7 +27,7 @@ from io_cryengine_importer import hlods
 from io_cryengine_importer.terrain_dat import TerrainTables
 
 TABLES = TerrainTables(vegetation=["Objects/tree.cgf", "objects/natural/vegetation/Leaves/leaves_a.cgf"],
-                       brushes=["objects/wall.cgf", "data/levels/town/cestool/roof.cgf", "Objects/HLODs/town_1.cgf"],
+                       brushes=["objects/wall.cgf", "data/levels/town/cestool/roof.cgf", "Objects/HLODs/town_1.cgf", "hlods/structures/tower.cgf"],
                        materials=["materials/snow"], end=0)
 
 
@@ -55,7 +55,7 @@ class TestHlods(unittest.TestCase):
         self.assertEqual("levels/town/cestool/roof.cgf", placements[0].mesh)
 
     def test_far_stand_ins_are_left_out(self):
-        self.assertEqual([], self.read(("Main", [model_bytes(2, matrix_at(0, 0))], []))[0])
+        self.assertEqual([], self.read(("Main", [model_bytes(2, matrix_at(0, 0)), model_bytes(3, matrix_at(0, 0))], []))[0])
 
     def test_plants_are_matrices_by_model(self):
         _, plants = self.read(("v_1", [plant_bytes(1, 1, 2, 3)], []),
@@ -83,7 +83,7 @@ class TestHlods(unittest.TestCase):
     def test_what_it_cannot_read_is_an_error(self):
         for name, children in (("unknown kind", [("a", [b"\x09" + bytes(103)], [])]),
                                ("half a record", [("a", [model_bytes(0, matrix_at(0, 0))[:-8]], [])]),
-                               ("model past the table", [("a", [model_bytes(3, matrix_at(0, 0))], [])]),
+                               ("model past the table", [("a", [model_bytes(4, matrix_at(0, 0))], [])]),
                                ("plant past the table", [("a", [plant_bytes(2, 0, 0)], [])]),
                                ("material past the table", [("a", [model_bytes(0, matrix_at(0, 0), material=1)], [])])):
             with self.subTest(name), self.assertRaises(ValueError):

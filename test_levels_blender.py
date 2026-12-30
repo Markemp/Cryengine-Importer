@@ -16,7 +16,7 @@ from mathutils import Matrix
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_instancing_blender import BlenderTestCase, usda
+from test_instancing_blender import BlenderTestCase, rendered_middle, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
 from test_vehicles_blender import write_vehicle
 from terrain_fixtures import (decal_bytes, bc3_tile, brush_bytes, cover_bytes, header_bytes, hlods_bytes, kcd2_terrain_bytes,
@@ -506,24 +506,6 @@ class TestImportLevelFailures(LevelTestCase):
             z.writestr("leveldata.xml", LEVELDATA)
         self.assertIsNone(self.run_import())
         self.assertIn("terrain.dat", self.report.error)
-
-
-def rendered_middle(folder, eye, angle):
-    """The colour in the middle of the view straight down from eye."""
-    camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
-    camera.location = eye
-    camera.data.clip_end, camera.data.angle = 100000, angle
-    scene = bpy.context.scene
-    scene.collection.objects.link(camera)
-    scene.camera, scene.view_settings.view_transform = camera, 'Raw'
-    scene.render.resolution_x = scene.render.resolution_y = 8
-    scene.render.image_settings.file_format = 'OPEN_EXR'
-    scene.render.filepath = os.path.join(folder, "middle.exr")
-    bpy.ops.render.render(write_still=True)
-    image = bpy.data.images.load(scene.render.filepath)
-    middle = tuple(image.pixels[(4 * 8 + 4) * 4:][:3])
-    bpy.data.images.remove(image)
-    return middle
 
 
 class TestImportLevelTerrain(LevelTestCase):
@@ -1123,6 +1105,7 @@ class TestKcd2Objects(LevelTestCase):
 
     def setUp(self):
         super().setUp()
+        os.makedirs(os.path.join(self.game, "objects/natural/vegetation/leaves"))
         self.write("objects/natural/vegetation/leaves/leaves_a.usda", usda(("leaves_a", (0, 0, 0))))
         self.write_level(
             ("Main", [model_bytes(0, trs_matrix((5, 6, 7), None, None))], [
@@ -1134,7 +1117,7 @@ class TestKcd2Objects(LevelTestCase):
         tree, data = hlods_bytes(("root", [], groups))
         self.level_pak(kcd2_terrain_bytes([(0, 0)] * 4, b"\x00", vegetation=["objects/grass.cgf", "objects/natural/vegetation/leaves/leaves_a.cgf"],
                                           brushes=["objects/rock.cgf"]),
-                       extra={"terrain/hlods.xml": tree, "terrain/hlods.dat": data})
+                       extra={"terrain/hlods.xml": tree, "terrain/hlods.dat": data}, mission="<Mission><Objects/></Mission>")
 
     def test_models_come_in_by_the_games_groups(self):
         self.run_import(mode='OBJECTS', terrain_spacing=32, layers=["main"])  # What a script naming no layers gets

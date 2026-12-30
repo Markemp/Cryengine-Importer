@@ -92,7 +92,7 @@ def _models(records, path, tables, square):
     placements = []
     for record in records[_inside(records["matrix"][:, 3], records["matrix"][:, 7], square)]:
         mesh = tables.brushes[record["index"]].replace("\\", "/")
-        if STAND_IN in mesh.lower():
+        if STAND_IN in "/" + mesh.lower():
             continue
         if mesh.lower().startswith(GAME_ROOT):
             mesh = mesh[len(GAME_ROOT):]

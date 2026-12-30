@@ -53,8 +53,8 @@ class TestReadMaterial(unittest.TestCase):
     def test_a_blend_layers_factor_falloff_and_tiling(self):
         info = self.read('<Material Shader="Illum" StringGenMask="%BLENDLAYER"><PublicParams BlendFactor="8" '
                          'BlendFalloff="32" BlendLayer2Tiling="4"/></Material>')
-        self.assertEqual((8.0, 32.0, 4.0), info.blend)
-        self.assertEqual((1.0, 1.0, 1.0), self.read('<Material Shader="Illum"/>').blend)
+        self.assertEqual((8.0, 32.0, 4.0, None), info.blend)
+        self.assertEqual((1.0, 1.0, 1.0, None), self.read('<Material Shader="Illum"/>').blend)
 
     def test_a_dirt_layers_tint_strength_alpha_influence_tiling_and_gloss(self):
         info = self.read('<Material Shader="Illum" StringGenMask="%DIRTLAYER"><PublicParams DirtTint="0.5,0.25,0.125" '

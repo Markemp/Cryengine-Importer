@@ -15,6 +15,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from test_instancing_blender import rendered_middle
 from io_cryengine_importer import clothing_materials, constants, materials, wardrobe
 from io_cryengine_importer.import_report import ImportReport
 
@@ -305,6 +306,90 @@ class TestBlendLayer(unittest.TestCase):
         material = self.build(wall(shader="Mech", flags="%BLENDLAYER"))
         self.assertIsNone(self.blend(material))
         self.assertNotIn("snow_sdf.dds", self.images(material))
+
+
+class TestSurfaceColours(unittest.TestCase):
+    """KCD2's recoloured textures and masked blend layers (Crysis 3's too), as their shaders have them
+    (WHColorizing.cfi, shadeLib.cfi), read off a plane that glows in the material's base colour."""
+    GREY, GREEN = (0.5, 0.4, 0.2), (0.1, 0.6, 0.1)
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def image(self, name, colour):
+        image = bpy.data.images.new(name, 4, 4, float_buffer=True)
+        image.colorspace_settings.name = 'Non-Color'
+        image.pixels = (*colour, 1) * 16
+        image.filepath_raw, image.file_format = os.path.join(self.folder.name, name + ".dds"), 'OPEN_EXR'
+        image.save()
+        bpy.data.images.remove(image)
+
+    def colour(self, flags, params="", mask=None, spec=None, alpha=1.0, diffuse="1,1,1"):
+        maps = {"Diffuse": ("wall", self.GREY), "Custom": ("moss", self.GREEN), "Opacity": ("mask", mask and (mask, 0, 0)),
+                "Specular": ("spec", spec)}
+        for name, colour in maps.values():
+            if colour:
+                self.image(name, colour)
+        textures = "".join(f'<Texture Map="{slot}" File="{name}.tif"/>' for slot, (name, colour) in maps.items() if colour)
+        material = bpy.data.materials.new("wall")
+        self.assertTrue(materials._build_from_mtl(material, ET.fromstring(
+            f'''<Material Shader="Illum" Opacity="1" Diffuse="{diffuse}" StringGenMask="{flags}"><Textures>{textures}</Textures>
+            <PublicParams {params}/></Material>'''), "objects/wall.mtl", ".dds"))
+        for image in bpy.data.images:  # The fixtures' colours are linear already
+            image.colorspace_settings.name = 'Non-Color'
+        tree = material.node_tree
+        glow = tree.nodes.new('ShaderNodeEmission')
+        shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        tree.links.new(shader.inputs['Base Color'].links[0].from_socket, glow.inputs[0])
+        tree.links.new(glow.outputs[0], next(n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Surface'])
+        bpy.ops.mesh.primitive_plane_add(size=10)
+        plane = bpy.context.object
+        plane.data.attributes.new("displayOpacity", 'FLOAT', 'POINT').data.foreach_set("value", [alpha] * 4)
+        plane.data.materials.append(material)
+        middle = rendered_middle(self.folder.name, (0, 0, 5), 0.1)
+        bpy.data.objects.remove(plane)
+        return middle
+
+    def assertColour(self, expected, found):
+        for a, b in zip(expected, found):
+            self.assertAlmostEqual(a, b, delta=0.01, msg=f"{expected} {found}")
+
+    def recoloured(self, *tint):
+        return [min(max(sum(m * c for m, c in zip(row, self.GREY)), 0), 1) for row in clothing_materials.hsv_matrix(*tint)]
+
+    def test_colorizing_turns_the_diffuse(self):
+        self.assertColour(self.recoloured(30, 0.5, 0.8), self.colour(
+            "%COLORIZING", 'ColorizingHue="30" ColorizingSaturation="0.5" ColorizingBrightness="0.8"'))
+
+    def test_a_specular_maps_green_picks_the_region_to_colour(self):
+        params = 'ColorizingHue="10" ColorizingSaturation="1" ColorizingBrightness="1" ' + " ".join(
+            f'MaskHue{i}="{40 * i}" MaskSaturation{i}="0.{i}" MaskBrightness{i}="0.{9 - i}"' for i in (1, 2, 3))
+        for green, tint in ((0.1, (10, 1, 1)), (0.35, (40, 0.1, 0.8)), (0.6, (80, 0.2, 0.7)), (1.0, (120, 0.3, 0.6))):
+            with self.subTest(green):
+                self.assertColour(self.recoloured(*tint), self.colour(
+                    "%COLORIZING_WITH_MASK%SPECULAR_MAP", params, spec=(0.2, green, 0.0)))
+
+    def blended(self, factor):
+        return [a + (b - a) * factor for a, b in zip(self.GREY, self.GREEN)]
+
+    def test_a_mask_says_where_the_second_layer_shows(self):
+        params = 'BlendFactor="{}" BlendFalloff="2" BlendLayer2Tiling="1" BlendMaskTiling="1"'
+        for factor, mask, alpha, shown in ((1, 0.3, 1.0, 0.36), (1, 0.6, 0.5, 0.36), (1, 0.9, 1.0, 1.0),
+                                           (-1, 0.3, 1.0, 0.64), (-1, 0.9, 1.0, 0.0)):  # Negative: the mask inverted
+            with self.subTest(factor=factor, mask=mask):
+                self.assertColour(self.blended(shown), self.colour("%BLENDLAYER", params.format(factor), mask=mask, alpha=alpha))
+
+    def test_kcd2_layers_without_a_mask_show_everywhere(self):
+        self.assertColour(self.GREEN, self.colour("%BLENDLAYER", 'BlendFactor="1" BlendFalloff="2" BlendMaskTiling="1"'))
+
+    def test_the_materials_colour_tints_both_layers(self):
+        self.assertColour([c * 0.5 for c in self.GREEN], self.colour(
+            "%BLENDLAYER", 'BlendFactor="1" BlendFalloff="2" BlendMaskTiling="1"', diffuse="0.5,0.5,0.5"))
 
 
 ATLAS = "EngineAssets/Textures/MaterialAtlas/"

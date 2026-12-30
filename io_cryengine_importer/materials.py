@@ -13,8 +13,9 @@ default_texture_file = os.path.join(os.path.dirname(os.path.realpath(__file__)),
 DEFAULT_SKIN_COLOR = (0.13609855, 0.15415226, 0.078056589)
 SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiary")
 
-# blend: an Illum blend layer's BlendFactor, BlendFalloff and BlendLayer2Tiling
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight')
+# blend: an Illum blend layer's BlendFactor, BlendFalloff, BlendLayer2Tiling and BlendMaskTiling (None without one)
+# colorizing: KCD2's (hue, saturation, brightness) for its textures' colours: one, a region mask's four, or none
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing')
 
 # The older shaders' reflections (MWO, Crysis 3): gloss is Shininess / 255; spec_channels and gloss_channel pick
 # channels of the specular map; from_diffuse is the brightness, offset, contrast and amount of a mask made from the diffuse
@@ -49,11 +50,22 @@ def read_material(material_xml, mtl=None):
     return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
                         _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
                         float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")),
-                        tuple(float(params.get(p, 1)) for p in ("BlendFactor", "BlendFalloff", "BlendLayer2Tiling")),
+                        tuple(float(params.get(p, 1)) for p in ("BlendFactor", "BlendFalloff", "BlendLayer2Tiling"))
+                        + (float(params["BlendMaskTiling"]) if "BlendMaskTiling" in params else None,),
                         (_color(params.get("DirtTint", "1,1,1"))[:3],
                          *(float(params.get(p, 1)) for p in ("DirtStrength", "DirtMapAlphaInfluence", "DirtTiling",
                                                              "DirtGlossFactor"))),
-                        float(attrib.get("Opacity", 0)), float(attrib.get("AlphaTest", 0)), _highlight(attrib, params))
+                        float(attrib.get("Opacity", 0)), float(attrib.get("AlphaTest", 0)), _highlight(attrib, params),
+                        _colorizing(flags, params))
+
+
+def _colorizing(flags, params):
+    if "COLORIZING_WITH_MASK" in flags:
+        prefixes = ("Colorizing{}", "Mask{}1", "Mask{}2", "Mask{}3")
+    else:
+        prefixes = ("Colorizing{}",) if "COLORIZING" in flags else ()
+    return tuple(tuple(float(params.get(prefix.format(part), default)) for part, default in
+                       (("Hue", 0), ("Saturation", 1), ("Brightness", 1))) for prefix in prefixes)
 
 
 def _highlight(attrib, params):
@@ -484,7 +496,7 @@ def build_material(material, info, file_extension, paint=None):
             bsdf.inputs['Emission Strength'].default_value = 1.0
         else:
             dirt = _dirt_layer(tree, info, diffuse.outputs['Color'], file_extension)
-            color = dirt.outputs["Color"] if dirt is not None else diffuse.outputs['Color']
+            color = dirt.outputs["Color"] if dirt is not None else _colorized(tree, info, diffuse.outputs['Color'], file_extension)
             base = _multiply(tree, color, info.diffuse, (-550, 600))  # The game tints after the dirt layer
         if "ALPHAGLOW" in flags and info.glow:
             tree.links.new(base, bsdf.inputs['Emission Color'])
@@ -595,7 +607,7 @@ def _blend_layer(tree, info, file_extension):
     textures = info.textures
     if info.shader != "illum" or "BLENDLAYER" not in info.flags or "Custom" not in textures:
         return None
-    factor, falloff, tiling = info.blend
+    factor, falloff, tiling, mask_tiling = info.blend
     uv = _node(tree, 'ShaderNodeMapping', {'Vector': _node(tree, 'ShaderNodeTexCoord').outputs['UV'],
                                            'Scale': (tiling,) * 3}, location=(-1300, 1000)).outputs[0]
     diffuse = _image(tree, textures["Custom"], file_extension, 'sRGB', (-900, 1100))
@@ -606,10 +618,35 @@ def _blend_layer(tree, info, file_extension):
         tree.links.new(uv, normal.inputs['Vector'])
         normal = normal.outputs['Color']
     mask = _node(tree, 'ShaderNodeAttribute', attribute_name=BLEND_MASK, location=(-900, 1400)).outputs['Fac']
-    group = _node(tree, 'ShaderNodeGroup', {"Mask": mask, "Factor": factor, "Falloff": falloff,
-                                           "Along Z": 1.0 if "BLENDLAYER_BLENDALONGZ" in info.flags else 0.0},
-                  node_tree=blend_layer_group(), location=(-550, 1300))
-    return BlendLayer(group.outputs[0], diffuse.outputs['Color'], normal)
+    given = {"Mask": mask, "Factor": factor, "Falloff": falloff,
+             "Along Z": 1.0 if "BLENDLAYER_BLENDALONGZ" in info.flags else 0.0}
+    if "Opacity" not in textures and mask_tiling is None:
+        group = _node(tree, 'ShaderNodeGroup', given, node_tree=blend_layer_group(), location=(-550, 1300))
+        return BlendLayer(group.outputs[0], diffuse.outputs['Color'], normal)
+    given["Mask Map"] = 1.0
+    if "Opacity" in textures:
+        image = _image(tree, textures["Opacity"], file_extension, 'Non-Color', (-900, 1700))
+        tree.links.new(_node(tree, 'ShaderNodeMapping', {'Vector': _node(tree, 'ShaderNodeTexCoord').outputs['UV'],
+                                                         'Scale': (mask_tiling or 1.0,) * 3}, location=(-1300, 1700)).outputs[0],
+                       image.inputs['Vector'])
+        given["Mask Map"] = _node(tree, 'ShaderNodeSeparateColor', {0: image.outputs['Color']}).outputs[0]
+    group = _node(tree, 'ShaderNodeGroup', given, node_tree=masked_blend_layer_group(), location=(-550, 1300))
+    return BlendLayer(group.outputs[0], _multiply(tree, diffuse.outputs['Color'], info.diffuse, (-550, 1100)), normal)
+
+
+def _colorized(tree, info, colour, file_extension):
+    """KCD2's Colorizing: the diffuse's colour turned by the material's hue, saturation and brightness, or by
+    those of the region the specular map's green names (as decoded from sRGB; WHColorizing.cfi)."""
+    tints = info.colorizing
+    if not tints or info.shader != "illum" or len(tints) > 1 and "Specular" not in info.textures:
+        return colour
+    result = _hsv(tree, colour, tints[0], (-750, 750))
+    if len(tints) > 1:
+        spec = _image(tree, info.textures["Specular"], file_extension, 'sRGB', (-900, 250))
+        region = _node(tree, 'ShaderNodeSeparateColor', {0: spec.outputs['Color']}).outputs[1]
+        for i, tint in enumerate(tints[1:], 1):
+            result = _mix(tree, _math(tree, 'GREATER_THAN', region, i / 3.9999), result, _hsv(tree, colour, tint, (-750, 750 + 100 * i)))
+    return result
 
 
 def _dirt_layer(tree, info, base, file_extension):
@@ -664,6 +701,24 @@ def blend_layer_group():
         tree.links.new(_math(tree, 'MULTIPLY', shown, given["Factor"], clamp=True), result["Factor"])
     return _group("CryEngine Blend Layer", [("Mask", 'NodeSocketFloat'), ("Along Z", 'NodeSocketFloat'),
                                             ("Factor", 'NodeSocketFloat'), ("Falloff", 'NodeSocketFloat')],
+                  [("Factor", 'NodeSocketFloat')], build)
+
+
+def masked_blend_layer_group():
+    """How much of an Illum blend layer with a mask shows, as Crysis 3's and KCD2's shaders have it (shadeLib.cfi's
+    GetLayerBlendingValue): (vertex alpha x Mask Map x (1 + |Factor|)) ^ Falloff, inverted by a negative Factor."""
+    def build(tree, given, result):
+        up = _math(tree, 'MAXIMUM', _node(tree, 'ShaderNodeSeparateXYZ',
+                                          {0: _node(tree, 'ShaderNodeNewGeometry').outputs['Normal']}).outputs['Z'])
+        facing = _math(tree, 'MULTIPLY_ADD', given["Along Z"], _math(tree, 'SUBTRACT', up, 1.0), 1.0)
+        mask = _math(tree, 'MULTIPLY', _math(tree, 'MULTIPLY', given["Mask"], facing), given["Mask Map"])
+        scaled = _math(tree, 'MULTIPLY', mask, _math(tree, 'ADD', _math(tree, 'ABSOLUTE', given["Factor"]), 1.0))
+        shown = _math(tree, 'POWER', scaled, given["Falloff"], clamp=True)
+        inverted = _math(tree, 'LESS_THAN', given["Factor"], 0.0)
+        tree.links.new(_math(tree, 'ABSOLUTE', _math(tree, 'SUBTRACT', inverted, shown)), result["Factor"])
+    return _group("CryEngine Masked Blend Layer", [("Mask", 'NodeSocketFloat'), ("Along Z", 'NodeSocketFloat'),
+                                                   ("Factor", 'NodeSocketFloat'), ("Falloff", 'NodeSocketFloat'),
+                                                   ("Mask Map", 'NodeSocketFloat')],
                   [("Factor", 'NodeSocketFloat')], build)
 
 
@@ -1121,7 +1176,7 @@ def build_clothing(material, info, clothing, regions, basedir, file_extension):
                 maps[kind] = image.outputs['Color']
                 if kind == "Diffuse" and 0 < tint.alpha_test < 1:  # A cut-out: spur rowels, chainmail edges
                     cut = _math(tree, 'GREATER_THAN', image.outputs['Alpha'], tint.alpha_test)
-        colour = _hsv(tree, maps["Diffuse"], tint, (-1500, y)) if "Diffuse" in maps else tint_colour(tint)
+        colour = _hsv(tree, maps["Diffuse"], (tint.hue, tint.saturation, tint.brightness), (-1500, y)) if "Diffuse" in maps else tint_colour(tint)
         spec = _multiply(tree, maps["Specular"], tint.specular, (-1500, y - 250)) if "Specular" in maps else tint.specular + (1.0,)
         mask = _math(tree, 'COMPARE', number, float(region), 0.5)
         if tint.alpha_test >= 1 or cut != 1.0:  # 1 or more hides the feature (NoDraw: spurs a boot doesn't wear)
@@ -1258,9 +1313,9 @@ def _clothing_region(tree, info, file_extension):
 
 
 def _hsv(tree, colour, tint, location):
-    """The atlas colour through the game's TransformHSV matrix, clamped as it does."""
+    """The colour through the game's TransformHSV matrix (tint: hue, saturation, brightness), clamped as it does."""
     channels = [_math(tree, 'ADD', _node(tree, 'ShaderNodeVectorMath', {0: colour, 1: row}, operation='DOT_PRODUCT').outputs['Value'],
-                      0.0, clamp=True) for row in clothing_materials.hsv_matrix(tint.hue, tint.saturation, tint.brightness)]
+                      0.0, clamp=True) for row in clothing_materials.hsv_matrix(*tint)]
     return _node(tree, 'ShaderNodeCombineColor', {0: channels[0], 1: channels[1], 2: channels[2]}, location=location).outputs[0]
 
 

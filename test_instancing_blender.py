@@ -37,6 +37,24 @@ def usda(*parts):
     return f'#usda 1.0\n(\n    defaultPrim = "root"\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n\ndef Xform "root"\n{{{nodes}\n}}\n'
 
 
+def rendered_middle(folder, eye, angle):
+    """The colour in the middle of the view straight down from eye."""
+    camera = bpy.data.objects.new("Eye", bpy.data.cameras.new("Eye"))
+    camera.location = eye
+    camera.data.clip_end, camera.data.angle = 100000, angle
+    scene = bpy.context.scene
+    scene.collection.objects.link(camera)
+    scene.camera, scene.view_settings.view_transform = camera, 'Raw'
+    scene.render.resolution_x = scene.render.resolution_y = 8
+    scene.render.image_settings.file_format = 'OPEN_EXR'
+    scene.render.filepath = os.path.join(folder, "middle.exr")
+    bpy.ops.render.render(write_still=True)
+    image = bpy.data.images.load(scene.render.filepath)
+    middle = tuple(image.pixels[(4 * 8 + 4) * 4:][:3])
+    bpy.data.images.remove(image)
+    return middle
+
+
 class BlenderTestCase(unittest.TestCase):
     def setUp(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)

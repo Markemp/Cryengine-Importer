@@ -1,9 +1,11 @@
-"""A level's roads (painted lines, patches and tracks included), laid on the terrain, and its decals (cracks, dirt,
-puddles...), copied from whatever lies in their boxes: one object per material on each layer.
+"""A level's roads (painted lines, patches and tracks included), laid on the terrain, and the decals (cracks, dirt,
+puddles...) of levels and Star Citizen's containers, copied from whatever lies in their boxes: one object per material
+on each layer or container.
 """
 
 import collections
 import os
+from typing import NamedTuple
 
 import bpy
 import numpy as np
@@ -16,7 +18,19 @@ LIFT = 0.02        # Metres over what lies below: enough not to flicker, too lit
 PRIORITY = 0.004   # and more for each drawing priority a level uses
 IN_TURN = 16       # Neighbours of one priority are this many small steps apart, so overlaps don't flicker either
 FADE, PLACE, FRONT = "cryengine_fade", "cryengine_place", "cryengine_front"
+SMOOTHEST = 0.95   # A mirror would show every light as a glaring dot
+SC_DECALS = {"decal", "waterdecal"}
 CARD = np.array([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], float)
+
+
+class Look(NamedTuple):
+    """What Star Citizen's decal shaders say themselves; the defaults are what the older games' do."""
+    facing: float = drape.FACING  # The least a face may face it
+    falloff: float = 2.0          # How sharply it fades with depth
+    smoothness: float = None      # At most: a gloss map beside its normal map can lower it
+    strength: float = 1.0         # Of its colour
+    opacity_map: str = None       # Its shape, in place of its diffuse alpha
+    tile: tuple = (1.0, 1.0)
 
 
 def gather(records, tables, layer_names, square):
@@ -24,15 +38,19 @@ def gather(records, tables, layer_names, square):
     {(layer, .mtl path without its extension or None, whether projected): [(record, lift)]}."""
     found = [r for r in records if isinstance(r, (RoadRecord, DecalRecord)) and (square is None or _reaches(r.bounds, square))]
     projected = lambda r: isinstance(r, DecalRecord) and r.projected
-    order = lambda r: (projected(r), r.priority)  # The game projects onto the finished ground, roads and all
-    ranks = {key: rank for rank, key in enumerate(sorted(set(map(order, found))))}
+    lifts = stacked([(projected(r), r.priority) for r in found])  # The game projects onto the finished ground, roads and all
     roads, decals = collections.defaultdict(list), collections.defaultdict(list)
-    for turn, record in enumerate(found):
+    for record, lift in zip(found, lifts):
         material = tables.materials[record.material] if 0 <= record.material < len(tables.materials) else None
-        lift = LIFT + PRIORITY * (ranks[order(record)] + turn % IN_TURN / IN_TURN)
         group = roads if isinstance(record, RoadRecord) else decals
         group[layer_names.get(record.layer), material, projected(record)].append((record, lift))
     return roads, decals
+
+
+def stacked(orders):
+    """How far off what it covers to draw each of what has these orders (the higher over the lower)."""
+    ranks = {order: rank for rank, order in enumerate(sorted(set(orders)))}
+    return [LIFT + PRIORITY * (ranks[order] + turn % IN_TURN / IN_TURN) for turn, order in enumerate(orders)]
 
 
 def _reaches(bounds, square):
@@ -41,32 +59,39 @@ def _reaches(bounds, square):
 
 def add_roads(roads, grids, collection_for, report):
     """An object per group of gather's in collection_for(layer), laid on grids: levels._terrain_grids' meshes."""
-    _add(roads, "road", lambda name, pieces, _: _road_mesh(name, pieces, grids), collection_for, report)
+    _add(roads, "road", lambda name, pieces, *_: _road_mesh(name, pieces, grids), collection_for, report)
 
 
 def add_decals(decals, grids, objects, collection_for, report):
     """An object per group of gather's in collection_for(layer): cards, or copies of what lies in the decals'
-    boxes, of the terrain (levels._terrain_grids' meshes) and of objects (those now shown, instances included)."""
+    boxes, of the terrain (levels._terrain_grids' meshes) and of objects (those now shown, instances included).
+    Returns [(layer, object)]."""
     grounds = _Grounds(grids, objects) if any(projected for _, _, projected in decals) else None
-    _add(decals, "decal", lambda name, group, projected: _wrapped_mesh(name, group, grounds) if projected else _card_mesh(name, group),
-         collection_for, report)
+    return _add(decals, "decal", lambda name, group, projected, look: _wrapped_mesh(name, group, grounds, look.facing) if projected else _card_mesh(name, group),
+                collection_for, report)
 
 
 def _add(groups, what, mesh_of, collection_for, report):
     built = _materials({key[1:] for key in groups}, what, report)
+    added = []
     for (layer, mtl, projected), records in groups.items():
         name = os.path.basename((mtl or what).replace("\\", "/"))
         if (mtl, projected) not in built:
             report.add_skipped(name, f"{what} material not found: {mtl}")
             continue
-        mesh = mesh_of(name, records, projected)
+        material, look = built[mtl, projected]
+        if not look.strength:  # It only changes the gloss under it
+            continue
+        mesh = mesh_of(name, records, projected, look)
         if mesh is None:  # Nothing under any of it
             continue
-        mesh.materials.append(built[mtl, projected])
+        mesh.materials.append(material)
         obj = bpy.data.objects.new(name, mesh)
         obj.visible_shadow = False
         collection_for(layer).objects.link(obj)
         report.add_imported(name)
+        added.append((layer, obj))
+    return added
 
 
 def _road_mesh(name, pieces, grids):
@@ -102,13 +127,13 @@ def _card_mesh(name, decals):
     return _mesh(name, points, np.arange(len(points)), np.full(len(decals), 4), uv, np.repeat(fronts, 4, axis=0))
 
 
-def _wrapped_mesh(name, decals, grounds):
+def _wrapped_mesh(name, decals, grounds, facing):
     """The decals' copies, a little off what they copy, each point knowing its place in its decal's box, which
     the material cuts and fades the image by."""
     copies, fronts = [], []
     for record, lift in decals:
         axes = np.reshape(record.axes, (3, 3))
-        for copy in grounds.wrapped(np.array(record.position), axes):
+        for copy in grounds.wrapped(np.array(record.position), axes, facing):
             copies.append(copy._replace(points=copy.points + copy.normals * lift))
             fronts.append(np.tile(axes[:, 2] / np.linalg.norm(axes[:, 2]), (len(copy.points), 1)))
     if not copies:
@@ -124,8 +149,8 @@ class _Grounds:
     """What decals can land on: the terrain, and the solid faces of objects and their instances, as now shown."""
 
     def __init__(self, grids, objects):
-        """Not on what throws no shadow (water, roads, sky) or moves (a character or vehicle)."""
-        objects = {o for o in objects if o.visible_shadow and not (o.parent is not None and o.parent.type == 'ARMATURE')}
+        """Not on what throws no shadow (water, roads, sky)."""
+        objects = {o for o in objects if o.visible_shadow}
         self.grids = grids
         self.placed, low, high = [], [], []
         for instance in bpy.context.evaluated_depsgraph_get().object_instances:
@@ -140,10 +165,10 @@ class _Grounds:
         self.low, self.high = np.reshape(low, (-1, 3)), np.reshape(high, (-1, 3))
         self.models, self.surfaces = {}, {}  # Read when a decal first reaches them
 
-    def wrapped(self, centre, axes):
+    def wrapped(self, centre, axes, facing):
         low, high = drape.decal_box(centre, axes)
         for surface in self._under(low, high):
-            copy = drape.wrap(centre, axes, surface) if surface is not None else None
+            copy = drape.wrap(centre, axes, surface, facing) if surface is not None else None
             if copy is not None:
                 yield copy
 
@@ -192,7 +217,7 @@ def _read(data, name, size, kind):
 
 
 def _is_solid(material):
-    if material is None or material.node_tree is None:
+    if material is None or material.node_tree is None or not material.node_tree.nodes:
         return True
     shader = next((n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
     return shader is not None and not shader.inputs['Alpha'].is_linked and shader.inputs['Alpha'].default_value == 1
@@ -214,8 +239,8 @@ def _mesh(name, points, corners, sizes, uv, normals):
 
 
 def _materials(kinds, what, report):
-    """{(.mtl path as given, whether projected): its (first) material, see-through by its texture whatever its
-    Opacity}, without those with no .mtl. No model names these textures, so the converter hasn't joined the split ones."""
+    """{(.mtl path as given, whether projected): (its (first) material, its Look)}, the material see-through by its texture whatever
+    its Opacity, without those with no .mtl. No model names these textures, so the converter hasn't joined the split ones."""
     infos = {}
     for mtl, projected in sorted(kind for kind in kinds if kind[0]):
         path = f"{os.path.splitext(mtl)[0]}.mtl"
@@ -223,49 +248,75 @@ def _materials(kinds, what, report):
         if root is None:
             continue
         parts = root.find("SubMaterials")
-        info = materials.read_material(parts[0] if parts is not None and len(parts) else root, path)
+        element = parts[0] if parts is not None and len(parts) else root
+        info = materials.read_material(element, path)
+        look = _look(element, info) if info.shader in SC_DECALS else Look()
         infos[mtl, projected] = path, projected, info._replace(
             shader="illum", opacity=min(info.opacity, 0.9999), alpha_test=0 if projected else info.alpha_test,
-            flags=info.flags - {"GLOSS_DIFFUSEALPHA"})
+            flags=info.flags - {"GLOSS_DIFFUSEALPHA"}), look
     if constants.texture_extension == ".dds":
-        files = {os.path.normpath(utilities.get_filename(f, ".dds")) for *_, info in infos.values() for f in info.textures.values() if f}
+        files = {os.path.normpath(utilities.get_filename(f, ".dds")) for _, _, info, _ in infos.values() for f in info.textures.values() if f}
         unreadable = _fix_textures(files, unsplitter_command())
         if unreadable:
             report.add_warning(f"{len(unreadable)} {what} textures Blender can't read (split or SNORM); install DDS-Unsplitter "
                                f"({unsplitter.DOWNLOAD_URL}) and set it in the add-on preferences")
-    return {kind: _material(*info) for kind, info in infos.items()}
+    return {kind: (_material(*settings), settings[-1]) for kind, settings in infos.items()}
 
 
-def _material(path, projected, info):
+def _look(element, info):
+    params = element.find("PublicParams")
+    number = lambda name, default: float(params.get(name, default)) if params is not None else default
+    mod = element.find("Textures/Texture/TexMod")
+    return Look(number("AngleFadeThreshold", drape.FACING), number("AlphaFalloff", 2.0), float(element.get("Shininess", 128)) / 255,
+                min(number("ColorBlendFactor", 1.0), 1.0), info.textures.get("TexSlot12"),
+                tuple(float(mod.get(f"Tile{side}", 1)) for side in "UV") if mod is not None else (1.0, 1.0))
+
+
+def _material(path, projected, info, look):
     material = bpy.data.materials.new(os.path.splitext(os.path.basename(path.replace("\\", "/")))[0])
     material.use_nodes = True
     materials.build_material(material, info, constants.texture_extension)
     material["cryengine_mtl"] = path
     material.surface_render_method = 'DITHERED'  # Blended ones are sorted by their object, hiding branches in front of them
     tree = material.node_tree
+    if look.smoothness is not None:
+        shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        smoothness = min(look.smoothness, SMOOTHEST)
+        shader.inputs['Roughness'].default_value = 1 - smoothness
+        gloss = materials._gloss_file(info.textures.get("Bumpmap"))
+        if gloss:
+            gloss = materials._image(tree, gloss, constants.texture_extension, 'Non-Color', (-900, -400))
+            tree.links.new(_math(tree, 'MULTIPLY_ADD', gloss.outputs['Color'], -smoothness, 1.0), shader.inputs['Roughness'])
+        if look.opacity_map:
+            shape = materials._image(tree, look.opacity_map, constants.texture_extension, 'Non-Color', (-900, 0))
+            tree.links.new(_math(tree, 'MULTIPLY', shape.outputs['Color'], info.opacity), shader.inputs['Alpha'])
     if projected:
-        for node in tree.nodes:
-            if node.type == 'TEX_IMAGE':
-                node.extension = 'CLIP'
-        _fade(tree, _projection(tree))
+        images = [n for n in tree.nodes if n.type == 'TEX_IMAGE']
+        for node in images:
+            node.extension = 'CLIP' if look.tile == (1.0, 1.0) else 'REPEAT'
+        if look.tile != (1.0, 1.0):
+            tiled = _node(tree, 'ShaderNodeMapping', {0: _node(tree, 'ShaderNodeUVMap').outputs[0], 'Scale': (*look.tile, 1.0)})
+            for node in images:
+                tree.links.new(tiled.outputs[0], node.inputs[0])
+        _fade(tree, _math(tree, 'MULTIPLY', _projection(tree, look), look.strength))
     elif "VERTCOLORS" in info.flags:  # A road's ends
         _fade(tree, _node(tree, 'ShaderNodeAttribute', attribute_name=FADE).outputs['Fac'])
     return material
 
 
-def _projection(tree):
+def _projection(tree, look):
     """How much of a projected decal shows: all of it within its box, fading in front of and behind it and on faces
     turned away (DeferredShading.cfx's DecalPassPS)."""
     x, y, z = _node(tree, 'ShaderNodeSeparateXYZ', {0: _node(tree, 'ShaderNodeAttribute', attribute_name=PLACE).outputs['Vector']}).outputs
     depth = _math(tree, 'MULTIPLY_ADD', z, -1.25, 0.375 - 0.2)
     steep = _math(tree, 'MULTIPLY_ADD', _math(tree, 'LESS_THAN', depth, 0.0), 5 - 1.2, 1.2)
-    share = _math(tree, 'SUBTRACT', 1.0, _math(tree, 'POWER', _math(tree, 'ABSOLUTE', _math(tree, 'MULTIPLY', depth, steep)), 2.0), clamp=True)
+    share = _math(tree, 'SUBTRACT', 1.0, _math(tree, 'POWER', _math(tree, 'ABSOLUTE', _math(tree, 'MULTIPLY', depth, steep)), look.falloff), clamp=True)
     for side in (x, y):
         share = _math(tree, 'MULTIPLY', share, _math(tree, 'LESS_THAN', _math(tree, 'ABSOLUTE', side), 1.0))
     facing = _node(tree, 'ShaderNodeVectorMath', {0: _node(tree, 'ShaderNodeNewGeometry').outputs['Normal'],
                                                   1: _node(tree, 'ShaderNodeAttribute', attribute_name=FRONT).outputs['Vector']},
                    operation='DOT_PRODUCT').outputs['Value']
-    turned = _node(tree, 'ShaderNodeMapRange', {0: facing, 1: drape.FACING, 2: 1.0}, interpolation_type='SMOOTHSTEP').outputs[0]
+    turned = _node(tree, 'ShaderNodeMapRange', {0: facing, 1: look.facing, 2: 1.0}, interpolation_type='SMOOTHSTEP').outputs[0]
     return _math(tree, 'MULTIPLY', share, turned)
 
 

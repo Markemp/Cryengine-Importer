@@ -13,7 +13,7 @@ Geometry Nodes instances on the container's bone; their models' prototypes sit i
 "<ship> Prototypes" collection. The entities a container places (doors, seats, props) go in its
 "<ship> <container> Entities" child collection: instances too, except an entity whose class has
 items of its own (a cabinet's extinguisher), which comes in as objects carrying them. Its lights
-go in "<ship> <container> Lights" as real lights (see sc_lights, sc_containers).
+go in "<ship> <container> Lights" as real lights, its decals in "<ship> <container> Decals" (see sc_lights, sc_containers).
 """
 
 import collections  # the standard library's: the add-on's own is .collections
@@ -31,10 +31,10 @@ from .sc_items import MODEL_PROPERTY, PORT_PROPERTY, attach, convert_models, han
 COMPONENTS = "{} Components"
 
 
-def import_ship(dcb, name, basedir, report, converter=None, interiors=True, lights=True):
+def import_ship(dcb, name, basedir, report, converter=None, interiors=True, lights=True, decals=True):
     """Import the ship called name (a short name, full record name or class id) from the
     DataForge database dcb, under the game folder basedir, with its object containers unless
-    interiors is False, and their lights unless lights is False. converter (a command list) first
+    interiors is False, and their lights and decals unless those are False. converter (a command list) first
     converts the models whose .usda is missing or outdated. Returns the ship's name, or None after report.fail()."""
     record = sc_entities.find_entity(dcb, name)
     model = sc_entities.entity_model(dcb, name) if record else None
@@ -43,7 +43,7 @@ def import_ship(dcb, name, basedir, report, converter=None, interiors=True, ligh
         return None
     name = record.name[len(sc_entities.ENTITY_PREFIX):]
     loadout = sc_entities.default_loadout(dcb, name)
-    containers = _read_containers(dcb, name, basedir, report, lights) if interiors else []
+    containers = _read_containers(dcb, name, basedir, report, lights, decals) if interiors else []
     gears = sc_entities.landing_gears(dcb, name)
     models = sc_entities.ship_models(model, loadout) + [g.geometry for g in gears]
     models += sorted({m for _, container in containers for m in container.models()})
@@ -115,16 +115,16 @@ def _store_paints(ship, paints, placed, basedir):
     material_sets.store(ship, sets, basedir, title=ship.name)
 
 
-def _read_containers(dcb, name, basedir, report, lights=True):
+def _read_containers(dcb, name, basedir, report, lights=True, decals=True):
     """[(ObjectContainer, Container)] for the ship's containers that are there to read; no
-    lights unless lights."""
+    lights unless lights, no decals unless decals."""
     result, classes = [], {}
     for container in sc_entities.object_containers(dcb, name):
         path = os.path.join(basedir, container.file)
         if not os.path.isfile(path):
             report.add_warning(f"{container.file}: object container not found")
             continue
-        result.append((container, sc_containers.read_container(dcb, path, container.file, lights, classes)))
+        result.append((container, sc_containers.read_container(dcb, path, container.file, lights, classes, decals)))
     return result
 
 
@@ -132,6 +132,7 @@ def _place_containers(dcb, containers, ship, root, basedir, report, converter=No
     """Each container in a "<ship> <container>" collection of its own, parented to the
     container's bone at the container's offset (in the ship's model space)."""
     prototypes = sc_containers.Prototypes(root, basedir, report)
+    placed_containers = []
     for container, held in containers:
         stem = os.path.splitext(os.path.basename(container.file))[0]
         collection = bpy.data.collections.new(f"{root.name} {stem}")
@@ -153,6 +154,8 @@ def _place_containers(dcb, containers, ship, root, basedir, report, converter=No
         if lights:
             ship[sc_lights.STATE_PROPERTY] = "default"
         report.add_imported(f"{stem} ({placed} objects, {lights} lights)")
+        placed_containers.append((held, collection, where, parent))
+    sc_containers.add_decals(placed_containers, set(root.all_objects), report)
     prototypes.report_missing()
 
 

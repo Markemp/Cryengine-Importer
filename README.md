@@ -49,6 +49,7 @@ It also imports a Star Citizen object container (`.socpak`: hangars, stations, s
 
 - **Child Containers** brings in the containers it places (a hangar's elevators, a station's modules), and theirs.
 - **Lights** brings in its lights, switchable between normal and emergency in the *Star Citizen Ship* panel.
+- **Decals** brings in the rust, dirt, puddles and markings on its surfaces, in `<container> Decals` collections you can hide. They're fixed in place: if you move a model, its decals stay behind.
 - Animated parts (doors, elevators) come in with their clips, switchable in the same panel.
 
 For a Crysis 3 vehicle on its own, pick its script in `Scripts/Entities/Vehicles/Implementations/Xml`. The vehicles that levels and prefabs place come in the same way: rigged, with their lights off. With one selected, the **Vehicle** panel (3D view sidebar, Cryengine tab) has:
@@ -111,7 +112,7 @@ Facial clips (KCD2's `facials.dba`) become actions on the head's shape keys, so 
 Imports a Star Citizen ship or ground vehicle from the game's DataForge database (`Data/Game2.dcb`), with its default loadout and paints, converting the models it needs. Pick the ship in the **Ship** field (it suggests the 859 ships and vehicles as you type), or leave it empty to search a list.
 
 - Loadout items sit on their hardpoints, nested items on their items' hardpoints, in a `<ship> Components` collection. The landing gear comes in down.
-- **Interiors** brings in the ship's object containers as Geometry Nodes instances, one collection per container; **Lights** brings in their lights. A Carrack's interior lights slow EEVEE renders: turn their groups off in the panel for exterior shots.
+- **Interiors** brings in the ship's object containers as Geometry Nodes instances, one collection per container; **Lights** brings in their lights. A Carrack's interior lights slow EEVEE renders: turn their groups off in the panel for exterior shots. **Decals** brings in the interiors' rust, dirt and markings.
 
 The **Star Citizen Ship** panel (Cryengine sidebar tab, with the ship selected):
 
@@ -148,7 +149,7 @@ Kingdom Come: Deliverance II also has:
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- The objects of Kingdom Come: Deliverance 2's levels aren't imported, nor are the decals placed in Star Citizen's interiors and stations (those built into its models are).
+- The objects of Kingdom Come: Deliverance 2's levels aren't imported.
 - Star Citizen: planets and other procedural locations aren't imported. Materials that blend several layers (`LayerBlend`: weapons, components) show their first layer only. Legacy `Prefabs/*.xml` work, but their editor (Designer) meshes are left out.
 - Converting runs on Windows only.
 

@@ -52,7 +52,7 @@
 
 - Prefab libraries (MWO, KCD2, Star Citizen) with nested prefabs, lights and material overrides, converting their models. Large prefabs become instances.
 - Crysis 3 vehicles: pick a vehicle script (`Scripts/Entities/Vehicles/Implementations/Xml`) in the Prefab importer to bring in that vehicle alone. Vehicles in levels and prefabs come in the same way. Their lights come in switched off, and the Cryengine sidebar's Vehicle panel switches them by group (Headlights, Brake, Reverse, Warning). Their paints are material sets. Each vehicle is rigged: the Vehicle panel aims turrets, steers, rolls the wheels and moves each wheel's suspension (wishbones and dampers follow), all within the game's limits, and the vehicle's own clips (helicopter rotors, alien gunship wings and thrusters) are actions.
-- Star Citizen object containers (`.socpak`): hangars, stations and ship interiors, with child containers, lights (normal and emergency) and animated doors and elevators.
+- Star Citizen object containers (`.socpak`): hangars, stations and ship interiors, with child containers, lights (normal and emergency), animated doors and elevators, and the rust, dirt, puddles and markings on their surfaces.
 
 ## Star Citizen Ship panel
 
@@ -71,6 +71,6 @@
 
 - Asset imports need the model converted beforehand.
 - Kingdom Come: Deliverance II levels bring in their textured terrain only, not their objects, roads or decals.
-- Levels have no fog, and water is still. Decals stay where they are if you move the model under them.
-- Star Citizen planets aren't imported, nor are the decals placed in its interiors and stations; layer-blended materials show their first layer only.
+- Levels have no fog, and water is still. Decals, in levels and in Star Citizen's interiors, stay where they are if you move the model under them.
+- Star Citizen planets aren't imported; layer-blended materials show their first layer only.
 - Converting runs on Windows only.

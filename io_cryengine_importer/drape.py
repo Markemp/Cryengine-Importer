@@ -22,7 +22,7 @@ class Laid(NamedTuple):
 
 
 BEHIND, IN_FRONT = 0.527, 0.3  # How far a decal's image reaches from its middle, in its half sizes
-FACING = 0.55                  # The least a face may face it (a cosine): D3DDeferredShading.cpp, DeferredShading.cfx
+FACING = 0.55                  # The least a face may face it (a cosine), if its material doesn't say: D3DDeferredShading.cpp, DeferredShading.cfx
 
 
 class Surface(NamedTuple):
@@ -63,8 +63,8 @@ def decal_box(centre, axes):
     return centre - side + ends.min(0), centre + side + ends.max(0)
 
 
-def wrap(centre, axes, surface):
-    """The surface's triangles that reach into a decal's box and face it, whole; None without any."""
+def wrap(centre, axes, surface, facing=FACING):
+    """The surface's triangles that reach into a decal's box and face it (by more than facing), whole; None without any."""
     low, high = decal_box(centre, axes)
     near = np.ones(surface.low.shape[1], bool)
     for axis in range(3):
@@ -74,7 +74,7 @@ def wrap(centre, axes, surface):
     place = (corners - centre) @ np.linalg.inv(axes).T
     first, last = place.min(1), place.max(1)
     front = axes[:, 2] / np.linalg.norm(axes[:, 2])
-    kept = ((first < [1, 1, IN_FRONT]) & (last > [-1, -1, -BEHIND])).all(1) & ((normals @ front) > FACING).any(1)
+    kept = ((first < [1, 1, IN_FRONT]) & (last > [-1, -1, -BEHIND])).all(1) & ((normals @ front) > facing).any(1)
     if not kept.any():
         return None
     return Copy(*(v[kept].reshape(-1, 3) for v in (corners, normals, place)))

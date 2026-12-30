@@ -17,7 +17,7 @@ from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sc_fixtures import GATLING_ID, NO_REF, Ref, gladius_builder
-from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, entities, soc_file, write_socpak
+from socpak_fixtures import IDENTITY, LIGHT_GROUP, LONE_LIGHT, brush_record, decal_record, entities, soc_file, write_socpak
 from io_cryengine_importer.dataforge import open_dataforge
 from io_cryengine_importer import constants, material_sets, placements, sc_containers, sc_lights
 from io_cryengine_importer.import_report import ImportReport
@@ -240,9 +240,9 @@ class ShipTestCase(unittest.TestCase):
         with open(full + ".usda", "w", encoding="utf-8") as f:
             f.write(usda)
 
-    def run_import(self, converter=None, interiors=True, lights=True):
+    def run_import(self, converter=None, interiors=True, lights=True, decals=True):
         return import_ship(self.dcb, "AEGS_Gladius", self.game, self.report, converter=converter,
-                           interiors=interiors, lights=lights)
+                           interiors=interiors, lights=lights, decals=decals)
 
     def on_port(self, port):
         return [o for o in bpy.data.objects if o.get(PORT_PROPERTY) == port]
@@ -644,6 +644,15 @@ class TestShipOperator(ShipTestCase):
             self.assertEqual(lights, import_ship.call_args.kwargs["lights"])
         self.assertTrue(bpy.ops.import_scene.sc_ship.get_rna_type().properties["lights"].default)
 
+    def test_decals_come_in_unless_turned_off(self):
+        from unittest import mock
+        from io_cryengine_importer import sc_ship_import
+        for decals in (True, False):
+            with mock.patch.object(sc_ship_import, "import_ship", return_value=None) as import_ship:
+                bpy.ops.import_scene.sc_ship(filepath=self.dcb_path(), ship="AEGS_Gladius", convert_models=False,
+                                             auto_save_file=False, decals=decals)
+            self.assertEqual(decals, import_ship.call_args.kwargs["decals"])
+
     def test_the_light_switch_operator_sets_the_active_ships_lights(self):
         from unittest import mock
         ship = bpy.data.objects.new("Ship", None)
@@ -710,6 +719,7 @@ class TestInterior(ShipTestCase):
     """The Gladius with one object container, on its animated_interior bone 2 m forward."""
     containers = ((INTERIOR.lower(), (0, 0, 0), (0, 2, 0), "animated_interior"),)
     entities = None  # The container's entity XML (bytes)
+    decals, materials = (), ()  # Its decal records and their materials
 
     def setUp(self):
         super().setUp()
@@ -721,7 +731,8 @@ class TestInterior(ShipTestCase):
         moved = (1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0)
         write_socpak(os.path.join(self.game, INTERIOR), {"interior.soc": soc_file(
             [SEAT.lower() + ".cgf", PANEL.lower() + ".cgf"],
-            [brush_record(0, IDENTITY), brush_record(0, moved), brush_record(1, TURNED)], entities=self.entities)})
+            [brush_record(0, IDENTITY), brush_record(0, moved), brush_record(1, TURNED), *self.decals],
+            materials=self.materials, entities=self.entities)})
 
     def interior(self):
         return bpy.data.collections.get("AEGS_Gladius interior")
@@ -1239,6 +1250,84 @@ class TestShipInteriorDoors(ContainerDoorsTestCase):
         self.assertEqual((0, 2, 0), first.matrix_world.translation.to_tuple(4))
 
 
+RUST = '<Material Shader="Decal" Diffuse="1,1,1" Opacity="1"><Textures><Texture Map="TexSlot1" File="textures/rust.dds"/></Textures></Material>'
+
+
+class TestInteriorDecals(TestInterior):
+    """The Gladius' interior with a rust stain on its first seat."""
+    decals = (decal_record(0, (0, 0, 0, 1), (0.25, 0.25, 0), 1.0),)
+    materials = ("materials/decals/rust",)
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.game, "materials", "decals"))
+        self.model_file("materials/decals/rust.mtl", RUST)
+
+    def test_decals_are_copied_from_what_they_cover_in_a_collection_of_their_own(self):
+        self.run_import()
+        rust, = bpy.data.collections["AEGS_Gladius interior Decals"].objects
+        self.assertGreater(len(rust.data.polygons), 0)
+        self.assertEqual(("rust", False), (rust.active_material.name, rust.visible_shadow))
+        middle = sum((rust.matrix_world @ v.co for v in rust.data.vertices), Vector()) / len(rust.data.vertices)
+        self.assertLess(abs(middle.y - 2), 1.5)  # On the seat, 2 m forward with its container
+
+    def test_decals_move_with_the_containers_bone(self):
+        self.run_import()
+        rust, = bpy.data.collections["AEGS_Gladius interior Decals"].objects
+        self.assertEqual(("AEGS_Gladius", "animated_interior"), (rust.parent.name, rust.parent_bone))
+
+    def shader(self, **attributes):
+        """The rust's Principled node, imported with these .mtl attributes, textures and parameters."""
+        textures = attributes.pop("textures", {"TexSlot1": "textures/rust.dds"})
+        params = " ".join(f'{k}="{v}"' for k, v in attributes.pop("params", {}).items())
+        tags = "".join(f'<Texture Map="{slot}" File="{file}">{attributes.get("mod", "")}</Texture>' for slot, file in textures.items())
+        self.model_file("materials/decals/rust.mtl", f'''<Material Shader="Decal" Diffuse="1,0,0" Opacity="{attributes.get("opacity", 1)}"
+            Shininess="{attributes.get("shininess", 255)}"><Textures>{tags}</Textures><PublicParams {params}/></Material>''')
+        self.run_import()
+        self.nodes = bpy.data.materials["rust"].node_tree.nodes
+        return next(n for n in self.nodes if n.type == 'BSDF_PRINCIPLED')
+
+    def test_a_decal_is_as_smooth_as_its_material_says(self):
+        self.assertAlmostEqual(0.2, self.shader(shininess=204).inputs['Roughness'].default_value, places=4)
+
+    def test_a_decals_gloss_map_varies_its_smoothness(self):
+        os.makedirs(os.path.join(self.game, "textures"))
+        self.model_file("textures/rust_ddna_gloss.dds", "")
+        shader = self.shader(textures={"TexSlot1": "textures/rust.dds", "TexSlot2": "textures/rust_ddna.dds"})
+        self.assertTrue(shader.inputs['Roughness'].is_linked)
+        self.assertIn("rust_ddna_gloss.dds", [n.image.name for n in self.nodes if n.type == 'TEX_IMAGE'])
+
+    def test_a_decal_is_never_a_perfect_mirror(self):
+        self.assertAlmostEqual(0.05, self.shader(shininess=255).inputs['Roughness'].default_value, places=4)
+
+    def test_a_decals_shape_can_come_from_an_opacity_map(self):
+        shader = self.shader(textures={"TexSlot12": "textures/rust_opac.dds"})
+        self.assertTrue(shader.inputs['Alpha'].is_linked)
+        self.assertEqual((1, 0, 0), tuple(shader.inputs['Base Color'].default_value)[:3])
+        image, = [n for n in self.nodes if n.type == 'TEX_IMAGE']
+        self.assertEqual(('Non-Color', 'CLIP'), (image.image.colorspace_settings.name, image.extension))
+
+    def test_a_tiled_decal_repeats_its_image(self):
+        self.shader(mod='<TexMod TileU="5" TileV="4"/>')
+        image, = [n for n in self.nodes if n.type == 'TEX_IMAGE']
+        self.assertEqual('REPEAT', image.extension)
+        self.assertEqual([5, 4, 1], list(image.inputs[0].links[0].from_node.inputs['Scale'].default_value))
+
+    def test_a_decal_that_only_changes_the_gloss_is_not_seen(self):
+        self.shader(params={"ColorBlendFactor": 0})
+        self.assertNotIn("AEGS_Gladius interior Decals", bpy.data.collections)
+
+    def test_decals_can_be_left_out(self):
+        self.run_import(decals=False)
+        self.assertNotIn("AEGS_Gladius interior Decals", bpy.data.collections)
+
+    def test_a_missing_decal_material_is_reported(self):
+        os.remove(os.path.join(self.game, "materials", "decals", "rust.mtl"))
+        self.run_import()
+        self.assertTrue(any("rust" in str(s) for s in self.report.skipped), self.report.skipped)
+        self.assertNotIn("AEGS_Gladius interior Decals", bpy.data.collections)
+
+
 class TestSocpakImport(ShipTestCase):
     """A hangar .socpak on its own: two seats, a door (its class's model), a light group, and two
     child containers, an elevator 10 m along y turned 90 degrees about z, and one that isn't there."""
@@ -1316,6 +1405,17 @@ class TestSocpakImport(ShipTestCase):
         self.run_socpak(lights=False)
         self.assertNotIn("hangar Lights", bpy.data.collections)
 
+    def test_a_containers_decals_land_on_its_childrens_models_too(self):
+        os.makedirs(os.path.join(self.game, "materials", "decals"))
+        self.model_file("materials/decals/rust.mtl", RUST)
+        write_socpak(os.path.join(self.game, HANGAR), {
+            "hangar.soc": soc_file([SEAT.lower() + ".cgf"], [brush_record(0, IDENTITY), decal_record(0, (0, 0, 0, 1), (0, 10, 0), 2.0)],
+                                   materials=["materials/decals/rust"]), "hangar.xml": HANGAR_XML.encode()})
+        self.run_socpak()
+        rust, = bpy.data.collections["hangar Decals"].objects
+        self.assertEqual(bpy.data.objects["hangar"], rust.parent)
+        self.assertLess(abs((rust.matrix_world @ rust.data.vertices[0].co).y - 10), 3)
+
     def test_without_dataforge_only_entities_naming_their_own_model_come_in(self):
         self.run_socpak(dcb=False)
         self.assertNotIn("hangar Entities", bpy.data.collections)
@@ -1340,14 +1440,15 @@ class TestSocpakImport(ShipTestCase):
         import io_cryengine_importer as addon
         addon.register()
         self.addCleanup(addon.unregister)
-        for children, lights in ((True, True), (False, False)):
+        for children, lights, decals in ((True, True, False), (False, False, True)):
             with mock.patch.object(sc_containers, "import_socpak", return_value="hangar") as import_socpak:
                 result = bpy.ops.import_scene.prefab(filepath=os.path.join(self.game, HANGAR), convert_models=False,
-                                                     auto_save_file=False, child_containers=children, lights=lights)
+                                                     auto_save_file=False, child_containers=children, lights=lights,
+                                                     decals=decals)
             self.assertEqual({'FINISHED'}, result)
             args, kwargs = import_socpak.call_args
             self.assertEqual((os.path.join(self.game, HANGAR), self.game), args[:2])
-            self.assertEqual((children, lights, None), (kwargs["children"], kwargs["lights"], kwargs["converter"]))
+            self.assertEqual((children, lights, decals, None), (*(kwargs[k] for k in ("children", "lights", "decals", "converter")),))
             self.assertIsNotNone(kwargs["dcb"])  # Game2.dcb in the game folder
 
     def test_its_models_are_converted_first_childrens_included(self):

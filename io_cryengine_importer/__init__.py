@@ -303,6 +303,11 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         name="Lights",
         description="Star Citizen .socpak: bring in its lights, switchable between normal running and emergency",
         default=True)
+    decals: BoolProperty(
+        name="Decals",
+        description="Star Citizen .socpak: bring in the rust, dirt, puddles and markings on its surfaces. They don't "
+                    "follow what you move afterwards",
+        default=True)
     texture_type: EnumProperty(
         name="Texture Type",
         description="Identify the type of texture file imported into the Texture nodes.",
@@ -331,10 +336,10 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
             report = Cryengine_Importer.import_socpak(
                 context, use_dds=self.use_dds, use_tif=self.use_tif, auto_save_file=self.auto_save_file,
                 convert_models=self.convert_models, child_containers=self.child_containers, lights=self.lights,
-                path=self.filepath)
+                decals=self.decals, path=self.filepath)
             self.report({report.severity}, report.summary())
             return {'FINISHED'}
-        keywords = self.as_keywords(ignore=("texture_type", "child_containers", "lights", 
+        keywords = self.as_keywords(ignore=("texture_type", "child_containers", "lights", "decals",
                                             "filter_glob",
                                             "path_mode",
                                             "filepath",
@@ -362,6 +367,7 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
         box.label(text="Star Citizen .socpak")
         box.prop(self, "child_containers")
         box.prop(self, "lights")
+        box.prop(self, "decals")
 
 def _online_access():
     return bpy.app.online_access
@@ -733,6 +739,11 @@ class SCShipOptions:
         description="Bring in the interiors' lights, switchable between normal running and emergency "
                     "(a big ship has about two thousand)",
         default=True)
+    decals: BoolProperty(
+        name="Decals",
+        description="Bring in the rust, dirt and markings on the interiors' surfaces. They don't follow what you "
+                    "move afterwards",
+        default=True)
     auto_save_file: BoolProperty(
         name="Save File",
         description="Save the .blend next to the ship's model",
@@ -742,8 +753,8 @@ class SCShipOptions:
         use_tif = self.texture_type == 'OFF'
         report = Cryengine_Importer.import_sc_ship(
             context, use_dds=not use_tif, use_tif=use_tif, auto_save_file=self.auto_save_file,
-            convert_models=self.convert_models, interiors=self.interiors, lights=self.lights, path=self.filepath,
-            ship=ship)
+            convert_models=self.convert_models, interiors=self.interiors, lights=self.lights, decals=self.decals,
+            path=self.filepath, ship=ship)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -785,7 +796,7 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
             return self.import_ship(context, self.ship)
         return bpy.ops.import_scene.sc_ship_pick('INVOKE_DEFAULT', filepath=self.filepath, texture_type=self.texture_type,
                                                  convert_models=self.convert_models, interiors=self.interiors,
-                                                 lights=self.lights,
+                                                 lights=self.lights, decals=self.decals,
                                                  auto_save_file=self.auto_save_file)
 
     def draw(self, context):
@@ -802,9 +813,10 @@ class SCShipImporter(SCShipOptions, bpy.types.Operator, ImportHelper):
         layout.prop(self, "ship")
         layout.prop(self, "convert_models")
         layout.prop(self, "interiors")
-        row = layout.row()
-        row.enabled = self.interiors
-        row.prop(self, "lights")
+        column = layout.column()
+        column.enabled = self.interiors
+        column.prop(self, "lights")
+        column.prop(self, "decals")
         layout.prop(self, "auto_save_file")
 
 

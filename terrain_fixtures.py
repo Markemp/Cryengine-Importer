@@ -24,7 +24,8 @@ def name_field(name, size=256, junk=b""):
     return raw + b"\0" * (size - len(raw))
 
 
-def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 64, 64, 10)):
+def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 64, 64, 10),
+                       vegetation=("objects/tree.cgf",), brushes=("objects/rock.cgf",)):
     """A whole version 29 terrain.dat of one 64 m sector (1 m units): 4-byte samples (height steps
     << 20 | surface index), 6 LOD errors, the height step where others keep the range."""
     size = round(len(leaf_samples) ** 0.5)
@@ -32,7 +33,7 @@ def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 
     node += struct.pack(f"<{len(leaf_samples)}I", *(h << 20 | s for h, s in leaf_samples)) + b"\0" * 24
     node += surface_types + b"\0" * (-len(surface_types) % 4)
     data = struct.pack("<4b2if2i2f", 29, 0, 6, 1, 0, 64, 1.0, 64, 1, 0.0038, -1.0)
-    data += tables_bytes(("objects/tree.cgf",), ("objects/rock.cgf",), version=29) + node + octree_node([b"\x63" * 40], version=8)
+    data += tables_bytes(vegetation, brushes, version=29) + node + octree_node([b"\x63" * 40], version=8)
     return data[:4] + struct.pack("<i", len(data)) + data[8:]
 
 
@@ -157,3 +158,28 @@ def cover_bytes(index, tiles, multiplier=1.0, texture_format=24, size=256):
     data = b"CRY\0" + struct.pack("<2B3Hf", 100, 0, 9, 2, 0, multiplier) + layer * 2
     data += struct.pack(f"<H{len(index)}h", len(index), *index)
     return data + b"".join(tile + b"\0" * size_bytes for tile in tiles)
+
+
+HLOD_BOX = (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+
+
+def model_bytes(index, matrix, material=-1):
+    return struct.pack("<i6fH10xH2x12f4xi4x", 1, *HLOD_BOX, 0, index, *matrix, material)
+
+
+def plant_bytes(index, x, y, z=0.0, scale=1.0, angle=0):
+    return struct.pack("<i6fH10xH2x4f2B2x", 2, *HLOD_BOX, 0, index, x, y, z, scale, 0, angle)
+
+
+def hlods_bytes(tree):
+    """(hlods.xml, hlods.dat) of a nested (name, records, children) tree."""
+    data = bytearray(struct.pack("<I", 2))
+
+    def node(name, records, children):
+        block = b"".join(records)
+        offset = len(data)
+        data.extend(struct.pack("<I", len(block)) + block)
+        inner = "".join(node(*child) for child in children)
+        return f'<HLod DataOffset="{offset}" DataSize="{len(block) + 4}" Name="{name}">{inner}</HLod>'
+
+    return node(*tree).encode(), bytes(data)

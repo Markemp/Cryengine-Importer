@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
 from test_vehicles_blender import write_vehicle
-from terrain_fixtures import (decal_bytes, bc3_tile, brush_bytes, cover_bytes, header_bytes, kcd2_terrain_bytes, merged_sector_block as block,
-                              node_bytes, road_piece_bytes, terrain_dat_bytes, vegetation_bytes, water_volume_bytes)
+from terrain_fixtures import (decal_bytes, bc3_tile, brush_bytes, cover_bytes, header_bytes, hlods_bytes, kcd2_terrain_bytes,
+                              merged_sector_block as block, model_bytes, node_bytes, plant_bytes, road_piece_bytes, terrain_dat_bytes, vegetation_bytes, water_volume_bytes)
 from types import SimpleNamespace
 from unittest import mock
 
@@ -746,14 +746,14 @@ class TestImportLevelTerrain(LevelTestCase):
         self.run_import(mode='OBJECTS', terrain_spacing=32)
         self.assertIn("mud", " ".join(self.report.warnings))
 
-    def test_kcd2_terrain_comes_in_without_its_objects(self):
+    def test_kcd2_terrain(self):
         self.write_ground_textures()
         self.level_pak(kcd2_terrain_bytes([(20 * i, 0) for i in range(4)], b"\x00"), leveldata=self.SURFACES)
         self.run_import(mode='OBJECTS', terrain_spacing=32)
         z = sorted({round(v.co.z, 2) for v in self.terrain_objects()["Terrain"].data.vertices})
         self.assertEqual((2.0, 5.0), (z[0], z[-1]))
         self.assertIsNone(self.report.error)
-        self.assertIn("version 29", " ".join(self.report.warnings))
+        self.assertIn("aren't read yet", " ".join(self.report.warnings))
         (material,) = self.terrain_objects()["Terrain"].data.materials
         (layer,) = [n for n in material.node_tree.nodes if n.label == "mud"]
         self.assertEqual(150, layer.inputs["Fade"].default_value)  # Its SecondPassDistance, 1.5
@@ -1116,6 +1116,52 @@ class TestWaterVolumes(LevelTestCase):
                 red, _, blue = self.seen_from_above(**options)
                 self.assertAlmostEqual(clarity, red, delta=0.05)
                 self.assertAlmostEqual(1 - clarity, blue, delta=0.05)
+
+
+class TestKcd2Objects(LevelTestCase):
+    """KCD2's models and plants, from hlods.xml and hlods.dat, by the game's own groups."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("objects/natural/vegetation/leaves/leaves_a.usda", usda(("leaves_a", (0, 0, 0))))
+        self.write_level(
+            ("Main", [model_bytes(0, trs_matrix((5, 6, 7), None, None))], [
+                ("city", [], [("gate", [model_bytes(0, trs_matrix((1, 2, 3), None, None))], [])]),
+                ("fort", [], [("gate", [model_bytes(0, trs_matrix((50, 2, 3), None, None))], [])])]),
+            ("vegetation_0", [plant_bytes(0, 1, 1), plant_bytes(1, 2, 2), plant_bytes(1, 3, 3)], []))
+
+    def write_level(self, *groups):
+        tree, data = hlods_bytes(("root", [], groups))
+        self.level_pak(kcd2_terrain_bytes([(0, 0)] * 4, b"\x00", vegetation=["objects/grass.cgf", "objects/natural/vegetation/leaves/leaves_a.cgf"],
+                                          brushes=["objects/rock.cgf"]),
+                       extra={"terrain/hlods.xml": tree, "terrain/hlods.dat": data})
+
+    def test_models_come_in_by_the_games_groups(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32, layers=["main"])  # What a script naming no layers gets
+        self.assertIsNone(self.report.error)
+        main = bpy.data.collections["Layers"].children["Main"]
+        self.assertEqual([(5, 6, 7)], [tuple(o.location) for o in main.objects])
+        self.assertEqual({"city": (1, 2, 3), "fort": (50, 2, 3)},
+                         {area.name: tuple(area.children[0].objects[0].location) for area in main.children})
+        self.assertTrue(all(area.children[0].name.startswith("gate") for area in main.children))
+
+    def test_plants_are_hidden_instances_with_fallen_leaves_apart(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        found = {name: [(o.name, len(o.data.vertices)) for o in bpy.data.collections[name].objects]
+                 for name in ("Vegetation", "Fallen Leaves")}
+        self.assertEqual({"Vegetation": [("grass instances", 1)], "Fallen Leaves": [("leaves_a instances", 2)]}, found)
+        self.assertTrue(self.layer("Vegetation").exclude and self.layer("Fallen Leaves").exclude)
+
+    def test_plants_can_be_left_out(self):
+        self.run_import(mode='OBJECTS', terrain_spacing=32, vegetation=False)
+        self.assertFalse({"Vegetation", "Fallen Leaves"} & set(bpy.data.collections.keys()))
+
+    def test_unreadable_objects_leave_the_terrain(self):
+        self.write_level(("Main", [b"\x09" + bytes(103)], []))
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        self.assertIsNone(self.report.error)
+        self.assertIn("Terrain", bpy.data.collections)
+        self.assertIn("unknown type", " ".join(self.report.warnings))
 
 
 class TestGroundCover(LevelTestCase):

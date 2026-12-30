@@ -11,10 +11,12 @@ shared instancing backend (instancing.py).
                        region, and an Ocean plane if any terrain is below it)
   Hidden In Game      (excluded: collision proxies, terrain shadow casters, HiddenInGame / nodraw entities)
   Vegetation          (excluded)
+  Fallen Leaves       (excluded: KCD2's fallen leaves and branches, three quarters of its plants)
   Ground Cover        (excluded: Crysis 3's grass and flowers from merged_meshes_sectors, always instances)
   Layers
     <layer>           (the layers picked, nested as Crysis 3 nests them: their brushes, entities, lights,
-                       lakes and rivers; its roads and decals in <layer> Roads and <layer> Decals)
+                       lakes and rivers; its roads and decals in <layer> Roads and <layer> Decals.
+                       KCD2: the game's groups of objects instead, a building in its area, its interior in it)
     No Layer          (what is on none)
   Destroyed           (excluded: destructibles' destroyed models)
   <level> Missing     (boxes for models with no .usda)
@@ -26,10 +28,10 @@ import os
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, decals as level_decals, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
+from . import (conversion, converter as cry_converter, decals as level_decals, hlods, instancing, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
                terrain_dat, terrain_material, time_of_day, water, water_volumes, weapons, vehicle_import)
 from .collections import _find_layer_collection
-from .placements import (Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, use_instances,
+from .placements import (IDENTITY, Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, stem, use_instances,
                          with_archetype_models)
 from .prefabs import _make_light, override_mtl_path
 from .terrain_dat import BrushRecord, DecalRecord, RoadRecord, WaterRecord
@@ -74,8 +76,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         data = files.terrain
         header, tables, records = _terrain_objects(data)
         if header.version not in terrain_dat.OBJECT_VERSIONS:
-            report.add_warning(f"{level}: only the terrain comes in, as the objects of a terrain.dat version "
-                               f"{header.version} (Kingdom Come: Deliverance 2) aren't read yet")
+            report.add_warning(f"{level}: its roads, decals, water, lights, doors and furniture aren't read yet "
+                               f"(Kingdom Come: Deliverance 2)")
         layer_names = level_pak.layer_names(files.leveldata)
         placements = placements_from_terrain(tables, records, layer_names)
         square = region_square(region_centre, region_radius, header)
@@ -104,7 +106,12 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             roads, projected = ({kind: group for kind, group in groups.items() if not kind[0] or kind[0].lower() in picked}
                                 for groups in (roads, projected))
         parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
-        cover = _ground_cover(level, level_pak_path, tables, square, report) if ground_cover else []
+        grouped, plants = _grouped_objects(level, level_pak_path, tables, square, report)
+        placements += grouped  # After the layers are picked: these are on none
+        titles = _group_titles(grouped, parents)
+        fields = [("Ground Cover", *found) for found in _ground_cover(level, level_pak_path, tables, square, report)] if ground_cover else []
+        fields += [("Fallen Leaves" if hlods.is_litter(placement.mesh) else "Vegetation", placement, arrays)
+                   for placement, arrays in plants] if vegetation else []
     except ValueError as e:
         report.fail(f"{level}: {e}")
         return None
@@ -127,7 +134,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     others = [other for other in others if not vehicle_import.is_vehicle(other[0], scripts)]
     vehicle_sources = vehicle_import.entity_sources([v[0] for v in vehicles], scripts, archetypes, basedir)
     items = weapons.item_models(basedir) if any(p.equipment for p in placements) else {}
-    _convert_models(placements + [p for p, _ in cover], model_path, level_pak_path, level_dir, basedir, converter, report,
+    _convert_models(placements + [p for _, p, _ in fields], model_path, level_pak_path, level_dir, basedir, converter, report,
                     extra=vehicle_sources, items=items)
     vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
 
@@ -162,7 +169,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         "Vegetation" apart from our own collection."""
         name = layer or NO_LAYER
         parent = parents.get(name.lower()) if depth < MAX_LAYER_DEPTH else None
-        return target(name, layer_target(parent, depth + 1)[0] if parent else target("Layers")[0],
+        return target(titles.get(name.lower(), name), layer_target(parent, depth + 1)[0] if parent else target("Layers")[0],
                       key=("layer", name.lower()))
 
     def layer_part(layer, name):
@@ -212,15 +219,13 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         models = [p for p in models if not sky.is_sky_model(p)]
         if models:
             missing += place(models, collection, prototype_for)[1]
-    if cover:
-        collection = _new_collection("Ground Cover", root, exclude=True)
-        for placement, (positions, matrices) in cover:
-            prototype = prototype_for(placement)
-            if prototype is None:
-                report.add_skipped(placement.name, f"ground cover model not found: {usd_path(placement)}")
-            else:
-                instancing.place_matrices(placement.name, positions, matrices, collection, prototype)
-                report.add_imported(placement.name)
+    for name, placement, (positions, matrices) in fields:
+        prototype = prototype_for(placement)
+        if prototype is None:
+            report.add_skipped(placement.name, f"{placement.kind} model not found: {usd_path(placement)}")
+        else:
+            instancing.place_matrices(placement.name, positions, matrices, target(name, exclude=True)[0], prototype)
+            report.add_imported(placement.name)
     if projected:  # On what is there by now
         bpy.context.view_layer.update()
         still = {o for o in root.all_objects if o.parent is None or o.parent.type != 'ARMATURE'}  # Not characters and vehicles
@@ -255,13 +260,41 @@ def _ground_cover(level, level_pak_path, tables, square, report):
         if index >= len(tables.vegetation):
             unlisted += len(arrays[0]) // 3
             continue
-        mesh = tables.vegetation[index]
-        name = os.path.splitext(os.path.basename(mesh.replace("\\", "/")))[0]
-        cover.append((Placement(mesh=mesh, matrix=(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0), kind="ground cover", name=name),
-                      arrays))
+        cover.append((_field_of(tables.vegetation[index], "ground cover"), arrays))
     if unlisted:
         report.add_warning(f"{level}: {unlisted} ground cover plants left out: their type isn't in the level's list")
     return cover
+
+
+def _field_of(mesh, kind):
+    """A placement naming the model many instances share."""
+    return Placement(mesh=mesh, matrix=IDENTITY, kind=kind, name=stem(mesh))
+
+
+def _grouped_objects(level, level_pak_path, tables, square, report):
+    """KCD2's models as placements whose layer is their group's path, and its plants as _ground_cover's:
+    see hlods.py. None of either for another game's level, or one this can't read, which is reported."""
+    found = level_pak.read_matching(level_pak_path, lambda name: name in (hlods.TREE, hlods.DATA))
+    if len(found) < 2:
+        return [], []
+    try:
+        placements, plants = hlods.read(found[hlods.TREE], found[hlods.DATA], tables, square)
+    except ValueError as e:
+        report.add_warning(f"{level}: its models and plants are left out: {e}")
+        return [], []
+    return placements, [(_field_of(tables.vegetation[index], "vegetation"), arrays) for index, arrays in plants.items()]
+
+
+def _group_titles(placements, parents):
+    """{group path in lower case: its collection's name} of the grouped objects' groups, each added
+    to parents (as layers' are) under the group holding it."""
+    titles = {}
+    for path in {p.layer for p in placements if p.layer}:
+        while path and path.lower() not in titles:
+            parent, _, titles[path.lower()] = path.rpartition("/")
+            parents[path.lower()] = parent or None
+            path = parent
+    return titles
 
 
 def _convert_models(placements, model_path, level_pak_path, level_dir, basedir, converter, report, extra=(), items=None):

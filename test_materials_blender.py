@@ -329,7 +329,8 @@ class TestSurfaceColours(unittest.TestCase):
         image.save()
         bpy.data.images.remove(image)
 
-    def colour(self, flags, params="", mask=None, spec=None, alpha=1.0, diffuse="1,1,1"):
+    def colour(self, flags, params="", mask=None, spec=None, alpha=1.0, diffuse="1,1,1",
+               painted=(1.0, 1.0, 1.0), socket='Base Color'):
         maps = {"Diffuse": ("wall", self.GREY), "Custom": ("moss", self.GREEN), "Opacity": ("mask", mask and (mask, 0, 0)),
                 "Specular": ("spec", spec)}
         for name, colour in maps.values():
@@ -345,11 +346,12 @@ class TestSurfaceColours(unittest.TestCase):
         tree = material.node_tree
         glow = tree.nodes.new('ShaderNodeEmission')
         shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
-        tree.links.new(shader.inputs['Base Color'].links[0].from_socket, glow.inputs[0])
+        tree.links.new(shader.inputs[socket].links[0].from_socket, glow.inputs[0])
         tree.links.new(glow.outputs[0], next(n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Surface'])
         bpy.ops.mesh.primitive_plane_add(size=10)
         plane = bpy.context.object
         plane.data.attributes.new("displayOpacity", 'FLOAT', 'POINT').data.foreach_set("value", [alpha] * 4)
+        plane.data.attributes.new("displayColor", 'FLOAT_COLOR', 'POINT').data.foreach_set("color", (*painted, 1.0) * 4)
         plane.data.materials.append(material)
         middle = rendered_middle(self.folder.name, (0, 0, 5), 0.1)
         bpy.data.objects.remove(plane)
@@ -373,6 +375,17 @@ class TestSurfaceColours(unittest.TestCase):
             with self.subTest(green):
                 self.assertColour(self.recoloured(*tint), self.colour(
                     "%COLORIZING_WITH_MASK%SPECULAR_MAP", params, spec=(0.2, green, 0.0)))
+
+    def test_a_region_mask_reflects_only_by_its_maps_red(self):
+        tint = self.colour("%COLORIZING_WITH_MASK%SPECULAR_MAP", spec=(0.2, 1.0, 0.0), socket='Specular Tint')
+        self.assertColour(tint[:1] * 3, tint)  # Its green, the region's number, showed as a lime sheen
+
+    def test_kcd2_paints_shade_on_vertices_with_a_half_as_neutral(self):
+        shade, kcd2 = (0.5, 0.25, 0.1), 'RockDarkeningPrePostDetail="1"'
+        self.assertColour([2 * a * b for a, b in zip(self.GREY, shade)], self.colour("%VERTCOLORS", kcd2, painted=shade))
+        for flags, params in (("", kcd2), ("%VERTCOLORS%SNDUVS", kcd2), ("%VERTCOLORS", "")):  # The last: other games'
+            with self.subTest(flags=flags, params=params):
+                self.assertColour(self.GREY, self.colour(flags, params, painted=shade))
 
     def blended(self, factor):
         return [a + (b - a) * factor for a, b in zip(self.GREY, self.GREEN)]

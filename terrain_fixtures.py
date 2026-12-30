@@ -25,7 +25,7 @@ def name_field(name, size=256, junk=b""):
 
 
 def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 64, 64, 10),
-                       vegetation=("objects/tree.cgf",), brushes=("objects/rock.cgf",)):
+                       vegetation=("objects/tree.cgf",), brushes=("objects/rock.cgf",), materials=(), records=()):
     """A whole version 29 terrain.dat of one 64 m sector (1 m units): 4-byte samples (height steps
     << 20 | surface index), 6 LOD errors, the height step where others keep the range."""
     size = round(len(leaf_samples) ** 0.5)
@@ -33,7 +33,7 @@ def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 
     node += struct.pack(f"<{len(leaf_samples)}I", *(h << 20 | s for h, s in leaf_samples)) + b"\0" * 24
     node += surface_types + b"\0" * (-len(surface_types) % 4)
     data = struct.pack("<4b2if2i2f", 29, 0, 6, 1, 0, 64, 1.0, 64, 1, 0.0038, -1.0)
-    data += tables_bytes(vegetation, brushes, version=29) + node + octree_node([b"\x63" * 40], version=8)
+    data += tables_bytes(vegetation, brushes, materials, version=29) + node + octree_node(records, version=8)
     return data[:4] + struct.pack("<i", len(data)) + data[8:]
 
 
@@ -82,6 +82,9 @@ def road_piece_bytes(points, along=(0.0, 1.0), whole=(0.0, 1.0), priority=0, mat
     and whole at the ends of the road it is a piece of."""
     if bounds is None:
         bounds = (*map(min, zip(*points)), *map(max, zip(*points)))
+    if version == 29:  # With its baked mesh: 3 vertices and indices, padded, before its points
+        body = struct.pack("<10f5i2hi", *along, *whole, *bounds, 3, 3, 3, 0, len(points), priority, 0, material)
+        return record_head(11, 0, layer, bounds, version) + body + b"\x77" * 92 + b"".join(struct.pack("<3f", *p) for p in points)
     body = struct.pack("<ihhi4f", len(points), priority, 0, material, *along, *whole)
     return record_head(11, 0, layer, bounds, version) + body + b"".join(struct.pack("<3f", *p) for p in points)
 
@@ -109,16 +112,19 @@ def water_volume_bytes(points, height, river=False, layer=1, material=0, colour=
     if version == 25:
         head += struct.pack("<fi3f", 0.4, 0, 0.1, 0.1, 5.0)  # Shadowing and caustics
     contour = [] if river else points
-    head += struct.pack("<4fi2fi", 0.0, 1.0, 1.0, 1.0, len(points), depth, 2.0, len(contour)) + b"\0" * (4 if version == 25 else 0)
+    if version == 29:
+        head += struct.pack("<9fi2fi", *(1.0,) * 9, len(points), depth, 2.0, len(contour)) + b"\0" * 76
+    else:
+        head += struct.pack("<4fi2fi", 0.0, 1.0, 1.0, 1.0, len(points), depth, 2.0, len(contour)) + b"\0" * (4 if version == 25 else 0)
     xs, ys = zip(*(p[:2] for p in points))
     bounds = (min(xs), min(ys), height - depth, max(xs), max(ys), height)
     return (record_head(9, 0, layer, bounds, version) + head
             + b"".join(struct.pack("<3f", *p) for p in (*points, *contour)))
 
 
-def merged_mesh_bytes(pairs=2):
-    """Version 25: a count, a box and that many int pairs."""
-    return record_head(23, 0, version=25) + struct.pack("<i6f", pairs, *BOX) + b"\0" * 8 * pairs
+def merged_mesh_bytes(pairs=2, version=25):
+    """A count, a box and that many int pairs (KCD2: threes)."""
+    return record_head(23, 0, version=version) + struct.pack("<i6f", pairs, *BOX) + b"\0" * (12 if version == 29 else 8) * pairs
 
 
 def octree_node(records, children=0, version=4):

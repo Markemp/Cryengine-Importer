@@ -75,8 +75,8 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             return None
         data = files.terrain
         header, tables, records = _terrain_objects(data)
-        if header.version not in terrain_dat.OBJECT_VERSIONS:
-            report.add_warning(f"{level}: its roads, decals, water, lights, doors and furniture aren't read yet "
+        if header.version >= 29:
+            report.add_warning(f"{level}: its lights, doors and furniture aren't read yet "
                                f"(Kingdom Come: Deliverance 2)")
         layer_names = level_pak.layer_names(files.leveldata)
         placements = placements_from_terrain(tables, records, layer_names)

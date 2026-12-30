@@ -15,7 +15,8 @@ SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiar
 
 # blend: an Illum blend layer's BlendFactor, BlendFalloff, BlendLayer2Tiling and BlendMaskTiling (None without one)
 # colorizing: KCD2's (hue, saturation, brightness) for its textures' colours: one, a region mask's four, or none
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing')
+# painted: whether KCD2 shades it by its vertex colours
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing painted')
 
 # The older shaders' reflections (MWO, Crysis 3): gloss is Shininess / 255; spec_channels and gloss_channel pick
 # channels of the specular map; from_diffuse is the brightness, offset, contrast and amount of a mask made from the diffuse
@@ -56,7 +57,11 @@ def read_material(material_xml, mtl=None):
                          *(float(params.get(p, 1)) for p in ("DirtStrength", "DirtMapAlphaInfluence", "DirtTiling",
                                                              "DirtGlossFactor"))),
                         float(attrib.get("Opacity", 0)), float(attrib.get("AlphaTest", 0)), _highlight(attrib, params),
-                        _colorizing(flags, params))
+                        _colorizing(flags, params),
+                        "VERTCOLORS" in flags and "SNDUVS" not in flags and any(p.startswith(KCD2_PARAMS) for p in params))
+
+
+KCD2_PARAMS = ("RockDarkening", "Colorizing")  # Only its materials have these
 
 
 def _colorizing(flags, params):
@@ -509,6 +514,11 @@ def build_material(material, info, file_extension, paint=None):
     if layer is not None:
         base = _node(tree, 'ShaderNodeMix', {0: layer.factor, 6: base, 7: layer.diffuse}, data_type='RGBA',
                      location=(-120, 600)).outputs[2]
+    if info.painted and info.shader == "illum":  # CommonZPass.cfi: twice the colour, a half being neutral
+        painted = _node(tree, 'ShaderNodeAttribute', attribute_name="displayColor", location=(-300, 900)).outputs['Vector']
+        base = _node(tree, 'ShaderNodeVectorMath', {0: painted, 1: base[:3] if isinstance(base, tuple) else base},
+                     operation='MULTIPLY', location=(-100, 900)).outputs[0]
+        base = _node(tree, 'ShaderNodeVectorMath', {0: base, 'Scale': 2.0}, operation='SCALE', location=(50, 900)).outputs[0]
     if isinstance(base, tuple):
         bsdf.inputs['Base Color'].default_value = base
     else:
@@ -530,7 +540,10 @@ def build_material(material, info, file_extension, paint=None):
     if "Specular" in textures and not older:
         spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
         gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
-        color = _multiply(tree, spec.outputs['Color'], info.specular, (-550, 250))
+        color = spec.outputs['Color']
+        if len(info.colorizing) > 1:  # Its green names regions
+            color = _node(tree, 'ShaderNodeSeparateColor', {0: color}).outputs[0]
+        color = _multiply(tree, color, info.specular, (-550, 250))
         if dirt is not None:
             color = _node(tree, 'ShaderNodeVectorMath', {0: color, 'Scale': dirt.outputs["Specular Scale"]},
                           operation='SCALE', location=(-400, 250)).outputs[0]

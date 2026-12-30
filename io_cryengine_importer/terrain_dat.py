@@ -2,7 +2,7 @@
 
 Headers: version 24 (MWO), 25 (Crysis 3), 28 (Pandemic Express) and 29 (KCD2).
 The body is only verified for versions 24 and 25 (every Crysis 3 level reads to its
-last byte), and version 29's up to its objects, whose records aren't decoded.
+last byte), and 29 (all three KCD2 maps do too; its models and plants are in hlods.py).
 
 No bpy: the parser layer only turns bytes into plain data. The format is
 written up in docs/level_import_plan.md, section 2.4.
@@ -32,16 +32,16 @@ class _Layout:
     water: tuple           # Head size and the offsets of its two vertex counts (12 bytes each)
     packed: bool = True    # Height samples are height << 4 | surface index; else whole 16-bit heights
     wide: bool = False     # Samples are 32-bit (height << 20 | surface index), the node's range the height step
+    baked_roads: bool = False  # A road also holds its finished mesh
 
 
 _LAYOUTS = {
     24: _Layout(336, 7, 4, 44, {BRUSH: 104, VEGETATION: 64, DECAL: 120, CLOUD: 72}, {ROAD: 12}, (124, 108, 120)),
     25: _Layout(352, 6, 5, 40, {BRUSH: 100, VEGETATION: 60, VOXEL: 32, DECAL: 116, LIGHT_SHAPE: 92},
                 {ROAD: 12, MERGED_MESH: 8}, (144, 124, 136), packed=False),
-    29: _Layout(360, 8, 8, 0, {}, {}, (), wide=True),
+    29: _Layout(360, 8, 8, 44, {DECAL: 120}, {MERGED_MESH: 12}, (220, 128, 140), wide=True, baked_roads=True),
 }
 BODY_VERSIONS = tuple(_LAYOUTS)  # Versions whose tables and terrain are verified
-OBJECT_VERSIONS = (24, 25)       # Versions whose objects are too
 
 
 def _layout(version, what):
@@ -49,6 +49,7 @@ def _layout(version, what):
         raise ValueError(f"terrain.dat version {version} {what} are not verified (only {BODY_VERSIONS})")
     return _LAYOUTS[version]
 _HEADER = struct.Struct("<4b5i2f")
+_BAKED_ROAD = struct.Struct("<4f24x3i4xihhi")  # A baked road's fields: along, whole, a box, vertices, indices, tangents, points, priority, material
 _HEADER_FLOAT_UNIT = struct.Struct("<4b2if2i2f")  # Version 29 stores the unit size as a float
 
 
@@ -231,11 +232,8 @@ class DecalRecord:
 
 def read_objects(data, offset, version=24):
     """Brush, vegetation, water volume, road and decal records from the object octree at offset, in file order.
-    Clouds, light shapes, voxels and merged meshes are skipped.
-    Empty for a version whose objects aren't decoded (see OBJECT_VERSIONS)."""
+    Clouds, light shapes, voxels and merged meshes are skipped."""
     records = []
-    if version in _LAYOUTS and version not in OBJECT_VERSIONS:
-        return records
     _read_object_node(data, offset, records, _layout(version, "octrees"))
     return records
 
@@ -271,9 +269,17 @@ def _record_size(data, offset, layout):
     if kind == WATER:
         head, first, second = layout.water
         return head + 12 * (count(first) + count(second))
+    if kind == ROAD and layout.baked_roads:
+        return _baked_road_points(data, offset, layout) - offset + 12 * _unpack(_BAKED_ROAD.format, data, offset + layout.fields)[7]
     if kind in layout.counted:  # A road's vertices; a merged mesh's int pairs (after a box)
         return layout.fields + 28 + layout.counted[kind] * count(layout.fields)
     raise ValueError(f"terrain.dat object record at {offset} has unknown type {kind}")
+
+
+def _baked_road_points(data, offset, layout):
+    """Where its points start: after 28 bytes a vertex of its mesh and 2 an index."""
+    vertices, indices = _unpack(_BAKED_ROAD.format, data, offset + layout.fields)[4:6]
+    return offset + layout.fields + _BAKED_ROAD.size + _pad4(28 * vertices + 2 * indices)
 
 
 def _read_record(data, offset, layout):
@@ -294,8 +300,13 @@ def _read_record(data, offset, layout):
         return DecalRecord(layer, tuple(bounds), material, priority, bool(deferred) or projection == ONTO_OBJECTS,
                            tuple(position), tuple(a * radius for a in axes))
     if kind == ROAD:
-        count, priority, _, material, *along, whole_start, whole_end = struct.unpack_from("<ihhi4f", data, fields)
-        points = tuple(struct.iter_unpack("<3f", data[fields + 28:fields + 28 + 12 * count]))
+        if layout.baked_roads:
+            *along, whole_start, whole_end, _, _, _, count, priority, _, material = _BAKED_ROAD.unpack_from(data, fields)
+            first = _baked_road_points(data, offset, layout)
+        else:
+            count, priority, _, material, *along, whole_start, whole_end = struct.unpack_from("<ihhi4f", data, fields)
+            first = fields + 28
+        points = tuple(struct.iter_unpack("<3f", data[first:first + 12 * count]))
         return (RoadRecord(layer, tuple(bounds), material, priority, tuple(along), (whole_start, whole_end), points)
                 if count >= 4 else None)
     return None

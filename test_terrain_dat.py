@@ -264,7 +264,7 @@ class TestVersion25(unittest.TestCase):
 
 
 class TestVersion29(unittest.TestCase):
-    """KCD2: its heights read as MWO's; its objects aren't decoded."""
+    """KCD2: its heights read as MWO's. Its models and plants are in hlods.dat (hlods.py)."""
 
     def test_heights_become_mwos_samples(self):
         data = kcd2_terrain_bytes([(0, 1), (79, 2), (4095, 15), (20, 1)], b"\x0b\x04")
@@ -275,9 +275,18 @@ class TestVersion29(unittest.TestCase):
         self.assertEqual((2, 2.0, b"\x0b\x04", True), (leaf.size, leaf.offset, bytes(leaf.surface_types), leaf.packed))
         self.assertAlmostEqual(0.05, leaf.range * 65535 / 4095)
 
-    def test_objects_are_left_out(self):
-        data = kcd2_terrain_bytes([(0, 0)] * 4, b"\x00")
-        self.assertEqual([], read_objects(data, skip_terrain(data, read_tables(data).end, read_header(data)), 29))
+    def test_roads_decals_and_water(self):
+        strip = [(0, 0, 1), (0, 4, 1), (8, 0, 1), (8, 4, 1), (16, 0, 1), (16, 4, 1)]
+        shore = [(0, 0, 5), (9, 0, 5), (9, 9, 5), (0, 9, 5), (0, 5, 5)]
+        data = kcd2_terrain_bytes([(0, 0)] * 4, b"\x00", records=[
+            merged_mesh_bytes(3, version=29), road_piece_bytes(strip, along=(0.5, 1), whole=(0, 2), priority=126, material=4, layer=0, version=29),
+            decal_bytes((1, 2, 3), 10, priority=5, material=2, layer=0, version=29),
+            water_volume_bytes(shore, 5.0, layer=0, material=3, version=29), decal_bytes((7, 8, 9), 1, layer=0, version=29)])
+        road, decal, water, last = read_objects(data, skip_terrain(data, read_tables(data).end, read_header(data)), 29)
+        self.assertEqual((4, 126, (0.5, 1.0), (0.0, 2.0), strip), (road.material, road.priority, road.along, road.whole, list(road.points)))
+        self.assertEqual((2, 5, True, (1.0, 2.0, 3.0), 10.0), (decal.material, decal.priority, decal.projected, decal.position, decal.axes[0]))
+        self.assertEqual((3, 0.5, False, True, shore), (water.material, water.density, water.river, water.sunlit, list(water.points)))
+        self.assertEqual((7.0, 8.0, 9.0), last.position)
 
 
 if __name__ == "__main__":

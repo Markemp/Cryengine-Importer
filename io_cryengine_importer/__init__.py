@@ -42,7 +42,7 @@ from . import animations
 from . import bones
 from . import sc_animations, sc_lights, sc_parts, sky, vehicle_import
 from . import material_sets
-from . import cast, cutscenes, human_rig
+from . import cast, cutscenes, human_rig, level_pak
 from . import materials, unsplitter
 from .import_report import ImportReport
 from .placements import chosen_by_default, descendants
@@ -443,6 +443,11 @@ class CryengineImporterPreferences(bpy.types.AddonPreferences):
         layout.operator(InstallConverter.bl_idname, icon='IMPORT')
 
 
+def is_huge_level(path):
+    """Whether a level.pak is one of Kingdom Come: Deliverance 2's, whose models alone can fill the memory."""
+    return os.path.basename(path).lower() == "level.pak" and os.path.isfile(level_pak.terrain_pak(path))
+
+
 class LevelOptions:
     """Options both level operators take: the file browser's, passed on to the layer picker."""
     texture_type: EnumProperty(
@@ -537,6 +542,8 @@ class LevelOptions:
         region = layout.box()
         region.label(text="Import Region")
         region.prop(self, "region_radius")
+        if self.region_radius == 0 and is_huge_level(self.filepath):
+            region.label(text="A Kingdom Come 2 map is huge: set a radius, and start with 25 m", icon='ERROR')
         row = region.row(align=True)
         row.enabled = self.region_radius > 0
         row.prop(self, "region_x")

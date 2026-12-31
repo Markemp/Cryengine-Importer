@@ -1549,6 +1549,12 @@ class TestLevelOperator(LevelTestCase):
         self.assertNotIn("crate", bpy.data.objects)
         self.assertEqual(len(bpy.data.collections["Terrain"].objects["Terrain"].data.vertices), 9)
 
+    def test_a_kcd2_map_is_known_to_be_huge(self):
+        self.assertFalse(addon.is_huge_level(self.pak))
+        self.assertFalse(addon.is_huge_level(self.level_dir))
+        open(os.path.join(self.level_dir, "terrain.pak"), "wb").close()
+        self.assertTrue(addon.is_huge_level(self.pak))
+
     def test_layers_from_a_script(self):
         # Separated by ";": no dialog, for scripts and the MCP
         result = bpy.ops.import_scene.cryengine_level(filepath=self.pak, mode='OBJECTS', terrain='NONE',

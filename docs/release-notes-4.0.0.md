@@ -9,7 +9,7 @@
 
 ## New importers
 
-- **Cryengine Level** (`level.pak`): whole MWO and Crysis 3 levels, read straight from the pak, and the terrain of KCD2's. See [Levels](#levels).
+- **Cryengine Level** (`level.pak`): whole MWO and Crysis 3 levels, and any part of KCD2's maps, read straight from the pak. See [Levels](#levels).
 - **Cryengine Character** (`.cdf`, `.skin`, `.chr`): one armature with its skins and nested characters, KCD2 facial poses as shape keys.
 - **Cryengine Character Animations**: pick a character's animation databases and folders of loose clips; the add-on converts and imports them as actions, facial clips on the head's shape keys.
 - **Star Citizen Ship** (`Game2.dcb`): any of the 859 ships and ground vehicles, with its default loadout, paints, landing gear, interiors and lights.
@@ -28,6 +28,11 @@
   - Props and vehicles come in too, vehicles with the paint and modification the level gives them.
   - Grass and flowers (up to 1.7 million in a level) are instances in a *Ground Cover* collection, hidden until you switch it on.
 
+- **Kingdom Come: Deliverance II**: set a **Region Radius**, as the maps are huge.
+  - Buildings come in by the game's own groups, each interior in its own collection.
+  - Doors, chests, furniture and lamps come in by the editor's layers. Lamps have the game's real brightness.
+  - Trees, bushes, grass and fallen leaves are instances, hidden until you switch them on.
+
 ## Mechs (MechWarrior Online)
 
 - Several mechs in one scene, two of a kind included, each in its own collection with its own paint.
@@ -45,6 +50,7 @@
 - Full `.mtl` materials for every importer: Illum, MWO mech paint, glass, decals, MWO snow/moss blend layers, Crysis 3 car paints and screens, cut-outs (fences, grates, wires), Star Citizen HardSurface layers with their palettes and wear.
 - MWO and Crysis 3 materials reflect light the way those games do, so roads and walls no longer turn white at low angles.
 - **Material Sets** panel: MWO camos and paint colours with the game's presets, Star Citizen paints, and sibling material variants (snow, night, wet, damaged...).
+- KCD2 buildings and props in their game colours: recoloured textures, moss and dirt where the game puts them, painted shading, and decals as strong as the game draws them.
 - KCD2 clothing in its game colours (the material atlas; see the README for the one-time setup).
 - Split textures that no model names (ground, roads, decals, clothing) are put together by [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter), which now comes with the converter's installer.
 
@@ -70,7 +76,7 @@
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- Kingdom Come: Deliverance II levels bring in their textured terrain only, not their objects, roads or decals.
+- Whole Kingdom Come: Deliverance II maps need far more memory than most PCs have: import a region.
 - Levels have no fog, and water is still. Decals, in levels and in Star Citizen's interiors, stay where they are if you move the model under them.
 - Star Citizen planets aren't imported; layer-blended materials show their first layer only.
 - Converting runs on Windows only.

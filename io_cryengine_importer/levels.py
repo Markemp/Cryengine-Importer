@@ -110,7 +110,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         titles = {}
         if header.version >= PATH_LAYERS:
             titles = _nest({p.layer for p in placements if p.layer} | {o[0].layer for o in others if o[0].layer}, parents)
-        fields = [("Ground Cover", *found) for found in _ground_cover(level, level_pak_path, tables, square, report)] if ground_cover else []
+        fields = [("Ground Cover", *found) for found in _ground_cover(level, level_pak_path, files.leveldata, tables, square, report)] if ground_cover else []
         fields += [("Fallen Leaves" if hlods.is_litter(placement.mesh) else "Vegetation", placement, arrays)
                    for placement, arrays in plants] if vegetation else []
     except ValueError as e:
@@ -251,17 +251,22 @@ def see_whole_level(cameras):
             view.clip_end = CLIP_END
 
 
-def _ground_cover(level, level_pak_path, tables, square, report):
-    """[(placement naming the model, (positions, matrices))] per vegetation type of the
-    level's merged mesh sectors (Crysis 3's grass), only what lies in square. Plants of a
+def _ground_cover(level, level_pak_path, leveldata, tables, square, report):
+    """[(placement naming the model, (positions, matrices))] per plant of the
+    level's merged mesh sectors (Crysis 3's and KCD2's grass), only what lies in square. Plants of a
     type the level doesn't list are left out and reported (Canyon has 16, probably of a deleted type)."""
-    sectors = level_pak.read_matching(level_pak_path, lambda name: name.startswith(merged_meshes.FOLDER + "sector_"))
+    models, terrain_pak = level_pak.vegetation_models(leveldata), level_pak.terrain_pak(level_pak_path)
+    sectors_in = lambda pak, reach=None: level_pak.read_matching(pak, lambda name: merged_meshes.sector_wanted(name, reach)).values()
     cover, unlisted = [], 0
-    for index, arrays in sorted(merged_meshes.read_sectors(sectors.values(), square).items()):
-        if index >= len(tables.vegetation):
-            unlisted += len(arrays[0]) // 3
-            continue
-        cover.append((_field_of(tables.vegetation[index], "ground cover"), arrays))
+    if models and os.path.isfile(terrain_pak):
+        found, unlisted = merged_meshes.read_groups(sectors_in(terrain_pak, square), models, square)
+        cover = [(_field_of(model, "ground cover"), arrays) for model, arrays in sorted(found.items())]
+    else:
+        for index, arrays in sorted(merged_meshes.read_sectors(sectors_in(level_pak_path), square).items()):
+            if index >= len(tables.vegetation):
+                unlisted += len(arrays[0]) // 3
+                continue
+            cover.append((_field_of(tables.vegetation[index], "ground cover"), arrays))
     if unlisted:
         report.add_warning(f"{level}: {unlisted} ground cover plants left out: their type isn't in the level's list")
     return cover

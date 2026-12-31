@@ -149,6 +149,13 @@ def merged_sector_block(i, j, k, index, instances):
     return data + b"".join(struct.pack("<4I", x, y, z, angle << 8 | scale) for x, y, z, scale, angle in instances)
 
 
+def grass_block(i, j, k, group, plants):
+    """A KCD2 merged mesh block: header with the plant group's hash, then each plant (x, y, z within the
+    sector, scale byte, rotation as a quaternion x, y, z, w of signed bytes)."""
+    return struct.pack("<I3i2I", 0xCAFEBAB6, i, j, k, group, len(plants)) + b"".join(
+        struct.pack("<3HB4bx", x, y, z, scale, *turn) for x, y, z, scale, turn in plants)
+
+
 def bc3_tile(quadrants, size=256):
     """A DXT5 tile whose quadrants [row half][column half] are plain RGB565 colours."""
     block = lambda colour: b"\xff\xff" + b"\0" * 6 + struct.pack("<2HI", colour, colour, 0)

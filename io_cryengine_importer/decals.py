@@ -163,7 +163,7 @@ class _Grounds:
             low.append(box.min(0))
             high.append(box.max(0))
         self.low, self.high = np.reshape(low, (-1, 3)), np.reshape(high, (-1, 3))
-        self.models, self.surfaces = {}, {}  # Read when a decal first reaches them
+        self.models = {}  # Read when a decal first reaches them
 
     def wrapped(self, centre, axes, facing):
         low, high = drape.decal_box(centre, axes)
@@ -176,18 +176,11 @@ class _Grounds:
         for _, heights, holes, spacing, corner in self.grids:
             yield drape.grid_surface(heights, holes, spacing, corner, low, high)
         for at in np.flatnonzero(((self.low <= high) & (self.high >= low)).all(1)):
-            if at not in self.surfaces:
-                self.surfaces[at] = self._surface(*self.placed[at])
-            yield self.surfaces[at]
-
-    def _surface(self, matrix, mesh):
-        if mesh not in self.models:
-            self.models[mesh] = _solid_faces(mesh)
-        if self.models[mesh] is None:
-            return None
-        corners, normals = self.models[mesh]
-        turned = normals @ np.linalg.inv(matrix[:3, :3])
-        return drape.surface(_moved(corners, matrix), turned / np.maximum(np.linalg.norm(turned, axis=-1, keepdims=True), 1e-9))
+            matrix, mesh = self.placed[at]
+            if mesh not in self.models:
+                self.models[mesh] = _solid_faces(mesh)
+            if self.models[mesh] is not None:
+                yield drape.placed_surface(self.models[mesh], matrix, low, high)
 
 
 def _moved(points, matrix):
@@ -195,7 +188,7 @@ def _moved(points, matrix):
 
 
 def _solid_faces(mesh):
-    """(corners, normals) of a mesh's triangles, without those one sees through (leaves, fences, glass): a copy
+    """The surface of a mesh's triangles, without those one sees through (leaves, fences, glass): a copy
     would fill their gaps. None without any."""
     mesh.calc_loop_triangles()
     count = len(mesh.loop_triangles)
@@ -207,7 +200,7 @@ def _solid_faces(mesh):
     loops = _read(mesh.loop_triangles, "loops", count * 3, np.int32).reshape(-1, 3)[kept]
     points = _read(mesh.vertices, "co", len(mesh.vertices) * 3, np.float32).reshape(-1, 3)
     normals = _read(mesh.corner_normals, "vector", len(mesh.loops) * 3, np.float32).reshape(-1, 3)
-    return (points[vertices], normals[loops]) if len(vertices) else None
+    return drape.surface(points[vertices], normals[loops]) if len(vertices) else None
 
 
 def _read(data, name, size, kind):

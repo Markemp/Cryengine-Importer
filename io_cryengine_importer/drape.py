@@ -42,6 +42,26 @@ def surface(corners, normals):
     return Surface(corners, normals, corners.min(1).T.astype(np.float32), corners.max(1).T.astype(np.float32))
 
 
+def placed_surface(model, matrix, low, high):
+    """The triangles of a model (a surface of its own space) placed by matrix that reach into the world box low, high;
+    None without any. Only those are turned: placed whole, KCD2's thousands of dense models took over 12 GB."""
+    box = np.stack(np.meshgrid(*zip(low, high), indexing="ij"), -1).reshape(-1, 3)
+    box = (box - matrix[:3, 3]) @ np.linalg.inv(matrix[:3, :3]).T
+    near = np.flatnonzero(_reaching(model, box.min(0), box.max(0)))
+    if not len(near):
+        return None
+    normals = model.normals[near] @ np.linalg.inv(matrix[:3, :3])
+    return surface(model.corners[near] @ matrix[:3, :3].T + matrix[:3, 3],
+                   normals / np.maximum(np.linalg.norm(normals, axis=-1, keepdims=True), 1e-9))
+
+
+def _reaching(surface, low, high):
+    near = np.ones(surface.low.shape[1], bool)
+    for axis in range(3):
+        near &= (surface.low[axis] <= high[axis]) & (surface.high[axis] >= low[axis])
+    return near
+
+
 def grid_surface(heights, holes, spacing, corner, low, high):
     """The terrain grid's faces (as lay_strips takes them) under or over a world box; None without any."""
     first = np.maximum(np.floor((low[:2] - corner) / spacing).astype(int), 0)
@@ -65,11 +85,7 @@ def decal_box(centre, axes):
 
 def wrap(centre, axes, surface, facing=FACING):
     """The surface's triangles that reach into a decal's box and face it (by more than facing), whole; None without any."""
-    low, high = decal_box(centre, axes)
-    near = np.ones(surface.low.shape[1], bool)
-    for axis in range(3):
-        near &= (surface.low[axis] <= high[axis]) & (surface.high[axis] >= low[axis])
-    near = np.flatnonzero(near)
+    near = np.flatnonzero(_reaching(surface, *decal_box(centre, axes)))
     corners, normals = surface.corners[near], surface.normals[near]
     place = (corners - centre) @ np.linalg.inv(axes).T
     first, last = place.min(1), place.max(1)

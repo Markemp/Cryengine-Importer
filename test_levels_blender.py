@@ -19,13 +19,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_instancing_blender import BlenderTestCase, rendered_middle, usda
 from test_characters_blender import BODY_JOINTS, skeleton_usda
 from test_vehicles_blender import write_vehicle
-from terrain_fixtures import (decal_bytes, bc3_tile, brush_bytes, cover_bytes, header_bytes, hlods_bytes, kcd2_terrain_bytes,
+from terrain_fixtures import (decal_bytes, bc3_tile, brush_bytes, cover_bytes, grass_block, header_bytes, hlods_bytes, kcd2_terrain_bytes,
                               merged_sector_block as block, model_bytes, node_bytes, plant_bytes, road_piece_bytes, terrain_dat_bytes, vegetation_bytes, water_volume_bytes)
 from types import SimpleNamespace
 from unittest import mock
 
 import io_cryengine_importer as addon
-from io_cryengine_importer import constants, instancing, level_pak, sky, terrain_cover, terrain_material, time_of_day
+from io_cryengine_importer import constants, instancing, level_pak, merged_meshes, sky, terrain_cover, terrain_material, time_of_day
 from io_cryengine_importer.import_report import ImportReport
 from io_cryengine_importer.levels import import_level
 from io_cryengine_importer.placements import trs_matrix
@@ -1135,6 +1135,17 @@ class TestKcd2Objects(LevelTestCase):
                  for name in ("Vegetation", "Fallen Leaves")}
         self.assertEqual({"Vegetation": [("grass instances", 1)], "Fallen Leaves": [("leaves_a instances", 2)]}, found)
         self.assertTrue(self.layer("Vegetation").exclude and self.layer("Fallen Leaves").exclude)
+
+    def test_grass_comes_from_terrain_pak(self):
+        guid = "71f21aef-16ab-4c60-a1b6-f5e752a18cdc"
+        self.level_pak(kcd2_terrain_bytes([(0, 0)] * 4, b"\x00"), mission="<Mission><Objects/></Mission>",
+                       leveldata=f'<LevelData><Vegetation><Object GUID="{guid}" FileName="objects/grass.cgf"/></Vegetation></LevelData>')
+        with zipfile.ZipFile(os.path.join(self.level_dir, "terrain.pak"), "w") as z:
+            z.writestr("terrain/merged_meshes_sectors/sector_1_0_0_0.dat",
+                       grass_block(1, 0, 0, merged_meshes.group_hash(guid), [(0, 0, 0, 64, (0, 0, 0, 127))] * 2))
+        self.run_import(mode='OBJECTS', terrain_spacing=32)
+        [points] = bpy.data.collections["Ground Cover"].objects
+        self.assertEqual([(16, 0, 0)] * 2, [tuple(v.co) for v in points.data.vertices])
 
     def test_plants_can_be_left_out(self):
         self.run_import(mode='OBJECTS', terrain_spacing=32, vegetation=False)

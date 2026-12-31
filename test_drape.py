@@ -12,7 +12,7 @@ sys.modules["bpy_extras.io_utils"] = sys.modules["bpy_extras"].io_utils
 
 import numpy as np
 
-from io_cryengine_importer.drape import grid_surface, lay_strips, surface, wrap
+from io_cryengine_importer.drape import grid_surface, lay_strips, placed_surface, surface, wrap
 
 
 def area(points, faces):
@@ -95,6 +95,16 @@ class TestWrap(unittest.TestCase):
         normal = np.array([-tilt, 0, 1]) / np.hypot(tilt, 1)
         corners = points[np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])]
         return surface(corners, np.broadcast_to(normal, corners.shape))
+
+    def test_a_placed_model_gives_only_its_faces_in_the_box(self):
+        """Turned a quarter about z, scaled by 2 and moved: its faces and their normals go along."""
+        corners = np.array([[(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(50, 0, 0), (51, 0, 0), (50, 1, 0)]], float)
+        model = surface(corners, np.broadcast_to((1.0, 0.0, 0.0), corners.shape))
+        matrix = np.array([(0, -2, 0, 10), (2, 0, 0, 20), (0, 0, 2, 30), (0, 0, 0, 1)], float)
+        placed = placed_surface(model, matrix, np.array((9.0, 19, 29)), np.array((11.0, 21, 31)))
+        np.testing.assert_allclose([[(10, 20, 30), (10, 22, 30), (8, 20, 30)]], placed.corners)
+        np.testing.assert_allclose([[(0, 1, 0)] * 3], placed.normals, atol=1e-9)
+        self.assertIsNone(placed_surface(model, matrix, np.array((90.0, 19, 29)), np.array((91.0, 21, 31))))
 
     def test_only_the_faces_reaching_into_the_box(self):
         copy = wrap(np.array([0.5, 0.5, 0]), self.AXES, self.ground())

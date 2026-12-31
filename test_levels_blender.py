@@ -917,14 +917,14 @@ class TestDecals(LevelTestCase):
     LAYERS = TestRoads.LAYERS
     FLAT = [[10.0] * 3] * 3
 
-    def import_decals(self, records, heights=FLAT, opacity="0.5", **options):
+    def import_decals(self, records, heights=FLAT, opacity="0.5", params="", **options):
         patch = mock.patch.object(constants, "basedir", self.game)
         patch.start()
         self.addCleanup(patch.stop)
         os.makedirs(os.path.join(self.game, "materials"), exist_ok=True)
         for name in ("crack", "leaves"):
             self.write(f"materials/{name}.mtl", f'''<Material Shader="Illum" StringGenMask="%DECAL" Diffuse="1,1,1" Opacity="{opacity}" AlphaTest="0.5">
-                <Textures><Texture Map="Diffuse" File="textures/{name}.tif"/></Textures></Material>''')
+                <Textures><Texture Map="Diffuse" File="textures/{name}.tif"/></Textures><PublicParams {params}/></Material>''')
         self.level_pak(terrain_dat_bytes(brushes=["objects/rock.cgf", "objects/glass.cgf"], materials=["materials/crack", "materials/leaves"],
                                          records=records, terrain=terrain_leaf(heights), ocean=-100.0), leveldata=self.LAYERS)
         self.run_import(**{'mode': 'OBJECTS', 'terrain_spacing': 32, 'entities': False, **options})
@@ -945,7 +945,9 @@ class TestDecals(LevelTestCase):
                 self.assertTrue(all(10.015 < v.co.z < 10.1 or 11.015 < v.co.z < 11.1 for v in crack.data.vertices))
                 self.assertFalse(crack.visible_shadow)
                 places = [tuple(p.vector) for p in crack.data.attributes["cryengine_place"].data]
-                for vertex, place, uv in zip(crack.data.vertices, places, crack.data.uv_layers.active.uv):
+                self.assertLess(len(places), len(crack.data.loops))  # Neighbours share their vertices
+                for loop, uv in zip(crack.data.loops, crack.data.uv_layers.active.uv):
+                    vertex, place = crack.data.vertices[loop.vertex_index], places[loop.vertex_index]
                     self.assertAlmostEqual((vertex.co.x - 16) / 4, place[0], places=4)
                     self.assertAlmostEqual(place[0] / 2 + 0.5, uv.vector[0], places=4)
                     self.assertAlmostEqual(place[1] / 2 + 0.5, uv.vector[1], places=4)
@@ -985,9 +987,9 @@ class TestDecals(LevelTestCase):
 
     def test_seen_only_within_its_box_and_fading_with_depth(self):
         """A white, glowing decal over black ground: what shows of it straight down."""
-        def seen(x=16.0, z=10.0):
+        def seen(x=16.0, z=10.0, params=""):
             self.setUp()
-            self.import_decals([decal_bytes((16, 16, z), 4)])
+            self.import_decals([decal_bytes((16, 16, z), 4)], params=params)
             bpy.data.objects["Terrain"].data.materials[0] = self.glow(0)
             tree = bpy.data.objects["crack"].data.materials[0].node_tree
             mix = next(n for n in tree.nodes if n.type == 'MIX_SHADER')
@@ -995,7 +997,9 @@ class TestDecals(LevelTestCase):
             tree.links.new(white.outputs[0], mix.inputs[2])
             return rendered_middle(self.game, (x, 16, 60), 0.01)[0]
         for name, share, options in (("at its middle", 0.956, {}), ("past its edge", 0, {'x': 20.5}), ("within it", 0.956, {'x': 19.5}),
-                                     ("2 m behind it", 0.09, {'z': 12.0}), ("1 m in front of it", 0.53, {'z': 9.0})):
+                                     ("2 m behind it", 0.09, {'z': 12.0}), ("1 m in front of it", 0.53, {'z': 9.0}),
+                                     ("KCD2's", 0.5 * 0.956 * 0.4, {'params': 'DecalDiffuseOpacity="0.4"'}),
+                                     ("KCD2's behind it", 0.0025, {'z': 12.0, 'params': 'DecalDiffuseOpacity="1" DecalFalloff="2"'})):
             with self.subTest(name):
                 self.assertAlmostEqual(share, seen(**options), delta=0.06)
 

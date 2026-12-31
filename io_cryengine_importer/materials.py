@@ -16,7 +16,8 @@ SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiar
 # blend: an Illum blend layer's BlendFactor, BlendFalloff, BlendLayer2Tiling and BlendMaskTiling (None without one)
 # colorizing: KCD2's (hue, saturation, brightness) for its textures' colours: one, a region mask's four, or none
 # painted: whether KCD2 shades it by its vertex colours
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing painted')
+# decal: a KCD2 decal's Decal settings, or None
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing painted decal')
 
 # The older shaders' reflections (MWO, Crysis 3): gloss is Shininess / 255; spec_channels and gloss_channel pick
 # channels of the specular map; from_diffuse is the brightness, offset, contrast and amount of a mask made from the diffuse
@@ -48,6 +49,7 @@ def read_material(material_xml, mtl=None):
     params = material_xml.find("PublicParams")
     params = params.attrib if params is not None else {}
     skin_colors = tuple(_color(params[p]) if p in params else DEFAULT_SKIN_COLOR for p in SKIN_COLOR_PARAMS)
+    kcd2 = any(p.startswith(KCD2_PARAMS) for p in params)
     return MaterialInfo(attrib.get("Name"), attrib.get("Shader", "").lower(), flags, textures, skin_colors,
                         _color(attrib.get("Diffuse", "1,1,1")), _color(attrib.get("Specular", "1,1,1")),
                         float(attrib.get("GlowAmount", 0)), _color(params.get("TintColor", "1,1,1")),
@@ -58,10 +60,13 @@ def read_material(material_xml, mtl=None):
                                                              "DirtGlossFactor"))),
                         float(attrib.get("Opacity", 0)), float(attrib.get("AlphaTest", 0)), _highlight(attrib, params),
                         _colorizing(flags, params),
-                        "VERTCOLORS" in flags and "SNDUVS" not in flags and any(p.startswith(KCD2_PARAMS) for p in params))
+                        "VERTCOLORS" in flags and "SNDUVS" not in flags and kcd2,
+                        Decal(*(float(params.get(f"Decal{p}", 1)) for p in ("AlphaMult", "Falloff", "DiffuseOpacity", "AngleBasedFading")))
+                        if "DECAL" in flags and kcd2 else None)
 
 
-KCD2_PARAMS = ("RockDarkening", "Colorizing")  # Only its materials have these
+KCD2_PARAMS = ("RockDarkening", "Colorizing", "DecalDiffuseOpacity")  # Only its materials have these
+Decal = namedtuple('Decal', 'strength falloff opacity angle')
 
 
 def _colorizing(flags, params):
@@ -526,11 +531,15 @@ def build_material(material, info, file_extension, paint=None):
     if info.shader == "illum" or info.shader in FROZEN_SHADERS:
         if info.alpha_test > 0 and "Diffuse" in textures:  # Cut-outs: pixels below it are thrown away
             alpha = _math(tree, 'GREATER_THAN', diffuse.outputs['Alpha'], info.alpha_test)
-        if info.opacity < 1:  # Alpha-blended in the game: glass, decals, signs
+        if info.opacity < 1 or info.decal is not None:  # Alpha-blended in the game: glass, decals, signs
             material.surface_render_method = 'BLENDED'
             blend = info.opacity
             if "Diffuse" in textures and "GLOSS_DIFFUSEALPHA" not in flags:
                 blend = _math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.opacity)
+            if info.decal is not None:
+                if info.painted:
+                    blend = _math(tree, 'MULTIPLY', blend, _node(tree, 'ShaderNodeAttribute', attribute_name=BLEND_MASK).outputs['Fac'])
+                blend = decal_alpha(tree, blend, info.decal)
             alpha = blend if alpha is None else _math(tree, 'MULTIPLY', alpha, blend)
         if isinstance(alpha, float):
             bsdf.inputs['Alpha'].default_value = alpha
@@ -561,6 +570,12 @@ def build_material(material, info, file_extension, paint=None):
         tree.links.new(normal, bsdf.inputs['Normal'])
     if older:
         _add_highlight(tree, info, bsdf, output, diffuse, dirt, alpha, normal, file_extension)
+
+
+def decal_alpha(tree, alpha, decal):
+    """How much of a KCD2 decal's colour shows, from its alpha (CommonZPass.cfi, DeferredShading.cfx)."""
+    shown = _math(tree, 'POWER', _math(tree, 'MULTIPLY', alpha, decal.strength), decal.falloff, clamp=True)
+    return _math(tree, 'MULTIPLY', shown, decal.opacity)
 
 
 def _add_highlight(tree, info, bsdf, output, diffuse, dirt, alpha, normal, file_extension):

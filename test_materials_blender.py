@@ -322,9 +322,9 @@ class TestSurfaceColours(unittest.TestCase):
         self.folder.cleanup()
 
     def image(self, name, colour):
-        image = bpy.data.images.new(name, 4, 4, float_buffer=True)
+        image = bpy.data.images.new(name, 4, 4, alpha=True, float_buffer=True)
         image.colorspace_settings.name = 'Non-Color'
-        image.pixels = (*colour, 1) * 16
+        image.pixels = (*colour, 1)[:4] * 16
         image.filepath_raw, image.file_format = os.path.join(self.folder.name, name + ".dds"), 'OPEN_EXR'
         image.save()
         bpy.data.images.remove(image)
@@ -386,6 +386,13 @@ class TestSurfaceColours(unittest.TestCase):
         for flags, params in (("", kcd2), ("%VERTCOLORS%SNDUVS", kcd2), ("%VERTCOLORS", "")):  # The last: other games'
             with self.subTest(flags=flags, params=params):
                 self.assertColour(self.GREY, self.colour(flags, params, painted=shade))
+
+    def test_kcd2_decals_are_see_through_by_their_own_settings(self):
+        self.GREY = (0.5, 0.4, 0.2, 0.6)  # Its alpha
+        params = 'DecalAlphaMult="1.5" DecalFalloff="2" DecalDiffuseOpacity="0.5" RockDarkeningStrength="0"'
+        for flags, vertex, shown in (("%DECAL", 0.5, 0.81 / 2), ("%DECAL%VERTCOLORS", 0.5, 0.2025 / 2)):  # (0.6 x 1.5)^2; with the vertex's
+            with self.subTest(flags):
+                self.assertColour([shown] * 3, self.colour(flags, params, alpha=vertex, socket='Alpha'))
 
     def blended(self, factor):
         return [a + (b - a) * factor for a, b in zip(self.GREY, self.GREEN)]

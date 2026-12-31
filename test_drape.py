@@ -12,7 +12,7 @@ sys.modules["bpy_extras.io_utils"] = sys.modules["bpy_extras"].io_utils
 
 import numpy as np
 
-from io_cryengine_importer.drape import grid_surface, lay_strips, placed_surface, surface, wrap
+from io_cryengine_importer.drape import Faces, grid_surface, lay_strips, model, placed, wrap
 
 
 def area(points, faces):
@@ -93,23 +93,25 @@ class TestWrap(unittest.TestCase):
         i, j = (v.ravel() for v in np.meshgrid(np.arange(40), np.arange(40), indexing="ij"))
         a, b, c, d = i * 41 + j, (i + 1) * 41 + j, (i + 1) * 41 + j + 1, i * 41 + j + 1
         normal = np.array([-tilt, 0, 1]) / np.hypot(tilt, 1)
-        corners = points[np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])]
-        return surface(corners, np.broadcast_to(normal, corners.shape))
+        ids = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+        return Faces(points[ids], np.broadcast_to(normal, (len(ids), 3, 3)), ids)
 
     def test_a_placed_model_gives_only_its_faces_in_the_box(self):
         """Turned a quarter about z, scaled by 2 and moved: its faces and their normals go along."""
         corners = np.array([[(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(50, 0, 0), (51, 0, 0), (50, 1, 0)]], float)
-        model = surface(corners, np.broadcast_to((1.0, 0.0, 0.0), corners.shape))
+        shape = model(corners, np.broadcast_to((1.0, 0.0, 0.0), corners.shape), np.arange(6).reshape(2, 3))
         matrix = np.array([(0, -2, 0, 10), (2, 0, 0, 20), (0, 0, 2, 30), (0, 0, 0, 1)], float)
-        placed = placed_surface(model, matrix, np.array((9.0, 19, 29)), np.array((11.0, 21, 31)))
-        np.testing.assert_allclose([[(10, 20, 30), (10, 22, 30), (8, 20, 30)]], placed.corners)
-        np.testing.assert_allclose([[(0, 1, 0)] * 3], placed.normals, atol=1e-9)
-        self.assertIsNone(placed_surface(model, matrix, np.array((90.0, 19, 29)), np.array((91.0, 21, 31))))
+        faces = placed(shape, matrix, np.array((10.0, 20, 30)), np.eye(3))
+        np.testing.assert_allclose([[(10, 20, 30), (10, 22, 30), (8, 20, 30)]], faces.corners)
+        np.testing.assert_allclose([[(0, 1, 0)] * 3], faces.normals, atol=1e-9)
+        self.assertEqual([[0, 1, 2]], faces.ids.tolist())
+        self.assertIsNone(placed(shape, matrix, np.array((90.0, 20, 30)), np.eye(3)))
 
     def test_only_the_faces_reaching_into_the_box(self):
         copy = wrap(np.array([0.5, 0.5, 0]), self.AXES, self.ground())
         self.assertEqual((-2, 3), (copy.points[:, 0].min(), copy.points[:, 0].max()))  # Whole faces: the image's edge cuts them
-        self.assertEqual(50 * 3, len(copy.points))
+        self.assertEqual((6 * 6, 50 * 3), (len(copy.points), len(copy.corners)))  # Neighbours share their corners
+        self.assertAlmostEqual(25, np.abs(np.cross(*(np.diff(copy.points[copy.corners].reshape(-1, 3, 3), axis=1).swapaxes(0, 1)))[:, 2]).sum() / 2)
         np.testing.assert_allclose(copy.place, (copy.points - [0.5, 0.5, 0]) / 2)
         self.assertEqual({(0, 0, 1)}, {tuple(n) for n in copy.normals})
 

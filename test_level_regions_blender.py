@@ -34,7 +34,9 @@ class RegionTestCase(levels_tests.LevelTestCase):
     ENTITIES = """<Entity Name="cup" EntityClass="GeomEntity" EntityId="1" EditorLayer="Main/inn" Pos="12,10,1" Geometry="objects/rock.cgf"/>
         <Entity Name="mug" EntityClass="GeomEntity" EntityId="2" EditorLayer="Main/inn" Pos="100,10,1" Geometry="objects/rock.cgf"/>
         <Entity Name="prop" EntityClass="GeomEntity" EntityId="3" EditorLayer="cinematics/a" Pos="12,10,1" Geometry="objects/rock.cgf"/>
-        <Entity Name="lamp" EntityClass="Light" EntityId="4" EditorLayer="Main/inn" Pos="12,10,2"><Properties Radius="4"/></Entity>"""
+        <Entity Name="lamp" EntityClass="Light" EntityId="4" EditorLayer="Main/inn" Pos="12,10,2"><Properties Radius="4"/></Entity>
+        <Entity Name="town" EntityClass="SmartAreaShape" EntityId="5" EditorLayer="Main/ttac_tachov/_script" Pos="5,5,0"><Properties guidLocationId="1a"/>
+          <Area><Points><Point Pos="0,0,0"/><Point Pos="10,0,0"/><Point Pos="10,10,0"/><Point Pos="0,10,0"/></Points></Area></Entity>"""
 
     def setUp(self):
         super().setUp()
@@ -49,6 +51,8 @@ class RegionTestCase(levels_tests.LevelTestCase):
             ("Main", [model(0, 10, 10), model(2, 100, 10)], [("house_a:Prefab", [model(1, 30, 10), model(1, 50, 10)], [])]),
             ("vegetation_0", [plant_bytes(0, 10, 12), plant_bytes(0, 100, 12)], [])]))
         road = [(0, 20, 5), (0, 24, 5), (128, 20, 5), (128, 24, 5)]
+        os.makedirs(os.path.join(self.game, "Libs/Tables/rpg"))
+        self.write("Libs/Tables/rpg/location.xml", '<database><location location_id="1a" location_name="location_tachov"/></database>')
         self.level_pak(kcd2_terrain_bytes([(20 * i, 0) for i in range(4)], b"\x00", side=2, vegetation=["objects/grass.cgf"], materials=["materials/dirt"],
                                           brushes=["objects/rock.cgf", "objects/house.cgf", "objects/barrel.cgf"],
                                           records=[road_piece_bytes(road, version=29), decal_bytes((10, 14, 2.5), 2, version=29),
@@ -224,6 +228,24 @@ class TestPanel(RegionTestCase):
         self.assertIn("cup", self.names(collection))
         self.assertEqual({'FINISHED'}, bpy.ops.scene.cryengine_remove_region(level="testlevel", region=collection.name))
         self.assertEqual(["Terrain"], self.names(root))
+
+    def test_a_place_can_be_picked_by_name(self):
+        root = self.import_from_dialog()
+        for text, found in (("", ["Tachov"]), ("cho TA", ["Tachov"]), ("ta semin", [])):
+            self.assertEqual(found, addon.place_names(root, None, text))
+        root.cryengine_region_place = "Tachov"
+        self.assertEqual("10 x 10 m, 1 model", addon.place_size(root))
+        bpy.context.window_manager.cryengine_region_margin = 5
+        with mock.patch.object(addon.Cryengine_Importer, "converter_command", return_value=None):
+            bpy.ops.scene.cryengine_add_region(level="testlevel", place="Tachov")
+        [(collection, region)] = level_regions.regions_of(root)
+        self.assertEqual(("Tachov", 5), (collection.name, region.reach))
+        self.assertEqual(["Terrain detail", "cup", "dirt", "dirt", "grass instances", "lamp", "rock"], self.names(collection))
+
+    def test_a_place_not_on_the_map_is_an_error(self):
+        self.import_from_dialog()
+        with self.assertRaisesRegex(RuntimeError, "no place called Nowhere"):
+            bpy.ops.scene.cryengine_add_region(level="testlevel", place="Nowhere")
 
     def test_adding_one_off_the_map_is_an_error(self):
         self.import_from_dialog()

@@ -34,6 +34,10 @@ class Region(NamedTuple):
         inside[inside] = self._within_outline(points) if self.outline else self._near_centres(points)
         return inside
 
+    def reaches(self, x, y):
+        """Whether a building with parts at these points is in it: any part, or its middle where places are told by nearness."""
+        return bool(self.holds([np.mean(x)], [np.mean(y)])[0] if self.rivals else self.holds(x, y).any())
+
     def _near_centres(self, points):
         distance = _nearest(points, self.centres)
         near = distance <= self.reach
@@ -75,7 +79,7 @@ class Area(NamedTuple):
 
     def takes_whole(self, x, y):
         """Whether a building with parts at these points is its: the first region reaching into it has all of it."""
-        return bool(self.region.holds(x, y).any()) and not any(other.takes_whole(x, y) for other in self.before)
+        return self.region.reaches(x, y) and not any(other.takes_whole(x, y) for other in self.before)
 
 
 def sectors(region, header):

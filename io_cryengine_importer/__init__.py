@@ -1351,16 +1351,42 @@ class MatchCameras(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def place_names(root, context, text):
+    """A level's named places that hold every word of text, for its panel's Place field."""
+    return [place.name for place in level_regions.places_of(root).places if all(word in place.name.lower() for word in text.lower().split())]
+
+
+def place_size(root):
+    """How big the place named in a level's Place field is (a street or building only in models), or None if that names none."""
+    places = level_regions.places_of(root)
+    place = next((p for p in places.places if p.name == root.cryengine_region_place), None)
+    if place is None:
+        return None
+    models = f"{place.count:,} model{'' if place.count == 1 else 's'}"
+    if not place.outline:
+        return models
+    x0, y0, x1, y1 = places.region(place.name, 0).square
+    return f"{x1 - x0:.0f} x {y1 - y0:.0f} m, {models}"
+
+
 class AddRegion(bpy.types.Operator):
-    """Import what lies within the radius of the 3D cursor, with buildings whole and what other regions have left out"""
+    """Import a place of the map, or what lies within the radius of the 3D cursor: buildings whole, without what other regions have"""
     bl_idname = "scene.cryengine_add_region"
     bl_label = "Add Region at 3D Cursor"
     bl_options = {'REGISTER', 'UNDO'}
     level: StringProperty(options={'HIDDEN'})
+    place: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
-        region = regions.around(context.scene.cursor.location, context.window_manager.cryengine_region_radius)
-        report = Cryengine_Importer.add_level_region(context, bpy.data.collections[self.level], region)
+        root, settings = bpy.data.collections[self.level], context.window_manager
+        if not self.place:
+            region = regions.around(context.scene.cursor.location, settings.cryengine_region_radius)
+        elif self.place in place_names(root, context, ""):
+            region = level_regions.places_of(root).region(self.place, settings.cryengine_region_margin)
+        else:
+            self.report({'ERROR'}, f"{root.name} has no place called {self.place}")
+            return {'CANCELLED'}
+        report = Cryengine_Importer.add_level_region(context, root, region)
         self.report({report.severity}, report.summary())
         return {'FINISHED'} if report.error is None else {'CANCELLED'}
 
@@ -1398,8 +1424,20 @@ class LevelRegionsPanel(bpy.types.Panel):
                 row.label(text=collection.name, icon='OUTLINER_COLLECTION')
                 remove = row.operator(RemoveRegion.bl_idname, text="", icon='X')
                 remove.level, remove.region = root.name, collection.name
-            box.prop(context.window_manager, "cryengine_region_radius")
-            box.operator(AddRegion.bl_idname, icon='CURSOR').level = root.name
+            if level_regions.PLACES in root:
+                column = box.column()
+                column.prop(root, "cryengine_region_place", icon='VIEWZOOM')
+                size = place_size(root)
+                if size:
+                    column.label(text=size)
+                column.prop(context.window_manager, "cryengine_region_margin")
+                row = column.row()
+                row.enabled = size is not None
+                add = row.operator(AddRegion.bl_idname, text="Add Place", icon='HOME')
+                add.level, add.place = root.name, root.cryengine_region_place
+            column = box.column()
+            column.prop(context.window_manager, "cryengine_region_radius")
+            column.operator(AddRegion.bl_idname, icon='CURSOR').level = root.name
 
 
 class SkyPanel(bpy.types.Panel):
@@ -1918,6 +1956,12 @@ def register():
     bpy.types.WindowManager.cryengine_level_layers = CollectionProperty(type=CryengineLevelLayer)
     bpy.types.WindowManager.cryengine_region_radius = FloatProperty(
         name="Radius", description="How far around the 3D cursor to import", default=25.0, min=1.0, soft_max=500.0, unit='LENGTH')
+    bpy.types.WindowManager.cryengine_region_margin = FloatProperty(
+        name="Margin", description="How far past a town's outline to import (a street or building takes what is nearest to it)",
+        default=20.0, min=0.0, soft_max=200.0, unit='LENGTH')
+    bpy.types.Collection.cryengine_region_place = StringProperty(
+        name="Place", description="A town, castle or mill of the map, or a street or building of Kuttenberg",
+        search=place_names, search_options=set())
     # A UI setting, not the ship's: the Star Citizen Ship panel's part search, filtering as you type
     bpy.types.WindowManager.cryengine_part_search = StringProperty(
         name="Search Parts", description="Show only the parts whose name holds every word typed", options={'TEXTEDIT_UPDATE'})
@@ -1944,6 +1988,8 @@ def unregister():
     del bpy.types.WindowManager.cryengine_part_search
     del bpy.types.WindowManager.cryengine_level_layers
     del bpy.types.WindowManager.cryengine_region_radius
+    del bpy.types.WindowManager.cryengine_region_margin
+    del bpy.types.Collection.cryengine_region_place
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

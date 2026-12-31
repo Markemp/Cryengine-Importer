@@ -58,6 +58,12 @@ class TestArea(unittest.TestCase):
         for expected, xs in ((True, (9, 13)), (False, (11, 13)), (False, (9, 16))):
             self.assertIs(expected, area.takes_whole(xs, (0, 0)))
 
+    def test_among_rivals_a_building_goes_by_its_middle(self):
+        """Houses of a terrace touch: each would bring in the next."""
+        left, right = Region(centres=((0, 0),), rivals=((10, 0),), reach=30), Region(centres=((10, 0),), rivals=((0, 0),), reach=30)
+        house = (4, 8, 12), (0, 0, 0)
+        self.assertEqual([False, True], [Area(r).takes_whole(*house) for r in (left, right)])
+
     def test_what_a_region_left_to_one_now_gone_can_come_back(self):
         first, second = Region(centres=((0, 0),), reach=10), Region(centres=((10, 0),), reach=10)
         left = Area(second, (Area(first),))  # The first is removed, and added again

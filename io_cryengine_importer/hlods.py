@@ -36,6 +36,30 @@ def read(tree, data, tables, area=None):
     """(placements, plants) from the two files' bytes. Models are placements whose layer is their
     group's path ("Main/city/gate"); plants {vegetation index: (positions xyz, column-major world
     matrices)}, flat. Only what is in area (regions.Area) when given, buildings whole. Raises ValueError."""
+    placements, plants = [], []
+    buildings = {}  # Its own group: its parts' [(path, records)]
+    for path, building, records in _blocks(tree, data):
+        if records.dtype == _PLANT:
+            plants.append(records if area is None else records[area.holds(*records["position"].T[:2])])
+        elif area is not None and building is not None:
+            buildings.setdefault(building, []).append((path, records))
+        else:
+            placements += _models(records if area is None else records[area.holds(*_places(records))], path, tables)
+    for parts in buildings.values():
+        if area.takes_whole(*_places(np.concatenate([records for _, records in parts]))):
+            for path, records in parts:
+                placements += _models(records, path, tables)
+    return placements, _matrices(np.concatenate(plants), tables) if plants else {}
+
+
+def model_places(tree, data):
+    """Where every model stands, (x, y) each. Raises ValueError."""
+    found = [np.column_stack(_places(records)) for _, _, records in _blocks(tree, data) if records.dtype == _MODEL]
+    return np.concatenate(found) if found else np.zeros((0, 2), np.float32)
+
+
+def _blocks(tree, data):
+    """(group path, the building it is part of, records) of each group with any."""
     try:
         root = ET.fromstring(tree)
         version, = struct.unpack_from("<I", data)
@@ -43,8 +67,6 @@ def read(tree, data, tables, area=None):
         raise ValueError(f"hlods can't be read: {e}") from e
     if version != VERSION:
         raise ValueError(f"hlods.dat version {version} is not supported (only {VERSION})")
-    placements, plants = [], []
-    buildings = {}  # Its own group: its parts' [(path, records)]
     for path, node, building in _groups(root, ()):
         offset, size = int(node.get("DataOffset")) + 4, int(node.get("DataSize")) - 4
         if size <= 0:
@@ -52,24 +74,9 @@ def read(tree, data, tables, area=None):
         if offset + size > len(data):
             raise ValueError(f"hlods.dat group {'/'.join(path)} runs past the end of the data")
         kind, = struct.unpack_from("<i", data, offset)
-        if kind == BRUSH:
-            records = _records(data, offset, size, _MODEL)
-            if area is not None and building is not None:
-                buildings.setdefault(building, []).append(("/".join(path), records))
-                continue
-            if area is not None:
-                records = records[area.holds(*_places(records))]
-            placements += _models(records, "/".join(path), tables)
-        elif kind == VEGETATION:
-            found = _records(data, offset, size, _PLANT)
-            plants.append(found if area is None else found[area.holds(found["position"][:, 0], found["position"][:, 1])])
-        else:
+        if kind not in (BRUSH, VEGETATION):
             raise ValueError(f"hlods.dat record at {offset} has unknown type {kind}")
-    for parts in buildings.values():
-        if area.takes_whole(*_places(np.concatenate([records for _, records in parts]))):
-            for path, records in parts:
-                placements += _models(records, path, tables)
-    return placements, _matrices(np.concatenate(plants), tables) if plants else {}
+        yield "/".join(path), building, _records(data, offset, size, _MODEL if kind == BRUSH else _PLANT)
 
 
 def _groups(node, path, building=None):

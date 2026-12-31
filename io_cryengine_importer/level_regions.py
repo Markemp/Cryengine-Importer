@@ -9,15 +9,19 @@ import json
 import bpy
 import numpy as np
 
-from . import constants, levels, regions, terrain
+from . import constants, levels, places, regions, terrain
 
-LEVEL, REGION = "cryengine_level", "cryengine_region"  # On the level's and a region's collection: JSON, its number
+LEVEL, PLACES, REGION = "cryengine_level", "cryengine_places", "cryengine_region"  # On the level's collection, both JSON; on a region's: its number
 
 
-def remember(root, level_pak_path, spacing, options):
-    """Note on a level's collection what adding a region needs (levels.import_level's options)."""
+def remember(root, level_pak_path, basedir, spacing, options, report):
+    """Note on a level's collection what adding a region needs (levels.import_level's options) and its named places."""
     _store(root, {"pak": level_pak_path, "spacing": spacing, "options": options,
                   "textures": constants.texture_extension, "regions": []})
+    try:
+        root[PLACES] = places.dump(places.read(level_pak_path, basedir))
+    except ValueError as e:
+        report.add_warning(f"{root.name}: its places can't be listed: {e}")
 
 
 def levels_in(scene):
@@ -28,6 +32,11 @@ def levels_in(scene):
 def settings(root):
     """What remember stored: the level's pak, its import options..."""
     return json.loads(root[LEVEL])
+
+
+def places_of(root):
+    """The level's places.Places."""
+    return places.load(root[PLACES]) if PLACES in root else places.Places()
 
 
 def regions_of(root):

@@ -157,7 +157,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     see_whole_level([bpy.context.scene.camera])
     if source.by_region:
         from . import level_regions  # It imports this module
-        level_regions.remember(root, level_pak_path, terrain_spacing, options)
+        level_regions.remember(root, level_pak_path, basedir, terrain_spacing, options, report)
         if region is not None:
             level_regions.add(root, region, basedir, report, converter)
     return level

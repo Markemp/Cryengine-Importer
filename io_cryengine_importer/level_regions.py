@@ -9,7 +9,7 @@ import json
 import bpy
 import numpy as np
 
-from . import constants, levels, places, regions, terrain
+from . import constants, levels, places, regions, terrain, texture_size
 
 LEVEL, PLACES, REGION = "cryengine_level", "cryengine_places", "cryengine_region"  # On the level's collection, both JSON; on a region's: its number
 
@@ -80,6 +80,7 @@ def add(root, region, basedir, report, converter=None):
             collection.objects.link(obj)
     prototypes = next(c for c in root.children if c.name.startswith(f"{source.level} Prototypes"))
     levels.place(source, contents, collection, root, prototypes, grids, mode, report, road_grids=[detail] if detail else None)
+    texture_size.apply(collection, getattr(root, "cryengine_texture_size", 'FULL'))
     stored.append({"region": region._asdict(), "before": sorted(present), "sectors": sorted(free)})
     level["options"]["mode"] = mode
     _store(root, level)

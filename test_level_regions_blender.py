@@ -13,7 +13,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_levels_blender as levels_tests
-from terrain_fixtures import decal_bytes, hlods_bytes, kcd2_terrain_bytes, model_bytes, plant_bytes, road_piece_bytes
+from terrain_fixtures import dds_bytes as dds, decal_bytes, hlods_bytes, kcd2_terrain_bytes, model_bytes, plant_bytes, road_piece_bytes
 from test_instancing_blender import usda
 
 import io_cryengine_importer as addon
@@ -241,6 +241,33 @@ class TestPanel(RegionTestCase):
         [(collection, region)] = level_regions.regions_of(root)
         self.assertEqual(("Tachov", 5), (collection.name, region.reach))
         self.assertEqual(["Terrain detail", "cup", "dirt", "dirt", "grass instances", "lamp", "rock"], self.names(collection))
+
+    def test_textures_can_be_made_smaller_and_whole_again(self):
+        root = self.import_from_dialog()
+        os.makedirs(os.path.join(self.game, "textures"))
+        for name in ("dirt_diff", "dirt_ddna"):
+            with open(os.path.join(self.game, "textures", f"{name}.dds"), "wb") as f:
+                f.write(dds(1024, 1024, 11))
+        self.write("materials/dirt.mtl", """<Material Shader="Illum" Diffuse="1,1,1" Opacity="0.5"><Textures>
+            <Texture Map="Diffuse" File="textures/dirt_diff.dds"/><Texture Map="Bumpmap" File="textures/dirt_ddna.dds"/></Textures></Material>""")
+        bpy.context.scene.cursor.location = (10, 10, 0)
+
+        def shown():
+            return {(os.path.basename(i.filepath), tuple(i.size), i.colorspace_settings.name, i.alpha_mode)
+                    for i in bpy.data.images if "dirt_d" in i.filepath}
+
+        whole = {("dirt_diff.dds", (1024, 1024), "sRGB", 'CHANNEL_PACKED'), ("dirt_ddna.dds", (1024, 1024), "Non-Color", 'CHANNEL_PACKED')}
+        half = {("dirt_diff.half.dds", (512, 512), "sRGB", 'CHANNEL_PACKED'), ("dirt_ddna.half.dds", (512, 512), "Non-Color", 'CHANNEL_PACKED')}
+        with mock.patch.object(addon.Cryengine_Importer, "converter_command", return_value=None):
+            bpy.ops.scene.cryengine_add_region(level="testlevel")
+            self.assertEqual(whole, shown())
+            root.cryengine_texture_size = 'HALF'
+            self.assertEqual(half, shown())
+            bpy.context.scene.cursor.location = (100, 10, 0)
+            bpy.ops.scene.cryengine_add_region(level="testlevel")  # What comes in later is as small
+        self.assertEqual(half, shown())
+        root.cryengine_texture_size = 'FULL'
+        self.assertEqual(whole, shown())
 
     def test_a_place_not_on_the_map_is_an_error(self):
         self.import_from_dialog()

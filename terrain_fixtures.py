@@ -201,3 +201,12 @@ def hlods_bytes(tree):
         return f'<HLod DataOffset="{offset}" DataSize="{len(block) + 4}" Type="{kind or "Layer"}" Name="{name}">{inner}</HLod>'
 
     return node(*tree).encode(), bytes(data)
+
+
+def dds_bytes(width, height, mips, four=b"DXT1", dxgi=None):
+    """A DDS whose every level is filled with its number."""
+    block = 8 if four in (b"DXT1", b"ATI1") or dxgi in (71, 80) else 16
+    head = struct.pack("<4s7I44x2I4s20x4I4x", b"DDS ", 124, 0x21007, height, width, 0, 0, mips, 32, 4, four, 0x401008, 0, 0, 0)
+    if dxgi is not None:
+        head += struct.pack("<5I", dxgi, 3, 0, 1, 0)
+    return head + b"".join(bytes([level]) * (max(1, (width >> level) + 3 >> 2) * max(1, (height >> level) + 3 >> 2) * block) for level in range(mips))

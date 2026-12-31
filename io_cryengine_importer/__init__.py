@@ -43,7 +43,7 @@ from . import bones
 from . import sc_animations, sc_lights, sc_parts, sky, vehicle_import
 from . import material_sets
 from . import cast, cutscenes, human_rig, level_pak, level_regions, regions
-from . import materials, unsplitter
+from . import materials, texture_size, unsplitter
 from .import_report import ImportReport
 from .placements import chosen_by_default, descendants
 
@@ -1424,6 +1424,7 @@ class LevelRegionsPanel(bpy.types.Panel):
                 row.label(text=collection.name, icon='OUTLINER_COLLECTION')
                 remove = row.operator(RemoveRegion.bl_idname, text="", icon='X')
                 remove.level, remove.region = root.name, collection.name
+            box.row().prop(root, "cryengine_texture_size", expand=True)
             if level_regions.PLACES in root:
                 column = box.column()
                 column.prop(root, "cryengine_region_place", icon='VIEWZOOM')
@@ -1962,6 +1963,12 @@ def register():
     bpy.types.Collection.cryengine_region_place = StringProperty(
         name="Place", description="A town, castle or mill of the map, or a street or building of Kuttenberg",
         search=place_names, search_options=set())
+    bpy.types.Collection.cryengine_texture_size = EnumProperty(
+        name="Textures", description="The size of the level's textures. Blender holds each whole, so big regions may not fit in memory",
+        items=(('FULL', "Full", "The game's own textures: for the final render, if they fit"),
+               ('HALF', "Half", "Half as wide and high, a quarter of the memory. The copies (<texture>.half.dds) are made beside the originals"),
+               ('QUARTER', "Quarter", "A quarter as wide and high, a sixteenth of the memory: for setting up and animating")),
+        update=lambda root, context: texture_size.apply(root, root.cryengine_texture_size))
     # A UI setting, not the ship's: the Star Citizen Ship panel's part search, filtering as you type
     bpy.types.WindowManager.cryengine_part_search = StringProperty(
         name="Search Parts", description="Show only the parts whose name holds every word typed", options={'TEXTEDIT_UPDATE'})
@@ -1990,6 +1997,7 @@ def unregister():
     del bpy.types.WindowManager.cryengine_region_radius
     del bpy.types.WindowManager.cryengine_region_margin
     del bpy.types.Collection.cryengine_region_place
+    del bpy.types.Collection.cryengine_texture_size
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

@@ -28,7 +28,7 @@
   - Props and vehicles come in too, vehicles with the paint and modification the level gives them.
   - Grass and flowers (up to 1.7 million in a level) are instances in a *Ground Cover* collection, hidden until you switch it on.
 
-- **Kingdom Come: Deliverance II**: set a **Region Radius**, as the maps are huge.
+- **Kingdom Come: Deliverance II**: a map comes in as its terrain, then you add places by name (towns, castles, mills, Kuttenberg's streets and buildings) or what's around the 3D cursor, from the sidebar's *Level Regions* panel, and remove them again. A **Textures** switch there sets them to full, half or quarter size.
   - Buildings come in by the game's own groups, each interior in its own collection.
   - Doors, chests, furniture and lamps come in by the editor's layers. Lamps have the game's real brightness.
   - Trees, bushes, grass and fallen leaves are instances, hidden until you switch them on.
@@ -76,7 +76,7 @@
 ## Known limits
 
 - Asset imports need the model converted beforehand.
-- Whole Kingdom Come: Deliverance II maps need far more memory than most PCs have: import a region.
+- Whole Kingdom Come: Deliverance II maps, and all of Kuttenberg at once, need far more memory than most PCs have: import regions.
 - Levels have no fog, and water is still. Decals, in levels and in Star Citizen's interiors, stay where they are if you move the model under them.
 - Star Citizen planets aren't imported; layer-blended materials show their first layer only.
 - Converting runs on Windows only.

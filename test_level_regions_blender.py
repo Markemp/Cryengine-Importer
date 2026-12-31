@@ -269,6 +269,13 @@ class TestPanel(RegionTestCase):
         root.cryengine_texture_size = 'FULL'
         self.assertEqual(whole, shown())
 
+    def test_the_models_instances_share_are_as_small(self):
+        root = self.terrain_only(mode='INSTANCES')
+        root.cryengine_texture_size = 'HALF'
+        with mock.patch.object(level_regions.texture_size, "apply") as apply:
+            self.add(root, around(10, 10))
+        apply.assert_called_once_with(root, 'HALF')
+
     def test_a_place_not_on_the_map_is_an_error(self):
         self.import_from_dialog()
         with self.assertRaisesRegex(RuntimeError, "no place called Nowhere"):

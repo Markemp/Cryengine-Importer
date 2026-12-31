@@ -12,6 +12,7 @@ sys.modules["bpy_extras.io_utils"] = sys.modules["bpy_extras"].io_utils
 
 import numpy as np
 
+from io_cryengine_importer import decals as decals_module
 from io_cryengine_importer.drape import Faces, grid_surface, lay_strips, model, placed, wrap
 
 
@@ -142,6 +143,34 @@ class TestWrap(unittest.TestCase):
 
     def test_a_surface_somewhere_else(self):
         self.assertIsNone(wrap(np.array([90.0, 0, 0]), self.AXES, self.ground()))
+
+
+class TestStacked(unittest.TestCase):
+    """How far off the ground decals go: over those they overlap, not over every one a map has."""
+
+    def lifts(self, *decals):
+        return decals_module.stacked([order for order, _ in decals], [box for _, box in decals])
+
+    def test_only_what_overlaps_is_stacked(self):
+        box = lambda x: (x, 0, 0, x + 2, 2, 2)
+        alone = self.lifts(*((order, box(order * 10)) for order in range(90)))
+        self.assertLess(max(alone), decals_module.LIFT + 2 * decals_module.PRIORITY)
+
+    def test_the_higher_is_over_those_it_overlaps_in_any_order(self):
+        low, middle, high = (1, (0, 0, 0, 4, 2, 2)), (5, (3, 0, 0, 7, 2, 2)), (9, (6, 0, 0, 9, 2, 2))
+        for order in ((0, 1, 2), (2, 1, 0), (1, 2, 0)):
+            lifts = self.lifts(*((low, middle, high)[i] for i in order))
+            by = {i: lift for i, lift in zip(order, lifts)}
+            self.assertTrue(by[0] < by[1] < by[2], by)
+
+    def test_a_deep_pile_stays_close_to_the_ground(self):
+        pile = self.lifts(*((order, (0, 0, 0, 1, 1, 1)) for order in range(30)))
+        self.assertEqual(sorted(pile), pile)
+        self.assertLessEqual(max(pile), decals_module.LIFT + decals_module.PILE + 1e-9)
+
+    def test_two_of_one_priority_are_a_hair_apart(self):
+        a, b = self.lifts((1, (0, 0, 0, 1, 1, 1)), (1, (0, 0, 0, 1, 1, 1)))
+        self.assertTrue(0 < abs(a - b) < decals_module.PRIORITY)
 
 
 if __name__ == "__main__":

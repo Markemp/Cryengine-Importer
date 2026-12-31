@@ -17,7 +17,7 @@ SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiar
 # colorizing: KCD2's (hue, saturation, brightness) for its textures' colours: one, a region mask's four, or none
 # painted: whether KCD2 shades it by its vertex colours
 # decal: a KCD2 decal's Decal settings, or None
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing painted decal')
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing painted decal smoothness')
 
 # The older shaders' reflections (MWO, Crysis 3): gloss is Shininess / 255; spec_channels and gloss_channel pick
 # channels of the specular map; from_diffuse is the brightness, offset, contrast and amount of a mask made from the diffuse
@@ -62,7 +62,8 @@ def read_material(material_xml, mtl=None):
                         _colorizing(flags, params),
                         "VERTCOLORS" in flags and "SNDUVS" not in flags and kcd2,
                         Decal(*(float(params.get(f"Decal{p}", 1)) for p in ("AlphaMult", "Falloff", "DiffuseOpacity", "AngleBasedFading")))
-                        if "DECAL" in flags and kcd2 else None)
+                        if "DECAL" in flags and kcd2 else None,
+                        float(attrib.get("Shininess", 255)) / 255 if kcd2 else None)
 
 
 KCD2_PARAMS = ("RockDarkening", "Colorizing", "DecalDiffuseOpacity")  # Only its materials have these
@@ -546,15 +547,20 @@ def build_material(material, info, file_extension, paint=None):
         elif alpha is not None:
             tree.links.new(alpha, bsdf.inputs['Alpha'])
     older = info.highlight is not None and info.shader != "monitor"
-    if "Specular" in textures and not older:
-        spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
-        gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
-        color = spec.outputs['Color']
-        if len(info.colorizing) > 1:  # Its green names regions
-            color = _node(tree, 'ShaderNodeSeparateColor', {0: color}).outputs[0]
-        color = _multiply(tree, color, info.specular, (-550, 250))
+    smooth = _gloss_file(textures.get("Bumpmap")) if info.smoothness is not None and info.shader == "illum" else None
+    if ("Specular" in textures or smooth) and not older:
+        gloss, color = 0.5, info.specular + (1.0,)
+        if "Specular" in textures:
+            spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
+            gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
+            color = spec.outputs['Color']
+            if len(info.colorizing) > 1:  # Its green names regions
+                color = _node(tree, 'ShaderNodeSeparateColor', {0: color}).outputs[0]
+            color = _multiply(tree, color, info.specular, (-550, 250))
+        if smooth:  # KCD2's: CommonZPass.cfi multiplies it by Shininess
+            gloss = _math(tree, 'MULTIPLY', _image(tree, smooth, file_extension, 'Non-Color', (-900, -400)).outputs['Color'], info.smoothness)
         if dirt is not None:
-            color = _node(tree, 'ShaderNodeVectorMath', {0: color, 'Scale': dirt.outputs["Specular Scale"]},
+            color = _node(tree, 'ShaderNodeVectorMath', {0: color if isinstance(color, bpy.types.NodeSocket) else color[:3], 'Scale': dirt.outputs["Specular Scale"]},
                           operation='SCALE', location=(-400, 250)).outputs[0]
         group = _node(tree, 'ShaderNodeGroup', {0: color, 1: gloss},
                       node_tree=specular_group(), location=(-250, 250))

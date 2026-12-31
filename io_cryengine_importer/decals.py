@@ -15,7 +15,8 @@ from .materials import _fix_textures, _math, _node, unsplitter_command
 from .terrain_dat import DecalRecord, RoadRecord
 
 LIFT = 0.02        # Metres over what lies below: enough not to flicker, too little to notice
-PRIORITY = 0.004   # and more for each drawing priority a level uses
+PRIORITY = 0.004   # and more for each one it lies over
+PILE = 0.03        # but no more than this for the deepest pile
 IN_TURN = 16       # Neighbours of one priority are this many small steps apart, so overlaps don't flicker either
 FADE, PLACE, FRONT = "cryengine_fade", "cryengine_place", "cryengine_front"
 SMOOTHEST = 0.95   # A mirror would show every light as a glaring dot
@@ -39,13 +40,19 @@ def gather(records, tables, layer_names, square):
     {(layer, .mtl path without its extension or None, whether projected): [(record, lift)]}."""
     found = [r for r in records if isinstance(r, (RoadRecord, DecalRecord)) and (square is None or _reaches(r.bounds, square))]
     projected = lambda r: isinstance(r, DecalRecord) and r.projected
-    lifts = stacked([(projected(r), r.priority) for r in found])  # The game projects onto the finished ground, roads and all
+    lifts = stacked([(projected(r), r.priority) for r in found], [_box(r) for r in found])  # The game projects onto the finished ground, roads and all
     roads, decals = collections.defaultdict(list), collections.defaultdict(list)
     for record, lift in zip(found, lifts):
         material = tables.materials[record.material] if 0 <= record.material < len(tables.materials) else None
         group = roads if isinstance(record, RoadRecord) else decals
         group[layer_names.get(record.layer), material, projected(record)].append((record, lift))
     return roads, decals
+
+
+def _box(record):
+    """A record's box, of any height for a road: it lies on the terrain, wherever its own points are."""
+    x0, y0, z0, x1, y1, z1 = record.bounds
+    return (x0, y0, -np.inf, x1, y1, np.inf) if isinstance(record, RoadRecord) else record.bounds
 
 
 def within(records, area, sector_size):
@@ -59,10 +66,32 @@ def within(records, area, sector_size):
     return [r for r in records if id(r) not in out and (not isinstance(r, RoadRecord) or _reaches(r.bounds, square))]
 
 
-def stacked(orders):
-    """How far off what it covers to draw each of what has these orders (the higher over the lower)."""
-    ranks = {order: rank for rank, order in enumerate(sorted(set(orders)))}
-    return [LIFT + PRIORITY * (ranks[order] + turn % IN_TURN / IN_TURN) for turn, order in enumerate(orders)]
+def stacked(orders, boxes=None):
+    """How far off what it covers to draw each of what has these orders (the higher over the lower, of
+    those whose boxes, min xyz and max xyz, overlap if given: a KCD2 town has 100 orders, 40 cm on one pile)."""
+    if boxes is None:
+        ranks = {order: rank for rank, order in enumerate(sorted(set(orders)))}
+        levels = [ranks[order] for order in orders]
+    else:
+        levels = _levels(orders, np.reshape(boxes, (-1, 6)))
+    step = PRIORITY if boxes is None else min(PRIORITY, PILE / (max(levels, default=0) + 1))
+    return [LIFT + step * (level + turn % IN_TURN / IN_TURN) for turn, level in enumerate(levels)]
+
+
+def _levels(orders, boxes):
+    levels, done = np.zeros(len(orders), int), []
+    by_order = collections.defaultdict(list)
+    for at, order in enumerate(orders):
+        by_order[order].append(at)
+    for order in sorted(by_order):
+        below = np.array(done, int)
+        for at in by_order[order]:
+            box, others = boxes[at], boxes[below]
+            over = ((others[:, :3] <= box[3:]) & (others[:, 3:] >= box[:3])).all(1)
+            if over.any():
+                levels[at] = levels[below[over]].max() + 1
+        done += by_order[order]
+    return levels.tolist()
 
 
 def _reaches(bounds, square):

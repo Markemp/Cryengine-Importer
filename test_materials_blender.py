@@ -364,6 +364,39 @@ class TestSurfaceColours(unittest.TestCase):
     def recoloured(self, *tint):
         return [min(max(sum(m * c for m, c in zip(row, self.GREY)), 0), 1) for row in clothing_materials.hsv_matrix(*tint)]
 
+    def roughness(self, gloss, params='DecalFalloff="1" RockDarkeningStrength="0"', maps="", specular="0.25,0.25,0.25"):
+        """The surface's roughness and IOR, with a gloss map of this value beside its normal map (None: without)."""
+        for name, value in (("bump_ddna", 0.5), ("bump_ddna_gloss", gloss)):
+            path = os.path.join(self.folder.name, name + ".dds")
+            if os.path.isfile(path):
+                os.remove(path)
+            if value is not None:
+                image = bpy.data.images.new(name, 4, 4)
+                image.pixels = (value, value, value, 1.0) * 16
+                image.filepath_raw, image.file_format = path, 'PNG'
+                image.save()
+        xml = ET.fromstring(f"""<Material Name="m" Shader="Illum" StringGenMask="" Diffuse="1,1,1" Opacity="1" Shininess="204" Specular="{specular}">
+            <Textures><Texture Map="Bumpmap" File="bump_ddna.tif"/>{maps}</Textures><PublicParams {params}/></Material>""")
+        material = bpy.data.materials.new("m")
+        materials._build_from_mtl(material, xml, "m.mtl", ".dds")
+        shader = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        return material, shader
+
+    def test_kcd2s_gloss_is_the_map_beside_its_normals_by_shininess(self):
+        material, shader = self.roughness(0.5)
+        group = shader.inputs['Roughness'].links[0].from_node
+        self.assertEqual(materials.specular_group(), group.node_tree)
+        self.assertEqual((0.25, 0.25, 0.25), tuple(group.inputs[0].default_value)[:3])
+        product = group.inputs[1].links[0].from_node
+        self.assertEqual('MULTIPLY', product.operation)
+        self.assertAlmostEqual(0.8, product.inputs[1].default_value)
+        self.assertIn("bump_ddna_gloss", next(n for n in material.node_tree.nodes if n == product.inputs[0].links[0].from_node).image.filepath)
+
+    def test_without_the_map_or_in_other_games_it_stays_as_it_was(self):
+        for gloss, params in ((None, 'RockDarkeningStrength="0"'), (0.5, 'Other="0"')):
+            _, shader = self.roughness(gloss, params)
+            self.assertFalse(shader.inputs['Roughness'].is_linked)
+
     def test_colorizing_turns_the_diffuse(self):
         self.assertColour(self.recoloured(30, 0.5, 0.8), self.colour(
             "%COLORIZING", 'ColorizingHue="30" ColorizingSaturation="0.5" ColorizingBrightness="0.8"'))

@@ -537,6 +537,7 @@ class TestOpacity(unittest.TestCase):
                             f'AlphaTest="{alpha_test}"><Textures>'
                             '<Texture Map="Diffuse" File="objects/decal.tif"/></Textures></Material>')
         material = bpy.data.materials.new("glass")
+        material.surface_render_method = 'BLENDED'  # As the USD import leaves many
         self.assertTrue(materials._build_from_mtl(material, xml, "objects/car.mtl", ".dds"))
         return material, next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
 

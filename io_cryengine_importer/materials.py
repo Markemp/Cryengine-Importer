@@ -1150,6 +1150,7 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     if shader not in REBUILT_SHADERS:
         return False
     material.use_nodes = True
+    material.surface_render_method = 'DITHERED'  # The USD import blends cut-outs, and what's behind shows through
     if shader == "nodraw":
         create_nodraw_shader_material(material_xml, material, file_extension)
     elif shader == "glass":

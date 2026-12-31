@@ -78,9 +78,9 @@ def group_hash(guid):
     return result & 0xFFFFFFFF
 
 
-def read_groups(sectors, models, square=None):
+def read_groups(sectors, models, area=None):
     """({model: (positions, matrices)} as read_sectors', how many plants are of no known group) from
-    KCD2's sector files' bytes. models: {group GUID: model path}. ValueError if a file isn't a sector."""
+    KCD2's sector files' bytes, only those in area (regions.Area) when given. models: {group GUID: model path}. ValueError if a file isn't a sector."""
     model_of = {group_hash(guid): model for guid, model in models.items()}
     found, unlisted = {}, 0
     for data in sectors:
@@ -96,8 +96,8 @@ def read_groups(sectors, models, square=None):
                 unlisted += count
                 continue
             places = (plants["place"] * _STEP + np.array((i, j, k)) * SECTOR_SIZE).astype(np.float32)
-            if square is not None:
-                inside = ((places[:, :2] >= square[:2]) & (places[:, :2] <= square[2:])).all(1)
+            if area is not None:
+                inside = area.holds(places[:, 0], places[:, 1])
                 plants, places = plants[inside], places[inside]
             if len(plants):
                 found.setdefault(model_of[group], []).append((places, plants))

@@ -25,14 +25,18 @@ def name_field(name, size=256, junk=b""):
 
 
 def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 64, 64, 10),
-                       vegetation=("objects/tree.cgf",), brushes=("objects/rock.cgf",), materials=(), records=()):
-    """A whole version 29 terrain.dat of one 64 m sector (1 m units): 4-byte samples (height steps
+                       vegetation=("objects/tree.cgf",), brushes=("objects/rock.cgf",), materials=(), records=(), side=1):
+    """A whole version 29 terrain.dat of one 64 m sector, or side (1 or 2) x side of the same (1 m units): 4-byte samples (height steps
     << 20 | surface index), 6 LOD errors, the height step where others keep the range."""
     size = round(len(leaf_samples) ** 0.5)
     node = struct.pack("<2h6f2f2i", 8, 0, *bounds, 2.0, step, size, len(surface_types))
     node += struct.pack(f"<{len(leaf_samples)}I", *(h << 20 | s for h, s in leaf_samples)) + b"\0" * 24
     node += surface_types + b"\0" * (-len(surface_types) % 4)
-    data = struct.pack("<4b2if2i2f", 29, 0, 6, 1, 0, 64, 1.0, 64, 1, 0.0038, -1.0)
+    if side == 2:
+        at = lambda x, y: node[:4] + struct.pack("<6f", x, y, 0, x + 64, y + 64, 10) + node[28:]
+        node = (struct.pack("<2h6f2f2i", 8, 0, 0, 0, 0, 128, 128, 10, 0, 0, 0, 0) + b"\0" * 24
+                + b"".join(at(x, y) for x in (0, 64) for y in (0, 64)))
+    data = struct.pack("<4b2if2i2f", 29, 0, 6, 1, 0, 64 * side, 1.0, 64, side, 0.0038, -1.0)
     data += tables_bytes(vegetation, brushes, materials, version=29) + node + octree_node(records, version=8)
     return data[:4] + struct.pack("<i", len(data)) + data[8:]
 
@@ -185,7 +189,7 @@ def plant_bytes(index, x, y, z=0.0, scale=1.0, angle=0):
 
 
 def hlods_bytes(tree):
-    """(hlods.xml, hlods.dat) of a nested (name, records, children) tree."""
+    """(hlods.xml, hlods.dat) of a nested (name, records, children) tree. A name may end in its type ("gate:Prefab")."""
     data = bytearray(struct.pack("<I", 2))
 
     def node(name, records, children):
@@ -193,6 +197,7 @@ def hlods_bytes(tree):
         offset = len(data)
         data.extend(struct.pack("<I", len(block)) + block)
         inner = "".join(node(*child) for child in children)
-        return f'<HLod DataOffset="{offset}" DataSize="{len(block) + 4}" Name="{name}">{inner}</HLod>'
+        name, _, kind = name.partition(":")
+        return f'<HLod DataOffset="{offset}" DataSize="{len(block) + 4}" Type="{kind or "Layer"}" Name="{name}">{inner}</HLod>'
 
     return node(*tree).encode(), bytes(data)

@@ -30,7 +30,7 @@ import bpy.types
 import bpy.utils
 import mathutils
 
-from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, levels, loadouts, materials, prefabs, utilities
+from . import animations, character_import, characters, cockpit, collections, constants, bones, widgets, level_pak, level_regions, levels, loadouts, materials, prefabs, utilities
 from . import conversion, dataforge, instancing, material_sets, mwo_paints, part_clips, sc_containers, sc_entities, sc_ship_import
 from . import vehicle_import, vehicles
 from . import converter as cry_converter
@@ -854,10 +854,11 @@ def fit_view_clip_end(context, clip_end):
 def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
                  mode='AUTO', vegetation=True, ground_cover=True, entities=True, terrain_spacing=8,
                  region_centre=(0, 0), region_radius=0, convert_models=True, characters=True, layers=None,
-                 decals=True, path):
+                 decals=True, contents=True, path):
     """Import a CryEngine level from its level.pak: terrain.dat brushes and
     vegetation and the mission's entities, as objects or Geometry Nodes
-    instances (mode). layers: the layer names to import (None: all)."""
+    instances (mode). layers: the layer names to import (None: all). contents False
+    leaves a KCD2 map to add_level_region, but for the region given here."""
     report = ImportReport()
     basedir = level_pak.level_game_dir(path)
     if basedir is None:
@@ -871,7 +872,7 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
     level = levels.import_level(path, basedir, report, mode=mode, vegetation=vegetation, ground_cover=ground_cover,
                                 entities=entities, characters=characters, layers=layers, decals=decals,
                                 terrain_spacing=terrain_spacing, region_centre=region_centre,
-                                region_radius=region_radius,
+                                region_radius=region_radius, contents=contents,
                                 converter=converter_command(context, report) if convert_models else None)
     if level is not None:
         fit_view_clip_end(context, LEVEL_CLIP_END)
@@ -880,6 +881,19 @@ def import_level(context, *, use_dds=True, use_tif=False, auto_save_file=True,
         blend_path = os.path.join(os.path.dirname(path), level + ".blend")
         print("Saving " + blend_path)
         bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=True)
+    return report
+
+
+def add_level_region(context, root, region):
+    """Bring a region (regions.Region) of an imported KCD2 map in under root, the level's collection."""
+    report = ImportReport()
+    path = level_regions.settings(root)["pak"]
+    basedir = level_pak.level_game_dir(path)
+    if basedir is None or not os.path.isfile(path):
+        report.fail(f"{path} is not there any more")
+        return report
+    constants.basedir = basedir
+    level_regions.add(root, region, basedir, report, converter_command(context, report))
     return report
 
 

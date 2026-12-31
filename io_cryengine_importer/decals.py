@@ -48,6 +48,17 @@ def gather(records, tables, layer_names, square):
     return roads, decals
 
 
+def within(records, area, sector_size):
+    """The records without the decals centred outside area (a regions.Area) and the roads that miss the
+    terrain sectors under it."""
+    decals = [r for r in records if isinstance(r, DecalRecord)]
+    held = area.holds(*zip(*(r.position[:2] for r in decals))) if decals else ()
+    out = {id(r) for r, inside in zip(decals, held) if not inside}
+    low, high = np.floor(np.array(area.square[:2]) / sector_size), np.ceil(np.array(area.square[2:]) / sector_size)
+    square = (*(low * sector_size), *(high * sector_size))
+    return [r for r in records if id(r) not in out and (not isinstance(r, RoadRecord) or _reaches(r.bounds, square))]
+
+
 def stacked(orders):
     """How far off what it covers to draw each of what has these orders (the higher over the lower)."""
     ranks = {order: rank for rank, order in enumerate(sorted(set(orders)))}

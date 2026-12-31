@@ -42,7 +42,7 @@ from . import animations
 from . import bones
 from . import sc_animations, sc_lights, sc_parts, sky, vehicle_import
 from . import material_sets
-from . import cast, cutscenes, human_rig, level_pak
+from . import cast, cutscenes, human_rig, level_pak, level_regions, regions
 from . import materials, unsplitter
 from .import_report import ImportReport
 from .placements import chosen_by_default, descendants
@@ -336,7 +336,7 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
             report = Cryengine_Importer.import_socpak(
                 context, use_dds=self.use_dds, use_tif=self.use_tif, auto_save_file=self.auto_save_file,
                 convert_models=self.convert_models, child_containers=self.child_containers, lights=self.lights,
-                decals=self.decals, path=self.filepath)
+                decals=self.decals, contents=not is_huge_level(self.filepath), path=self.filepath)
             self.report({report.severity}, report.summary())
             return {'FINISHED'}
         keywords = self.as_keywords(ignore=("texture_type", "child_containers", "lights", "decals",
@@ -490,7 +490,8 @@ class LevelOptions:
     region_radius: FloatProperty(
         name="Region Radius",
         description="Import only what lies within this distance of the centre (snapped out to 64 m "
-                    "sectors), with full-resolution terrain there. 0 imports the whole level",
+                    "sectors, but in Kingdom Come 2's maps), with full-resolution terrain there. 0 imports the whole "
+                    "level (Kingdom Come 2: its terrain alone)",
         default=0.0, min=0.0, unit='LENGTH')
     region_x: FloatProperty(name="Centre X", description="Region centre, world X (defaults to the 3D cursor)",
                             unit='LENGTH')
@@ -523,7 +524,7 @@ class LevelOptions:
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
             convert_models=self.convert_models, characters=self.characters, layers=layers,
-            decals=self.decals, path=self.filepath)
+            decals=self.decals, contents=not is_huge_level(self.filepath), path=self.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -543,7 +544,8 @@ class LevelOptions:
         region.label(text="Import Region")
         region.prop(self, "region_radius")
         if self.region_radius == 0 and is_huge_level(self.filepath):
-            region.label(text="A Kingdom Come 2 map is huge: set a radius, and start with 25 m", icon='ERROR')
+            region.label(text="A Kingdom Come 2 map comes in as its terrain: add parts of it from the", icon='INFO')
+            region.label(text="sidebar's Level Regions panel (Cryengine tab), or set a radius here", icon='BLANK1')
         row = region.row(align=True)
         row.enabled = self.region_radius > 0
         row.prop(self, "region_x")
@@ -1349,6 +1351,57 @@ class MatchCameras(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class AddRegion(bpy.types.Operator):
+    """Import what lies within the radius of the 3D cursor, with buildings whole and what other regions have left out"""
+    bl_idname = "scene.cryengine_add_region"
+    bl_label = "Add Region at 3D Cursor"
+    bl_options = {'REGISTER', 'UNDO'}
+    level: StringProperty(options={'HIDDEN'})
+
+    def execute(self, context):
+        region = regions.around(context.scene.cursor.location, context.window_manager.cryengine_region_radius)
+        report = Cryengine_Importer.add_level_region(context, bpy.data.collections[self.level], region)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'} if report.error is None else {'CANCELLED'}
+
+
+class RemoveRegion(bpy.types.Operator):
+    """Remove this region and the models and textures nothing else uses. What another region left to it stays out until that one is added again"""
+    bl_idname = "scene.cryengine_remove_region"
+    bl_label = "Remove Region"
+    bl_options = {'REGISTER', 'UNDO'}
+    level: StringProperty(options={'HIDDEN'})
+    region: StringProperty(options={'HIDDEN'})
+
+    def execute(self, context):
+        level_regions.remove(bpy.data.collections[self.level], bpy.data.collections[self.region])
+        return {'FINISHED'}
+
+
+class LevelRegionsPanel(bpy.types.Panel):
+    bl_label = "Level Regions"
+    bl_idname = "CRYENGINE_PT_level_regions"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return bool(level_regions.levels_in(context.scene))
+
+    def draw(self, context):
+        for root in level_regions.levels_in(context.scene):
+            box = self.layout.box()
+            box.label(text=root.name)
+            for collection, _ in level_regions.regions_of(root):
+                row = box.row(align=True)
+                row.label(text=collection.name, icon='OUTLINER_COLLECTION')
+                remove = row.operator(RemoveRegion.bl_idname, text="", icon='X')
+                remove.level, remove.region = root.name, collection.name
+            box.prop(context.window_manager, "cryengine_region_radius")
+            box.operator(AddRegion.bl_idname, icon='CURSOR').level = root.name
+
+
 class SkyPanel(bpy.types.Panel):
     bl_label = "Time of Day"
     bl_idname = "CRYENGINE_PT_sky"
@@ -1831,6 +1884,9 @@ classes = (
      VehiclePanel,
      MatchCameras,
      SkyPanel,
+     AddRegion,
+     RemoveRegion,
+     LevelRegionsPanel,
      ApplyMaterialSet,
      PaintPreset,
      MaterialSetsPanel,
@@ -1860,6 +1916,8 @@ def register():
     bpy.types.Scene.cryengine_cutscene = PointerProperty(type=CastCutscene)
     # The level layer picker's list (a window manager's, so ticking a layer can tick its children)
     bpy.types.WindowManager.cryengine_level_layers = CollectionProperty(type=CryengineLevelLayer)
+    bpy.types.WindowManager.cryengine_region_radius = FloatProperty(
+        name="Radius", description="How far around the 3D cursor to import", default=25.0, min=1.0, soft_max=500.0, unit='LENGTH')
     # A UI setting, not the ship's: the Star Citizen Ship panel's part search, filtering as you type
     bpy.types.WindowManager.cryengine_part_search = StringProperty(
         name="Search Parts", description="Show only the parts whose name holds every word typed", options={'TEXTEDIT_UPDATE'})
@@ -1885,6 +1943,7 @@ def unregister():
     del bpy.types.Object.cryengine_light_brightness
     del bpy.types.WindowManager.cryengine_part_search
     del bpy.types.WindowManager.cryengine_level_layers
+    del bpy.types.WindowManager.cryengine_region_radius
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

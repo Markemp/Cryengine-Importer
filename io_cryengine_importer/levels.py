@@ -24,11 +24,12 @@ shared instancing backend (instancing.py).
 
 import collections
 import os
+from typing import NamedTuple
 
 import bpy
 import numpy as np
 
-from . import (conversion, converter as cry_converter, decals as level_decals, hlods, instancing, kcd2_lights, level_pak, merged_meshes, mission, sky, terrain, terrain_cover,
+from . import (conversion, converter as cry_converter, decals as level_decals, hlods, instancing, kcd2_lights, level_pak, merged_meshes, mission, regions, sky, terrain, terrain_cover,
                terrain_dat, terrain_material, time_of_day, water, water_volumes, weapons, vehicle_import)
 from .collections import _find_layer_collection
 from .placements import (IDENTITY, Placement, flatten, in_region, layer_rows, placements_from_terrain, region_square, stem, use_instances,
@@ -42,6 +43,7 @@ TERRAIN_SHADOW = "terrainshadow"      # MWO's rough terrain copies (ap_terrainsh
 NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
 MAX_LAYER_DEPTH = 16                 # Layer nesting followed at most (guards against a parent loop)
 NO_LAYER = "No Layer"
+TERRAIN = "cryengine_terrain"         # Marks the terrain's meshes
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
 
@@ -54,9 +56,52 @@ DEFAULT_CLIP_ENDS = (100, 1000)    # The startup scene's camera; every other cam
 DEFAULT_TERRAIN_SPACING = 8  # Metres between terrain grid points: 1 M quads for an 8 km level
 
 
+class Source:
+    """A level.pak read for an import. ValueError if it can't be."""
+
+    def __init__(self, level_pak_path, basedir):
+        self.pak, self.basedir = level_pak_path, basedir
+        self.folder = os.path.dirname(level_pak_path)
+        self.level = os.path.basename(self.folder)
+        self.files = level_pak.open_level(level_pak_path)
+        if self.files.terrain is None:
+            raise ValueError("no terrain/terrain.dat in level.pak or terrain.pak")
+        self.header, self.tables, self.records = _terrain_objects(self.files.terrain)
+        self.by_region = self.header.version >= PATH_LAYERS  # Too big to import whole: see level_regions.py
+        self.layer_names = {} if self.by_region else level_pak.layer_names(self.files.leveldata)
+
+    def leaves(self):
+        """Its terrain, as terrain.height_grid takes it."""
+        return terrain_dat.read_leaves(self.files.terrain, self.tables.end, self.header)
+
+    def model_path(self, placement):
+        """The model's source path on disk (.cgf/.cga): the level's own under its folder."""
+        mesh = placement.mesh.replace("\\", "/")
+        if mesh.lower().startswith(LEVEL_PREFIX):
+            return os.path.normpath(os.path.join(self.folder, mesh[len(LEVEL_PREFIX):]))
+        return cry_converter.model_file(os.path.normpath(os.path.join(self.basedir, mesh)))
+
+    def usd_path(self, placement):
+        return cry_converter.existing_usda(self.model_path(placement))
+
+
+class Contents(NamedTuple):
+    """What to place on a level's terrain."""
+    placements: list = ()
+    others: list = ()        # flatten's entities without a model
+    fields: list = ()        # (collection, placement naming the plant, (positions, matrices))
+    waters: dict = {}
+    roads: dict = {}
+    projected: dict = {}     # Its decals
+    parents: dict = {}       # Layer or group -> the one it is in
+    titles: dict = {}        # Of those named by their path: their collections' names
+    scripts: dict = {}       # Vehicles'
+    archetypes: dict = {}
+
+
 def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, ground_cover=True, entities=True,
                  terrain_spacing=DEFAULT_TERRAIN_SPACING, region_centre=(0, 0), region_radius=0, converter=None,
-                 characters=True, layers=None, decals=True):
+                 characters=True, layers=None, decals=True, contents=True):
     """Import a level's terrain, terrain.dat brushes and vegetation and its mission
     entities under a collection named after the level. mode: 'AUTO' / 'OBJECTS' /
     'INSTANCES'; terrain_spacing in metres (the level's own if that is coarser), or None for no terrain. A region_radius
@@ -65,89 +110,138 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
     out the characters (.cdf) entities place, decals False the roads and decals. layers: the layer names to import (any case;
     None: all), entities and brushes on no layer always coming in. converter (a
     command list) first converts the models whose .usda is missing or outdated,
-    unpacking the level's own brush/N.cgf from the pak. Returns the level name, or
+    unpacking the level's own brush/N.cgf from the pak. KCD2's maps take their region as
+    level_regions.add does, exact and removable; contents False leaves them empty for it. Returns the level name, or
     None after report.fail()."""
-    level_dir = os.path.dirname(level_pak_path)
-    level = os.path.basename(level_dir)
+    options = dict(mode=mode, vegetation=vegetation, ground_cover=ground_cover, entities=entities,
+                   characters=characters, layers=layers, decals=decals)
+    level = os.path.basename(os.path.dirname(level_pak_path))
+    region = None
     try:
-        files = level_pak.open_level(level_pak_path)
-        if files.terrain is None:
-            report.fail(f"{level}: no terrain/terrain.dat in level.pak or terrain.pak")
-            return None
-        data = files.terrain
-        header, tables, records = _terrain_objects(data)
-        layer_names = level_pak.layer_names(files.leveldata) if header.version < PATH_LAYERS else {}
-        placements = placements_from_terrain(tables, records, layer_names)
-        square = region_square(region_centre, region_radius, header)
+        source = Source(level_pak_path, basedir)
+        header, files = source.header, source.files
+        square = None
+        if source.by_region and region_radius > 0:
+            region = regions.around(region_centre, region_radius)
+            regions.sectors(region, header)  # Before anything is made: it may be off the level
+        else:
+            square = region_square(region_centre, region_radius, header)
         if terrain_spacing:  # Some are stored coarser than the default (Crysis 3's EndGame: 32 m)
             terrain_spacing = max(terrain_spacing, int(header.unit_size))
-        leaves = terrain_dat.read_leaves(data, tables.end, header) if terrain_spacing else None
+        leaves = source.leaves() if terrain_spacing else None
         grids = _terrain_grids(leaves, header, terrain_spacing, square) if terrain_spacing else None
         surfaces = level_pak.surface_types(files.leveldata)
         detail_ratio = level_pak.detail_distance_ratio(files.mission)
         tod = time_of_day.read(files.mission)
-        others = []
-        scripts, archetypes = {}, {}
-        if entities:
-            scripts, archetypes = vehicle_import.catalogue(basedir)  # Crysis 3's AI take their character from archetypes
-            found = mission.parse_mission(files.mission) + mission.parse_objects(level_pak.object_files(level_pak_path))
-            entity_placements, others = flatten(with_archetype_models(found, archetypes))
-            placements += entity_placements
-        placements = [p for p in placements if in_region(p.matrix, square)]
-        others = [other for other in others if in_region(other[1], square)]
-        waters = water_volumes.gather(records, tables, layer_names, square)
-        roads, projected = level_decals.gather(records, tables, layer_names, square) if decals else ({}, {})
-        if layers is not None:
-            picked = {name.lower() for name in layers}
-            placements = [p for p in placements if not p.layer or p.layer.lower() in picked]
-            others = [other for other in others if not other[0].layer or other[0].layer.lower() in picked]
-            waters = {kind: volumes for kind, volumes in waters.items() if not kind.layer or kind.layer.lower() in picked}
-            roads, projected = ({kind: group for kind, group in groups.items() if not kind[0] or kind[0].lower() in picked}
-                                for groups in (roads, projected))
-        parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
-        grouped, plants = _grouped_objects(level, level_pak_path, tables, square, report)
-        placements += grouped  # After the layers are picked: these are on none
-        titles = {}
-        if header.version >= PATH_LAYERS:
-            titles = _nest({p.layer for p in placements if p.layer} | {o[0].layer for o in others if o[0].layer}, parents)
-        fields = [("Ground Cover", *found) for found in _ground_cover(level, level_pak_path, files.leveldata, tables, square, report)] if ground_cover else []
-        fields += [("Fallen Leaves" if hlods.is_litter(placement.mesh) else "Vegetation", placement, arrays)
-                   for placement, arrays in plants] if vegetation else []
+        if region is None and contents:
+            found = gather(source, report, square=square, **{k: v for k, v in options.items() if k != "mode"})
+        else:
+            found = Contents()
+        found = found._replace(waters=_picked(water_volumes.gather(source.records, source.tables, source.layer_names, square),
+                                              lambda kind: kind.layer, layers))
     except ValueError as e:
         report.fail(f"{level}: {e}")
         return None
+
+    convert(source, found, converter, report)
+    root = _new_collection(level, bpy.context.scene.collection)
+    sun = sky.add_sky(level, tod, root) if tod is not None else None
+    prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
+    if grids is not None:
+        _add_terrain(*grids, header.ocean_level, root,
+                     _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report),
+                     lambda: _ocean_material(level, tod, sun, basedir, report))
+    place(source, found, root, root, prototypes, grids[0] if grids is not None else None, mode, report,
+          add_water=lambda collection_for: water_volumes.add(level, found.waters, grids[1] if grids is not None else None,
+                                                            tod, sun, collection_for, basedir, report))
+    see_whole_level([bpy.context.scene.camera])
+    if source.by_region:
+        from . import level_regions  # It imports this module
+        level_regions.remember(root, level_pak_path, terrain_spacing, options)
+        if region is not None:
+            level_regions.add(root, region, basedir, report, converter)
+    return level
+
+
+def _picked(groups, layer_of, layers):
+    """The entries of a dict whose layer (of their key) is among layers, or none, or all if layers is None."""
+    picked = None if layers is None else {name.lower() for name in layers}
+    return {key: group for key, group in groups.items()
+            if picked is None or not layer_of(key) or layer_of(key).lower() in picked}
+
+
+def gather(source, report, *, square=None, area=None, vegetation=True, ground_cover=True, entities=True,
+           characters=True, layers=None, decals=True):
+    """Everything but water a level places, only what lies in square or area (a regions.Area, KCD2's)
+    when given, as Contents. Its options are import_level's. ValueError if it can't be read."""
+    files, tables, records = source.files, source.tables, source.records
+    placements = placements_from_terrain(tables, records, source.layer_names)
+    others = []
+    scripts, archetypes = {}, {}
+    if entities:
+        scripts, archetypes = vehicle_import.catalogue(source.basedir)  # Crysis 3's AI take their character from archetypes
+        found = mission.parse_mission(files.mission) + mission.parse_objects(level_pak.object_files(source.pak))
+        entity_placements, others = flatten(with_archetype_models(found, archetypes))
+        placements += entity_placements
+    if area is not None:
+        placements = _held(area, placements, lambda p: p.matrix)
+        others = _held(area, others, lambda other: other[1])
+        records = level_decals.within(records, area, source.header.sector_size)
+    placements = [p for p in placements if in_region(p.matrix, square)]
+    others = [other for other in others if in_region(other[1], square)]
+    roads, projected = level_decals.gather(records, tables, source.layer_names, square) if decals else ({}, {})
+    if layers is not None:
+        picked = {name.lower() for name in layers}
+        placements = [p for p in placements if not p.layer or p.layer.lower() in picked]
+        others = [other for other in others if not other[0].layer or other[0].layer.lower() in picked]
+        roads, projected = (_picked(groups, lambda kind: kind[0], layers) for groups in (roads, projected))
+    parents = {name.lower(): parent for name, parent in level_pak.layer_parents(files.leveldata).items()}
+    grouped, plants = _grouped_objects(source.level, source.pak, tables, area, report)
+    placements += grouped  # After the layers are picked: these are on none
+    titles = {}
+    if source.by_region:
+        titles = _nest({p.layer for p in placements if p.layer} | {o[0].layer for o in others if o[0].layer}, parents)
+    fields = [("Ground Cover", *found) for found in _ground_cover(source, square, area, report)] if ground_cover else []
+    fields += [("Fallen Leaves" if hlods.is_litter(placement.mesh) else "Vegetation", placement, arrays)
+               for placement, arrays in plants] if vegetation else []
     if not vegetation:
         placements = [p for p in placements if p.kind != "vegetation"]
     if not characters:
         placements = [p for p in placements if not instancing.is_character(p)]
+    return Contents(placements, others, fields, {}, roads, projected, parents, titles, scripts, archetypes)
 
-    def model_path(placement):
-        """The model's source path on disk (.cgf/.cga): the level's own under its folder."""
-        mesh = placement.mesh.replace("\\", "/")
-        if mesh.lower().startswith(LEVEL_PREFIX):
-            return os.path.normpath(os.path.join(level_dir, mesh[len(LEVEL_PREFIX):]))
-        return cry_converter.model_file(os.path.normpath(os.path.join(basedir, mesh)))
 
-    def usd_path(placement):
-        return cry_converter.existing_usda(model_path(placement))
+def _held(area, items, matrix_of):
+    if not items:
+        return []
+    places = np.array([(m[3], m[7]) for m in map(matrix_of, items)])
+    return [item for item, held in zip(items, area.holds(places[:, 0], places[:, 1])) if held]
 
-    vehicles = [other for other in others if vehicle_import.is_vehicle(other[0], scripts)]
-    others = [other for other in others if not vehicle_import.is_vehicle(other[0], scripts)]
-    vehicle_sources = vehicle_import.entity_sources([v[0] for v in vehicles], scripts, archetypes, basedir)
-    items = weapons.item_models(basedir) if any(p.equipment for p in placements) else {}
-    _convert_models(placements + [p for _, p, _ in fields], model_path, level_pak_path, level_dir, basedir, converter, report,
-                    extra=vehicle_sources, items=items)
-    vehicle_import.convert_clips(vehicle_sources, basedir, converter, report)
 
-    root = _new_collection(level, bpy.context.scene.collection)
-    sun = sky.add_sky(level, tod, root) if tod is not None else None
-    prototypes = _new_collection(f"{level} Prototypes", root, exclude=True)
-    ground = set()
-    if grids is not None:
-        ground = _add_terrain(*grids, header.ocean_level, root,
-                              _ground_material(level, level_pak_path, leaves, header, surfaces, detail_ratio, basedir, report),
-                              lambda: _ocean_material(level, tod, sun, basedir, report))
-    cache = {}
+def convert(source, contents, converter, report):
+    """Convert the models contents places whose .usda is missing or outdated."""
+    vehicle_sources = vehicle_import.entity_sources([o[0] for o in contents.others if vehicle_import.is_vehicle(o[0], contents.scripts)],
+                                                    contents.scripts, contents.archetypes, source.basedir)
+    _convert_models([*contents.placements, *(p for _, p, _ in contents.fields)], source.model_path, source.pak, source.folder,
+                    source.basedir, converter, report, extra=vehicle_sources, items=_held_items(source, contents))
+    vehicle_import.convert_clips(vehicle_sources, source.basedir, converter, report)
+
+
+def _held_items(source, contents):
+    return weapons.item_models(source.basedir) if any(p.equipment for p in contents.placements) else {}
+
+
+def place(source, contents, parent, root, prototypes, grids, mode, report, add_water=None, road_grids=None):
+    """Contents' objects in collections under parent (the level's own, or a region's), projecting
+    decals onto all that shows under root, the level's. prototypes: where the models they share are kept,
+    those already there used again; grids: _terrain_grids' meshes there, or None (road_grids: those roads may lie on,
+    if not all); add_water(collection_for) adds contents.waters."""
+    level, basedir, parents, titles, usd_path = source.level, source.basedir, contents.parents, contents.titles, source.usd_path
+    placements = contents.placements
+    vehicles = [other for other in contents.others if vehicle_import.is_vehicle(other[0], contents.scripts)]
+    others = [other for other in contents.others if not vehicle_import.is_vehicle(other[0], contents.scripts)]
+    items = _held_items(source, contents)
+    cache = instancing.known_prototypes(prototypes)
 
     def prototype_for(placement):
         if instancing.is_character(placement):
@@ -155,10 +249,10 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         return instancing.load_prototype(usd_path(placement), prototypes, cache,
                                          override=override_mtl_path(placement.material), report=report)
 
-    place = instancing.place_instances if use_instances(mode, len(placements)) else instancing.place_objects
+    place_models = instancing.place_instances if use_instances(mode, len(placements)) else instancing.place_objects
     targets = {}  # key -> (collection, placements), in creation order
 
-    def target(name, parent=root, exclude=False, key=None):
+    def target(name, parent=parent, exclude=False, key=None):
         key = key or name
         if key not in targets:
             targets[key] = (_new_collection(name, parent, exclude=exclude), [])
@@ -188,19 +282,18 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
             target("Destroyed", exclude=True)[1].append(placement)
         else:
             layer_target(placement.layer)[1].append(placement)
-    if waters:
-        water_volumes.add(level, waters, grids[1] if grids is not None else None, tod, sun,
-                          lambda layer: layer_target(layer)[0], basedir, report)
-    if roads and grids is None:
+    if contents.waters:
+        add_water(lambda layer: layer_target(layer)[0])
+    if contents.roads and grids is None:
         report.add_warning(f"{level}: its roads are left out, as they lie on the terrain, which isn't imported")
-    elif roads:
-        level_decals.add_roads(roads, grids[0], lambda layer: layer_part(layer, "Roads"), report)
+    elif contents.roads:
+        level_decals.add_roads(contents.roads, road_grids or grids, lambda layer: layer_part(layer, "Roads"), report)
     if others:
-        _add_lights_and_report_others(others, layer_target, report, header.version >= PATH_LAYERS)
+        _add_lights_and_report_others(others, layer_target, report, source.by_region)
 
     # Vehicles and characters first: each is a USD import, which slows with every object already in the scene
     for parsed, matrix, _ in vehicles:
-        root_object = vehicle_import.place_vehicle(parsed, matrix, scripts, archetypes,
+        root_object = vehicle_import.place_vehicle(parsed, matrix, contents.scripts, contents.archetypes,
                                                    layer_target(parsed.layer)[0], basedir, report)
         if root_object is not None:
             report.add_imported(parsed.name)
@@ -219,26 +312,24 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
                 obj.visible_shadow = obj.visible_diffuse = False
         models = [p for p in models if not sky.is_sky_model(p)]
         if models:
-            missing += place(models, collection, prototype_for)[1]
-    for name, placement, (positions, matrices) in fields:
+            missing += place_models(models, collection, prototype_for)[1]
+    for name, placement, (positions, matrices) in contents.fields:
         prototype = prototype_for(placement)
         if prototype is None:
             report.add_skipped(placement.name, f"{placement.kind} model not found: {usd_path(placement)}")
         else:
             instancing.place_matrices(placement.name, positions, matrices, target(name, exclude=True)[0], prototype)
             report.add_imported(placement.name)
-    if projected:  # On what is there by now
+    if contents.projected:  # On what is there by now
         bpy.context.view_layer.update()
-        still = {o for o in root.all_objects if o.parent is None or o.parent.type != 'ARMATURE'}  # Not characters and vehicles
-        level_decals.add_decals(projected, grids[0] if grids is not None else [], still - ground, lambda layer: layer_part(layer, "Decals"), report)
+        still = {o for o in root.all_objects if (o.parent is None or o.parent.type != 'ARMATURE') and TERRAIN not in o}  # Not characters and vehicles
+        level_decals.add_decals(contents.projected, grids or [], still, lambda layer: layer_part(layer, "Decals"), report)
     skipped = set(map(id, missing))
     for _, kind_placements in targets.values():
         for placement in kind_placements:
             if id(placement) not in skipped:
                 report.add_imported(placement.name)
-    _add_placeholders(missing, root, level, usd_path, report)
-    see_whole_level([bpy.context.scene.camera])
-    return level
+    _add_placeholders(missing, parent, level, usd_path, report)
 
 
 def see_whole_level(cameras):
@@ -251,24 +342,24 @@ def see_whole_level(cameras):
             view.clip_end = CLIP_END
 
 
-def _ground_cover(level, level_pak_path, leveldata, tables, square, report):
+def _ground_cover(source, square, area, report):
     """[(placement naming the model, (positions, matrices))] per plant of the
-    level's merged mesh sectors (Crysis 3's and KCD2's grass), only what lies in square. Plants of a
+    level's merged mesh sectors (Crysis 3's and KCD2's grass), only what lies in square (KCD2: area). Plants of a
     type the level doesn't list are left out and reported (Canyon has 16, probably of a deleted type)."""
-    models, terrain_pak = level_pak.vegetation_models(leveldata), level_pak.terrain_pak(level_pak_path)
+    tables, models, terrain_pak = source.tables, level_pak.vegetation_models(source.files.leveldata), level_pak.terrain_pak(source.pak)
     sectors_in = lambda pak, reach=None: level_pak.read_matching(pak, lambda name: merged_meshes.sector_wanted(name, reach)).values()
     cover, unlisted = [], 0
     if models and os.path.isfile(terrain_pak):
-        found, unlisted = merged_meshes.read_groups(sectors_in(terrain_pak, square), models, square)
+        found, unlisted = merged_meshes.read_groups(sectors_in(terrain_pak, area and area.square), models, area)
         cover = [(_field_of(model, "ground cover"), arrays) for model, arrays in sorted(found.items())]
     else:
-        for index, arrays in sorted(merged_meshes.read_sectors(sectors_in(level_pak_path), square).items()):
+        for index, arrays in sorted(merged_meshes.read_sectors(sectors_in(source.pak), square).items()):
             if index >= len(tables.vegetation):
                 unlisted += len(arrays[0]) // 3
                 continue
             cover.append((_field_of(tables.vegetation[index], "ground cover"), arrays))
     if unlisted:
-        report.add_warning(f"{level}: {unlisted} ground cover plants left out: their type isn't in the level's list")
+        report.add_warning(f"{source.level}: {unlisted} ground cover plants left out: their type isn't in the level's list")
     return cover
 
 
@@ -277,14 +368,14 @@ def _field_of(mesh, kind):
     return Placement(mesh=mesh, matrix=IDENTITY, kind=kind, name=stem(mesh))
 
 
-def _grouped_objects(level, level_pak_path, tables, square, report):
+def _grouped_objects(level, level_pak_path, tables, area, report):
     """KCD2's models as placements whose layer is their group's path, and its plants as _ground_cover's:
     see hlods.py. None of either for another game's level, or one this can't read, which is reported."""
     found = level_pak.read_matching(level_pak_path, lambda name: name in (hlods.TREE, hlods.DATA))
     if len(found) < 2:
         return [], []
     try:
-        placements, plants = hlods.read(found[hlods.TREE], found[hlods.DATA], tables, square)
+        placements, plants = hlods.read(found[hlods.TREE], found[hlods.DATA], tables, area)
     except ValueError as e:
         report.add_warning(f"{level}: its models and plants are left out: {e}")
         return [], []
@@ -383,16 +474,17 @@ def _ocean_material(level, tod, sun, basedir, report):
 def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
     """A Terrain collection with each grid as a mesh in material (quads touching a hole dropped)
     and, if some terrain is below the ocean level, a flat Ocean plane out to the horizon, in
-    ocean_material(). Nothing if the terrain is all holes. Returns the grids' objects."""
+    ocean_material(). Nothing if the terrain is all holes."""
     meshes = [(name, _grid_mesh(name, heights, holes, spacing, corner))
               for name, heights, holes, spacing, corner in grids]
     meshes = [(name, mesh) for name, mesh in meshes if mesh is not None]
     if not meshes:
-        return set()
+        return
     collection = _new_collection("Terrain", root)
     objects = {bpy.data.objects.new(name, mesh) for name, mesh in meshes}
     for obj in objects:
         obj.data.materials.append(material)
+        obj[TERRAIN] = True
         collection.objects.link(obj)
 
     heights, holes, spacing = whole
@@ -406,7 +498,6 @@ def _add_terrain(grids, whole, ocean_level, root, material, ocean_material):
         ocean.visible_shadow = False
         ocean.location.z = ocean_level
         collection.objects.link(ocean)
-    return objects
 
 
 def _grid_mesh(name, heights, holes, spacing, corner):

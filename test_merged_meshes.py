@@ -22,6 +22,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from terrain_fixtures import grass_block, merged_sector_block as block
 from io_cryengine_importer import merged_meshes
+from io_cryengine_importer.regions import Area, Region
 
 
 class TestReadSectors(unittest.TestCase):
@@ -59,8 +60,8 @@ class TestKcd2Grass(unittest.TestCase):
     """KCD2's blocks name their plant by a hash of its group's GUID and turn each plant any way."""
     MODELS = {GRASS: "objects/grass.cgf", FERN: "objects/fern.cgf"}
 
-    def read(self, *sectors, square=None):
-        return merged_meshes.read_groups(sectors, self.MODELS, square)
+    def read(self, *sectors, area=None):
+        return merged_meshes.read_groups(sectors, self.MODELS, area)
 
     def test_plants_by_model(self):
         grass, fern = map(merged_meshes.group_hash, (GRASS, FERN))
@@ -79,9 +80,9 @@ class TestKcd2Grass(unittest.TestCase):
 
     def test_only_the_region(self):
         sector = grass_block(0, 0, 0, merged_meshes.group_hash(GRASS), [(0, 0, 0, 64, UP), (65535, 0, 0, 64, UP)])
-        plants, _ = self.read(sector, square=(10, 0, 20, 10))
+        plants, _ = self.read(sector, area=Area(Region(centres=((16, 0),), reach=6)))
         self.assertEqual([16, 0, 0], list(plants["objects/grass.cgf"][0]))
-        self.assertEqual({}, self.read(sector, square=(100, 0, 200, 10))[0])
+        self.assertEqual({}, self.read(sector, area=Area(Region(centres=((150, 0),), reach=6)))[0])
 
     def test_sector_files_by_region(self):
         wanted = [merged_meshes.sector_wanted(merged_meshes.FOLDER + name, (16, 0, 31, 15)) for name in

@@ -24,6 +24,7 @@ sys.modules["rna_prop_ui"] = MagicMock()
 
 from terrain_fixtures import HLOD_BOX as BOX, hlods_bytes, model_bytes, plant_bytes
 from io_cryengine_importer import hlods
+from io_cryengine_importer.regions import Area, Region
 from io_cryengine_importer.terrain_dat import TerrainTables
 
 TABLES = TerrainTables(vegetation=["Objects/tree.cgf", "objects/natural/vegetation/Leaves/leaves_a.cgf"],
@@ -36,8 +37,8 @@ def matrix_at(x, y, z=0.0):
 
 
 class TestHlods(unittest.TestCase):
-    def read(self, *children, square=None):
-        return hlods.read(*hlods_bytes(("root", [], children)), TABLES, square)
+    def read(self, *children, area=None):
+        return hlods.read(*hlods_bytes(("root", [], children)), TABLES, area)
 
     def test_record_sizes(self):
         self.assertEqual((104, 64), (len(model_bytes(0, matrix_at(0, 0))), len(plant_bytes(0, 0, 0))))
@@ -76,9 +77,26 @@ class TestHlods(unittest.TestCase):
     def test_only_what_is_in_the_region(self):
         placements, plants = self.read(
             ("Main", [model_bytes(0, matrix_at(5, 5)), model_bytes(0, matrix_at(50, 5))], []),
-            ("v", [plant_bytes(0, 5, 5), plant_bytes(0, 5, 50), plant_bytes(1, 50, 50)], []), square=(0, 0, 10, 10))
+            ("v", [plant_bytes(0, 5, 5), plant_bytes(0, 5, 50), plant_bytes(1, 50, 50)], []), area=Area(Region(centres=((5, 5),), reach=6)))
         self.assertEqual([matrix_at(5, 5)], [p.matrix for p in placements])
         self.assertEqual({0: [5, 5, 0]}, {i: list(p) for i, (p, _) in plants.items()})
+
+    def building(self, area):
+        """A house whose interior reaches further east, and a loose barrel beside it."""
+        placements, _ = self.read(("Main", [model_bytes(0, matrix_at(9, 0))], [
+            ("house:Prefab", [model_bytes(0, matrix_at(0, 0)), model_bytes(0, matrix_at(10, 0))], [
+                ("house(interior):Interior", [model_bytes(0, matrix_at(14, 0))], [])])]), area=area)
+        return sorted((p.layer.rpartition("/")[2], p.matrix[3]) for p in placements)
+
+    def test_buildings_come_in_whole_or_not_at_all(self):
+        whole = [("house", 0), ("house", 10), ("house(interior)", 14)]
+        self.assertEqual(whole, self.building(Area(Region(centres=((-1, 0),), reach=2))))
+        self.assertEqual([("Main", 9)] + whole, self.building(Area(Region(centres=((9, 0),), reach=2))))
+        self.assertEqual([], self.building(Area(Region(centres=((5, 0),), reach=2))))
+
+    def test_buildings_another_region_has_are_left_to_it(self):
+        west, east = Region(centres=((-1, 0),), reach=2), Region(centres=((9, 0),), reach=2)
+        self.assertEqual([("Main", 9)], self.building(Area(east, (Area(west),))))
 
     def test_what_it_cannot_read_is_an_error(self):
         for name, children in (("unknown kind", [("a", [b"\x09" + bytes(103)], [])]),

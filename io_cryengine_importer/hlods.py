@@ -19,6 +19,7 @@ TREE, DATA = "terrain/hlods.xml", "terrain/hlods.dat"
 VERSION = 2
 STAND_IN = "/hlods/"      # Models the game draws in place of a whole group from afar
 LITTER = ("objects/natural/vegetation/branches/", "objects/natural/vegetation/leaves/")  # Fallen: 3/4 of the plants
+BUILDINGS = {"Prefab", "Interior"}  # Groups that are one building (or gate, shed...), or the inside of one
 GAME_ROOT = "data/"       # Some paths start at the game's root, not its data folder
 _MODEL = np.dtype({"names": ["kind", "bounds", "index", "matrix", "material"],
                    "formats": ["<i4", "<6f4", "<u2", "<12f4", "<i4"], "offsets": [0, 4, 40, 44, 96], "itemsize": 104})
@@ -31,10 +32,10 @@ def is_litter(mesh):
     return mesh.replace("\\", "/").lower().startswith(LITTER)
 
 
-def read(tree, data, tables, square=None):
+def read(tree, data, tables, area=None):
     """(placements, plants) from the two files' bytes. Models are placements whose layer is their
     group's path ("Main/city/gate"); plants {vegetation index: (positions xyz, column-major world
-    matrices)}, flat. Only what is in square (min x, min y, max x, max y) when given. Raises ValueError."""
+    matrices)}, flat. Only what is in area (regions.Area) when given, buildings whole. Raises ValueError."""
     try:
         root = ET.fromstring(tree)
         version, = struct.unpack_from("<I", data)
@@ -43,7 +44,8 @@ def read(tree, data, tables, square=None):
     if version != VERSION:
         raise ValueError(f"hlods.dat version {version} is not supported (only {VERSION})")
     placements, plants = [], []
-    for path, node in _groups(root, ()):
+    buildings = {}  # Its own group: its parts' [(path, records)]
+    for path, node, building in _groups(root, ()):
         offset, size = int(node.get("DataOffset")) + 4, int(node.get("DataSize")) - 4
         if size <= 0:
             continue
@@ -51,20 +53,33 @@ def read(tree, data, tables, square=None):
             raise ValueError(f"hlods.dat group {'/'.join(path)} runs past the end of the data")
         kind, = struct.unpack_from("<i", data, offset)
         if kind == BRUSH:
-            placements += _models(_records(data, offset, size, _MODEL), "/".join(path), tables, square)
+            records = _records(data, offset, size, _MODEL)
+            if area is not None and building is not None:
+                buildings.setdefault(building, []).append(("/".join(path), records))
+                continue
+            if area is not None:
+                records = records[area.holds(*_places(records))]
+            placements += _models(records, "/".join(path), tables)
         elif kind == VEGETATION:
             found = _records(data, offset, size, _PLANT)
-            plants.append(found[_inside(found["position"][:, 0], found["position"][:, 1], square)])
+            plants.append(found if area is None else found[area.holds(found["position"][:, 0], found["position"][:, 1])])
         else:
             raise ValueError(f"hlods.dat record at {offset} has unknown type {kind}")
+    for parts in buildings.values():
+        if area.takes_whole(*_places(np.concatenate([records for _, records in parts]))):
+            for path, records in parts:
+                placements += _models(records, path, tables)
     return placements, _matrices(np.concatenate(plants), tables) if plants else {}
 
 
-def _groups(node, path):
-    """(path, node) of each group under the root, whose own name says nothing."""
-    yield path, node
+def _groups(node, path, building=None):
+    """(path, node, the building it is part of: the outermost such node, or None) of each group under
+    the root, whose own name says nothing."""
+    if building is None and node.get("Type") in BUILDINGS:
+        building = node
+    yield path, node, building
     for child in node:
-        yield from _groups(child, path + (child.get("Name", ""),))
+        yield from _groups(child, path + (child.get("Name", ""),), building)
 
 
 def _records(data, offset, size, dtype):
@@ -76,10 +91,8 @@ def _records(data, offset, size, dtype):
     return records
 
 
-def _inside(x, y, square):
-    if square is None:
-        return np.ones(len(x), bool)
-    return (square[0] <= x) & (x <= square[2]) & (square[1] <= y) & (y <= square[3])
+def _places(models):
+    return models["matrix"][:, 3], models["matrix"][:, 7]
 
 
 def _check(indices, table, what):
@@ -87,10 +100,10 @@ def _check(indices, table, what):
         raise ValueError(f"hlods.dat {what} {indices.max()} is past its table ({len(table)} entries)")
 
 
-def _models(records, path, tables, square):
+def _models(records, path, tables):
     _check(records["index"], tables.brushes, "model")
     placements = []
-    for record in records[_inside(records["matrix"][:, 3], records["matrix"][:, 7], square)]:
+    for record in records:
         mesh = tables.brushes[record["index"]].replace("\\", "/")
         if STAND_IN in "/" + mesh.lower():
             continue

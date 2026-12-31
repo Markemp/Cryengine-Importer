@@ -336,7 +336,7 @@ class PrefabImporter(bpy.types.Operator, ImportHelper):
             report = Cryengine_Importer.import_socpak(
                 context, use_dds=self.use_dds, use_tif=self.use_tif, auto_save_file=self.auto_save_file,
                 convert_models=self.convert_models, child_containers=self.child_containers, lights=self.lights,
-                decals=self.decals, contents=not is_huge_level(self.filepath), path=self.filepath)
+                decals=self.decals, path=self.filepath)
             self.report({report.severity}, report.summary())
             return {'FINISHED'}
         keywords = self.as_keywords(ignore=("texture_type", "child_containers", "lights", "decals",

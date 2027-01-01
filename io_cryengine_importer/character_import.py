@@ -232,8 +232,10 @@ def _build(character, name, root, basedir, report, facial_poses=True):
         elif attachment.kind == "CA_FACE" and attachment.binding:
             report.add_skipped(attachment.name, "CA_FACE (pinned to the skin's surface) isn't supported")
         for obj in set(bpy.data.objects) - before if before is not None else ():
-            if obj.name in bpy.context.view_layer.objects:  # Not physics proxies, in their excluded collection
+            try:
                 obj.hide_set(True)  # Kept, so it can be shown, as the game does later
+            except RuntimeError:  # In an excluded collection: physics proxies, or all of a level's Hidden In Game
+                pass
             obj.hide_render = True
     for attachment in character.attachments if facial_poses else ():
         if attachment.group == "skin":

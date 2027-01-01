@@ -722,6 +722,54 @@ class TestFarTrees(unittest.TestCase):
         self.assertEqual((2, 6), (len(mesh.polygons), len(mesh.vertices)))
 
 
+class TestDecalSurfaces(unittest.TestCase):
+    """A model's own decals lie exactly on the surface under them: the game pushes them out 1 mm as it draws them (ModificatorVT.cfi)."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def wall(self, flags="%DECAL%VERTCOLORS", shader="Illum", textures=""):
+        """A wall facing -y and, in the same place, the same wall in the material in question."""
+        decal = bpy.data.materials.new("decal")
+        materials._build_from_mtl(decal, ET.fromstring(f'<Material Name="decal" Shader="{shader}" StringGenMask="{flags}" Opacity="1"><Textures>{textures}</Textures></Material>'), "a.mtl", ".dds")
+        mesh = bpy.data.meshes.new("wall")
+        corners = [(0, 0, 0), (1, 0, 0), (1, 0, 1)]
+        mesh.from_pydata(corners * 2, [], [(0, 1, 2), (3, 4, 5)])
+        mesh.materials.append(bpy.data.materials.new("plaster"))
+        mesh.materials.append(decal)
+        mesh.polygons[1].material_index = 1
+        return bpy.data.objects.new("wall", mesh)
+
+    def depths(self, obj):
+        return [round(v.co.y, 5) for v in obj.data.vertices]
+
+    def test_they_stand_a_millimetre_out(self):
+        obj = self.wall()
+        materials.lift_decals([obj, bpy.data.objects.new("wall again", obj.data)])
+        self.assertEqual([0, 0, 0, -0.001, -0.001, -0.001], self.depths(obj))
+
+    def test_only_once(self):
+        obj = self.wall()
+        materials.lift_decals([obj])
+        materials.lift_decals([obj])
+        self.assertEqual(-0.001, self.depths(obj)[3])
+
+    def test_other_materials_stay(self):
+        star_citizen = {"textures": '<Texture Map="TexSlot1" File="a.tif"/>'}  # Not checked there yet
+        for kind in ({"flags": "%VERTCOLORS"}, {"shader": "Glass"}, star_citizen):
+            obj = self.wall(**kind)
+            materials.lift_decals([obj])
+            self.assertEqual([0] * 6, self.depths(obj))
+
+    def test_a_usd_import_lifts_them(self):
+        obj = self.wall()
+        with tempfile.TemporaryDirectory() as folder:
+            usda = os.path.join(folder, "wall.usda")
+            with open(usda, "w") as f:
+                f.write("#usda 1.0")
+            materials.rebuild_usd_materials(usda, [obj], ".dds")
+        self.assertEqual(-0.001, self.depths(obj)[3])
+
+
 class TestAlphaTest(TestOpacity):
     """Illum's AlphaTest throws away pixels whose diffuse alpha is below it (shadeLib.cfi:
     clip(alpha - AlphaTest)): fences, grates, wires stay opaque where they're kept."""

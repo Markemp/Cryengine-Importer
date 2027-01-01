@@ -1098,6 +1098,7 @@ def rebuild_usd_materials(usd_file, objects, file_extension):
         if material_xml is not None:
             _build_from_mtl(material, material_xml, source.mtl, file_extension)
     raise_cards(objects)
+    lift_decals(objects)
 
 
 def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
@@ -1236,6 +1237,30 @@ def raise_cards(objects):
             mesh.attributes.remove(mesh.attributes["custom_normal"])
 
 
+DECAL_SURFACE = "cryengine_decal_surface"  # On a material: a decal of the model's own. On a mesh: its slots already lifted
+DECAL_LIFT = 0.001  # Metres, as the engine's r_ZFightingExtrude
+
+
+def lift_decals(objects):
+    """Push the models' own decals out along their normals, as the game does when it draws them (ModificatorVT.cfi):
+    they lie exactly on the surface under them, which would show through in places."""
+    from mathutils import Vector
+    for mesh in {o.data for o in objects if o.type == 'MESH'}:
+        lifted = list(mesh.get(DECAL_SURFACE, ()))
+        slots = {i for i, m in enumerate(mesh.materials) if m is not None and DECAL_SURFACE in m} - set(lifted)
+        if not slots:
+            continue
+        ways = {}
+        for face in mesh.polygons:
+            if face.material_index in slots:
+                for corner in face.loop_indices:
+                    vertex = mesh.loops[corner].vertex_index
+                    ways[vertex] = ways.get(vertex, Vector()) + mesh.corner_normals[corner].vector
+        for vertex, way in ways.items():
+            mesh.vertices[vertex].co += way.normalized() * DECAL_LIFT
+        mesh[DECAL_SURFACE] = lifted + sorted(slots)
+
+
 def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None, palette_name=None):
     """Rebuild a material from its .mtl <Material> and mark it with the .mtl.
     False, leaving it alone, if its shader isn't one we handle. A painted (mech)
@@ -1278,6 +1303,8 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     if info.tiling is not None:
         tile(material.node_tree, info.tiling)
     material["cryengine_mtl"] = mtl
+    if info.shader == "illum" and "DECAL" in info.flags and not SLOT_MAPS.keys() & info.textures.keys():  # Star Citizen's stay
+        material[DECAL_SURFACE] = True
     return True
 
 

@@ -753,9 +753,14 @@ class TestDecalSurfaces(unittest.TestCase):
         materials.lift_decals([obj])
         self.assertEqual(-0.001, self.depths(obj)[3])
 
+    def test_star_citizens_too(self):
+        for shader, flags in (("Illum", "%DECAL"), ("MeshDecal", "")):
+            obj = self.wall(flags, shader, '<Texture Map="TexSlot1" File="a.tif"/>')
+            materials.lift_decals([obj])
+            self.assertEqual([0, 0, 0, -0.001, -0.001, -0.001], self.depths(obj))
+
     def test_other_materials_stay(self):
-        star_citizen = {"textures": '<Texture Map="TexSlot1" File="a.tif"/>'}  # Not checked there yet
-        for kind in ({"flags": "%VERTCOLORS"}, {"shader": "Glass"}, star_citizen):
+        for kind in ({"flags": "%VERTCOLORS"}, {"shader": "Glass"}, {"shader": "GlassPBR"}):
             obj = self.wall(**kind)
             materials.lift_decals([obj])
             self.assertEqual([0] * 6, self.depths(obj))

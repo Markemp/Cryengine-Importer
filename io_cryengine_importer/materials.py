@@ -1303,7 +1303,7 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     if info.tiling is not None:
         tile(material.node_tree, info.tiling)
     material["cryengine_mtl"] = mtl
-    if info.shader == "illum" and "DECAL" in info.flags and not SLOT_MAPS.keys() & info.textures.keys():  # Star Citizen's stay
+    if shader == "meshdecal" or info.shader == "illum" and "DECAL" in info.flags:
         material[DECAL_SURFACE] = True
     return True
 

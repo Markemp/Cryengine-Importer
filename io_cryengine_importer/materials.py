@@ -1046,6 +1046,13 @@ def build_hard_surface(material, info, palette_name, file_extension):
                   "spec": _mix(tree, factor, base["spec"], wear["spec"]),
                   "normal": (_mix(tree, factor, base["normal"], wear["normal"])
                              if base["normal"] and wear["normal"] else base["normal"] or wear["normal"])}
+    decals = info.textures.get("TexSlot9", "")
+    if "DECALS" in info.flags and decals and not decals.startswith("$"):
+        # An outfit's badges and labels (LayerBlend_V2), on a UV map the converter unpacks from its vertex colours
+        decal = _image(tree, decals, file_extension, 'sRGB', (-1400, 1000))
+        tree.links.new(_node(tree, 'ShaderNodeUVMap', uv_map="st_decal", location=(-1900, 1000)).outputs[0], decal.inputs['Vector'])
+        result["color"] = _mix(tree, decal.outputs['Alpha'], result["color"], decal.outputs['Color'])
+        result["spec"] = _mix(tree, decal.outputs['Alpha'], result["spec"], SC_DEFAULT_F0)
     color = result["color"]
     if "VERTCOLORS" in info.flags:
         vertex = _node(tree, 'ShaderNodeAttribute', attribute_name="displayColor").outputs['Color']

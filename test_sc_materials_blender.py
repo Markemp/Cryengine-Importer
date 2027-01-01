@@ -48,6 +48,10 @@ SHIP_MTL = """<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/Tint
     <Layer Name="WearLayer1" Path="Materials/layers/painted_wear.mtl" TintColor="1,1,1" UVTiling="4" PaletteTint="0"/>
    </MatLayers>
   </Material>
+  <Material Name="outfit" Shader="LayerBlend_V2" StringGenMask="%NORMAL_MAP%BLEND_MAP%DECALS">
+   <Textures><Texture Map="TexSlot9" File="Textures/decals/text_diff.tif"/></Textures>
+   <MatLayers><Layer Name="BaseLayer1" Path="Materials/layers/painted_base.mtl" TintColor="0.3,0.3,0.3" UVTiling="4" PaletteTint="0"/></MatLayers>
+  </Material>
   <Material Name="stencil" Shader="MeshDecal" StringGenMask="%VERTDATA%STENCIL_MAP">
    <Textures><Texture Map="TexSlot7" File="$TintPaletteDecal"/></Textures>
   </Material>
@@ -225,6 +229,15 @@ class TestLayerBlend(HardSurfaceTestCase):
         self.assertEqual(["painted_base_blend.dds", "painted_base_ddna.dds", "painted_base_diff.dds"],
                          self.images(material))
         self.assertEqual(1, len(self.nodes(material, 'BSDF_PRINCIPLED')))
+
+    def test_an_outfits_decals_lie_on_their_own_uv_map(self):
+        material = self.build("outfit")
+        [decal] = [n for n in self.nodes(material, 'TEX_IMAGE') if n.image.name.startswith("text_diff")]
+        self.assertEqual("st_decal", decal.inputs['Vector'].links[0].from_node.uv_map)
+        [bsdf] = self.nodes(material, 'BSDF_PRINCIPLED')
+        mix = bsdf.inputs['Base Color'].links[0].from_node
+        self.assertEqual(decal.outputs['Alpha'], mix.inputs[0].links[0].from_socket)
+        self.assertEqual(decal.outputs['Color'], mix.inputs[7].links[0].from_socket)
 
 
 class TestPalette(HardSurfaceTestCase):

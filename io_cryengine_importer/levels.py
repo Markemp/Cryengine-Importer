@@ -43,6 +43,7 @@ TERRAIN_SHADOW = "terrainshadow"      # MWO's rough terrain copies (ap_terrainsh
 NODRAW = "nodraw"                    # The editor's invisible material (Objects/editor/nodraw)
 MAX_LAYER_DEPTH = 16                 # Layer nesting followed at most (guards against a parent loop)
 NO_LAYER = "No Layer"
+HLODS = {hlods.TREE, hlods.DATA}.__contains__
 TERRAIN = "cryengine_terrain"         # Marks the terrain's meshes
 PLACEHOLDER_MESH = "CryEngine placeholder"
 
@@ -136,7 +137,7 @@ def import_level(level_pak_path, basedir, report, mode='AUTO', vegetation=True, 
         if region is None and contents:
             found = gather(source, report, square=square, **{k: v for k, v in options.items() if k != "mode"})
         else:
-            found = Contents()
+            found = _backdrop(source, report) if source.by_region else Contents()
         found = found._replace(waters=_picked(water_volumes.gather(source.records, source.tables, source.layer_names, square),
                                               lambda kind: kind.layer, layers))
     except ValueError as e:
@@ -371,7 +372,7 @@ def _field_of(mesh, kind):
 def _grouped_objects(level, level_pak_path, tables, area, report):
     """KCD2's models as placements whose layer is their group's path, and its plants as _ground_cover's:
     see hlods.py. None of either for another game's level, or one this can't read, which is reported."""
-    found = level_pak.read_matching(level_pak_path, lambda name: name in (hlods.TREE, hlods.DATA))
+    found = level_pak.read_matching(level_pak_path, HLODS)
     if len(found) < 2:
         return [], []
     try:
@@ -380,6 +381,17 @@ def _grouped_objects(level, level_pak_path, tables, area, report):
         report.add_warning(f"{level}: its models and plants are left out: {e}")
         return [], []
     return placements, [(_field_of(tables.vegetation[index], "vegetation"), arrays) for index, arrays in plants.items()]
+
+
+def _backdrop(source, report):
+    """Contents with only the distant scenery a KCD2 map's every region sees."""
+    found, parents = level_pak.read_matching(source.pak, HLODS), {}
+    try:
+        placements = hlods.backdrop(found[hlods.TREE], found[hlods.DATA], source.tables) if len(found) == 2 else []
+    except ValueError as e:
+        report.add_warning(f"{source.level}: its distant scenery is left out: {e}")
+        placements = []
+    return Contents(placements, parents=parents, titles=_nest({p.layer for p in placements if p.layer}, parents))
 
 
 def _nest(paths, parents):

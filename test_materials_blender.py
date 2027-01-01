@@ -548,6 +548,14 @@ class TestOpacity(unittest.TestCase):
         self.assertEqual("MULTIPLY", times.operation)
         self.assertEqual(("Alpha", 0.85), (times.inputs[0].links[0].from_socket.name, round(times.inputs[1].default_value, 3)))
 
+    def test_kcd2s_by_its_painted_alpha_too(self):  # CommonZPass.cfi: its panorama's haze fades upward
+        xml = ET.fromstring('<Material Name="haze" Shader="Illum" StringGenMask="%VERTCOLORS" Opacity="0.25"><Textures/><PublicParams RockDarkeningStrength="0"/></Material>')
+        material = bpy.data.materials.new("haze")
+        self.assertTrue(materials._build_from_mtl(material, xml, "haze.mtl", ".dds"))
+        alpha = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED').inputs['Alpha']
+        times = alpha.links[0].from_node
+        self.assertEqual((0.25, "displayOpacity"), (times.inputs[0].default_value, times.inputs[1].links[0].from_node.attribute_name))
+
     def test_opacity_alone_where_the_diffuse_alpha_is_gloss(self):
         material, bsdf = self.build(flags="%GLOSS_DIFFUSEALPHA")
         self.assertEqual((False, 0.85), (bsdf.inputs["Alpha"].is_linked, round(bsdf.inputs["Alpha"].default_value, 3)))
@@ -556,6 +564,162 @@ class TestOpacity(unittest.TestCase):
         material, bsdf = self.build(opacity="1")
         self.assertEqual((False, 1.0), (bsdf.inputs["Alpha"].is_linked, bsdf.inputs["Alpha"].default_value))
         self.assertNotEqual('BLENDED', material.surface_render_method)
+
+
+class TestVegetation(unittest.TestCase):
+    """Plants (Vegetation.cfx): always cut out, their merged map's channels a reflection mask, how much light leaves
+    let through and the gloss; vertex colours are for the wind."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        constants.basedir = folder.name
+        for name in ("leaf_diff", "leaf_spec", "leaf_ddna", "leaf_ddna_gloss", "leaf_sss"):
+            with open(os.path.join(folder.name, name + ".dds"), "w") as f:
+                f.write("dds")
+
+    def build(self, flags="%LEAVES", params='', maps=(("Diffuse", "diff"),), attributes='Opacity="1" AlphaTest="0.5"'):
+        textures = "".join(f'<Texture Map="{kind}" File="leaf_{name}.tif"/>' for kind, name in maps)
+        xml = ET.fromstring(f'<Material Name="leaf" Shader="Vegetation" StringGenMask="%TEMP_VEGETATION%VERTCOLORS{flags}" Diffuse="0.5,0.5,0.5" '
+                            f'Specular="0.1,0.1,0.1" {attributes}><Textures>{textures}</Textures><PublicParams {params}/></Material>')
+        material = bpy.data.materials.new("leaf")
+        material.surface_render_method = 'BLENDED'
+        self.assertTrue(materials._build_from_mtl(material, xml, "leaf.mtl", ".dds"))
+        self.assertEqual([], [n.attribute_name for n in material.node_tree.nodes if n.type == 'ATTRIBUTE'])
+        return material
+
+    def node(self, material, kind):
+        return next((n for n in material.node_tree.nodes if n.type == kind), None)
+
+    def behind(self, socket):
+        """The names of every image and operation a socket is fed by."""
+        found = set()
+        for link in socket.links:
+            node = link.from_node
+            found.add(os.path.basename(node.image.filepath) if node.type == 'TEX_IMAGE' else getattr(node, "operation", node.type))
+            for other in node.inputs:
+                found |= self.behind(other)
+        return found
+
+    def test_it_is_cut_out(self):
+        material = self.build()
+        self.assertEqual({"GREATER_THAN", "leaf_diff.dds"}, self.behind(self.node(material, 'BSDF_PRINCIPLED').inputs['Alpha']))
+        self.assertEqual('DITHERED', material.surface_render_method)
+
+    def test_one_without_opacity_is_never_drawn(self):  # KCD2's trees: a second canopy, for shadows
+        alpha = self.node(self.build(attributes='AlphaTest="0.5"'), 'BSDF_PRINCIPLED').inputs['Alpha']
+        times = alpha.links[0].from_node
+        self.assertIn(0.0, [i.default_value for n in (times, *(l.from_node for i in times.inputs for l in i.links)) for i in n.inputs if not i.is_linked])
+
+    def test_leaves_let_light_through(self):
+        through = self.node(self.build(params='BackDiffuseMultiplier="0.5" BackDiffuse="1,0.5,0"'), 'BSDF_TRANSLUCENT')
+        self.assertIn("leaf_diff.dds", self.behind(through.inputs['Color']))
+        self.assertEqual({"GREATER_THAN", "leaf_diff.dds"}, self.behind(through.inputs['Color']) & {"GREATER_THAN", "leaf_diff.dds"})  # Where it isn't cut
+
+    def test_as_much_as_their_map_says(self):
+        merged = self.build(flags="%LEAVES%MERGED_TEXTURES", params='BackDiffuseMultiplier="1" FresnelBias="1" FresnelScale="0"',
+                            maps=(("Diffuse", "diff"), ("Specular", "spec")))
+        self.assertIn("leaf_spec.dds", self.behind(self.node(merged, 'BSDF_TRANSLUCENT').inputs['Color']))
+        own = self.build(flags="%LEAVES%OPACITY_MAP", params='BackDiffuseMultiplier="1" TransmittanceColor="1,1,0.6"',
+                         maps=(("Diffuse", "diff"), ("Opacity", "sss")))
+        self.assertIn("leaf_sss.dds", self.behind(self.node(own, 'BSDF_TRANSLUCENT').inputs['Color']))
+
+    def test_bark_does_not(self):
+        self.assertIsNone(self.node(self.build(flags=""), 'BSDF_TRANSLUCENT'))
+
+    def test_kcd2s_without_a_gloss_map_is_as_matt_as_its_shininess(self):
+        rough = self.node(self.build(params='TransmittanceColor="1,1,1"', attributes='Opacity="1" AlphaTest="0.5" Shininess="51"'), 'BSDF_PRINCIPLED').inputs['Roughness']
+        self.assertAlmostEqual(0.2, rough.links[0].from_node.inputs['Gloss'].default_value, places=5)
+
+    def test_kcd2s_gloss_is_beside_its_normal_map(self):
+        material = self.build(params='TransmittanceColor="1,1,1" BackDiffuseMultiplier="1"', maps=(("Diffuse", "diff"), ("Bumpmap", "ddna")))
+        self.assertIn("leaf_ddna_gloss.dds", self.behind(self.node(material, 'BSDF_PRINCIPLED').inputs['Roughness']))
+        self.assertTrue(self.node(material, 'BSDF_TRANSLUCENT').outputs[0].is_linked)
+
+
+class TestTiling(unittest.TestCase):
+    """The diffuse's TexMod is every map's (ModificatorTC.cfi's _TCModify): repeats and offsets, or from above, by the metre."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        constants.basedir = folder.name
+        for name in ("rock_diff", "rock_ddn", "moss_diff"):
+            with open(os.path.join(folder.name, name + ".dds"), "w") as f:
+                f.write("dds")
+
+    def build(self, mod, flags="", more=""):
+        xml = ET.fromstring(f'<Material Name="rock" Shader="Illum" StringGenMask="{flags}" Opacity="1"><Textures><Texture Map="Diffuse" File="rock_diff.tif">{mod}</Texture>'
+                            f'<Texture Map="Bumpmap" File="rock_ddn.tif"/>{more}</Textures></Material>')
+        material = bpy.data.materials.new("rock")
+        self.assertTrue(materials._build_from_mtl(material, xml, "rock.mtl", ".dds"))
+        return [n for n in material.node_tree.nodes if n.type == 'TEX_IMAGE']
+
+    def mapping(self, image):
+        node = image.inputs['Vector'].links[0].from_node
+        return node, [round(v, 3) for v in (*node.inputs['Scale'].default_value[:2], *node.inputs['Location'].default_value[:2])]
+
+    def test_every_map_repeats_with_it(self):
+        for image in self.build('<TexMod TileU="2" TileV="0.5" OffsetV="0.1"/>'):
+            node, values = self.mapping(image)
+            self.assertEqual([2, 0.5, 0, 0.4], values)  # The game's v runs down: 1 - (0.5 (1 - v) + 0.1)
+            self.assertEqual("UV", node.inputs['Vector'].links[0].from_socket.name)
+
+    def test_nothing_to_do(self):
+        for mod in ("", '<TexMod TexMod_RotateType="0"/>', '<TexMod TileU="1" TileV="0"/>'):  # 0 is 1
+            self.assertFalse(any(i.inputs['Vector'].is_linked for i in self.build(mod)))
+
+    def test_from_above_by_the_metre(self):
+        for image in self.build('<TexMod TexMod_TexGenType="3" TileU="0.25" TileV="0.25"/>'):
+            node, values = self.mapping(image)
+            self.assertEqual([0.25, 0.25, 0, 1], values)
+            self.assertEqual("Position", node.inputs['Vector'].links[0].from_socket.name)
+
+    def test_a_second_layer_repeats_within_it(self):
+        images = self.build('<TexMod TileU="2" TileV="2"/>', "%BLENDLAYER", '<Texture Map="Custom" File="moss_diff.tif"/>')
+        moss = next(i for i in images if "moss" in i.image.filepath)
+        own = moss.inputs['Vector'].links[0].from_node
+        self.assertEqual([2, 2], list(own.inputs['Vector'].links[0].from_node.inputs['Scale'].default_value[:2]))
+
+
+class TestFarTrees(unittest.TestCase):
+    """KCD2's distant trees (WHBillboardQuads.cfi): cards shrunk to a point, their colours saying how far each corner goes."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        constants.basedir = self.folder = folder.name
+
+    def card(self):
+        xml = ET.fromstring('<Material Name="far" Shader="Vegetation" StringGenMask="%LEAVES%BILLBOARD_ATLAS" Opacity="1" AlphaTest="0.35"><Textures/>'
+                            '<VertexDeform Type="15" DividerX="200"/></Material>')
+        material = bpy.data.materials.new("far")
+        self.assertTrue(materials._build_from_mtl(material, xml, "far.mtl", ".dds"))
+        mesh = bpy.data.meshes.new("trees")
+        mesh.from_pydata([(5, 6, 7)] * 3 + [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2), (3, 4, 5)])
+        mesh.materials.append(material)
+        mesh.materials.append(bpy.data.materials.new("hill"))
+        mesh.polygons[1].material_index = 1
+        color, alpha = mesh.attributes.new("displayColor", 'FLOAT_COLOR', 'POINT'), mesh.attributes.new("displayOpacity", 'FLOAT', 'POINT')
+        for i, (x, y) in enumerate(((0.45, 0.5), (0.55, 0.5), (0.55, 0.6))):
+            color.data[i].color, alpha.data[i].value = (x, x, y, 1), y
+        obj = bpy.data.objects.new("trees", mesh)
+        materials.raise_cards([obj])
+        return material, mesh
+
+    def test_they_stand_crossed_in_the_atlas_picture(self):
+        os.makedirs(os.path.join(self.folder, "EngineAssets/Textures/BillboardAtlas/Diffuse"))
+        with open(os.path.join(self.folder, "EngineAssets/Textures/BillboardAtlas/Diffuse/uberlods_facing_1_diff.dds"), "w") as f:
+            f.write("dds")
+        material, mesh = self.card()
+        self.assertTrue(any(n.type == 'TEX_IMAGE' and "uberlods_facing_1_diff" in n.image.filepath for n in material.node_tree.nodes))
+        corners = sorted(tuple(round(c) for c in v.co) for v in mesh.vertices if v.co.z > 1)
+        self.assertEqual(sorted([(-15, 6, 7), (25, 6, 7), (25, 6, 47), (5, -14, 7), (5, 26, 7), (5, 26, 47)]), corners)
+        self.assertEqual(3, len(mesh.polygons))
+
+    def test_without_the_atlas_they_are_left_alone(self):
+        _, mesh = self.card()
+        self.assertEqual((2, 6), (len(mesh.polygons), len(mesh.vertices)))
 
 
 class TestAlphaTest(TestOpacity):

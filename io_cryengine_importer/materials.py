@@ -17,7 +17,7 @@ SKIN_COLOR_PARAMS = ("SkinColorPrimary", "SkinColorSecondary", "SkinColorTertiar
 # colorizing: KCD2's (hue, saturation, brightness) for its textures' colours: one, a region mask's four, or none
 # painted: whether KCD2 shades it by its vertex colours
 # decal: a KCD2 decal's Decal settings, or None
-MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing painted decal smoothness')
+MaterialInfo = namedtuple('MaterialInfo', 'name shader flags textures skin_colors diffuse specular glow tint blend dirt opacity alpha_test highlight colorizing painted decal smoothness translucency tiling')
 
 # The older shaders' reflections (MWO, Crysis 3): gloss is Shininess / 255; spec_channels and gloss_channel pick
 # channels of the specular map; from_diffuse is the brightness, offset, contrast and amount of a mask made from the diffuse
@@ -63,10 +63,28 @@ def read_material(material_xml, mtl=None):
                         "VERTCOLORS" in flags and "SNDUVS" not in flags and kcd2,
                         Decal(*(float(params.get(f"Decal{p}", 1)) for p in ("AlphaMult", "Falloff", "DiffuseOpacity", "AngleBasedFading")))
                         if "DECAL" in flags and kcd2 else None,
-                        float(attrib.get("Shininess", 255)) / 255 if kcd2 else None)
+                        float(attrib.get("Shininess", 255)) / 255 if kcd2 else None,
+                        (float(params.get("BackDiffuseMultiplier", 0)),
+                         _color(params.get("TransmittanceColor") or params.get("BackDiffuse", "1,1,1"))[:3])
+                        if flags & {"LEAVES", "GRASS"} else None,
+                        _tiling(material_xml))
 
 
-KCD2_PARAMS = ("RockDarkening", "Colorizing", "DecalDiffuseOpacity")  # Only its materials have these
+TOP_DOWN = "3"  # TexMod_TexGenType: KCD2's grounds, whose textures lie on the map, by the metre
+Tiling = namedtuple('Tiling', 'repeats offset top_down')
+
+
+def _tiling(material_xml):
+    """The Tiling the diffuse's TexMod gives every map (ModificatorTC.cfi), or None. Its rotations and movements are left out."""
+    mod = next((t.find("TexMod") for t in material_xml.iter("Texture") if t.get("Map") in ("Diffuse", "TexSlot1")), None)
+    if mod is None:
+        return None
+    tiling = Tiling(tuple(float(mod.get(f"Tile{side}") or 1) or 1.0 for side in "UV"),
+                    tuple(float(mod.get(f"Offset{side}") or 0) for side in "UV"), mod.get("TexMod_TexGenType") == TOP_DOWN)
+    return tiling if tiling != ((1.0, 1.0), (0.0, 0.0), False) else None
+
+
+KCD2_PARAMS = ("RockDarkening", "Colorizing", "DecalDiffuseOpacity", "TransmittanceColor")  # Only its materials have these
 Decal = namedtuple('Decal', 'strength falloff opacity angle')
 
 
@@ -85,7 +103,8 @@ def _highlight(attrib, params):
         return None
     number = lambda name, default: float(params.get(name, default))
     return Highlight(number("FresnelBias", 1), number("FresnelScale", 1), float(attrib.get("Shininess", 10)) / 255,
-                     tuple(number(f"SpecMapChannel{c}", 0) for c in "RGB"), number("GlossMapChannelB", 0),
+                     (1.0, 0.0, 0.0) if "MERGED_TEXTURES" in attrib.get("StringGenMask", "")  # Plants': the green is their translucency
+                     else tuple(number(f"SpecMapChannel{c}", 0) for c in "RGB"), number("GlossMapChannelB", 0),
                      tuple(number(f"GlossFromDiffuse{name}", default) for name, default in (
                          ("Brightness", 0.333), ("Offset", 0), ("Contrast", 1), ("Amount", 0))))
 
@@ -352,7 +371,8 @@ def create_nodraw_shader_material(material_xml, material, file_extension):
     return shaderPrincipledBSDF  # Return the shader node for consistency
 
 FROZEN_SHADERS = {"frozenlayerpgi", "frozenlayerwip"}  # MWO's snowed-on Illum; the snow and dirt it adds are left out
-PBR_SHADERS = {"mech", "mechcockpit", "illum", "monitor"} | FROZEN_SHADERS
+CUT_SHADERS = {"illum", "vegetation"} | FROZEN_SHADERS  # By their AlphaTest and Opacity
+PBR_SHADERS = {"mech", "mechcockpit", "monitor"} | CUT_SHADERS
 DETAIL_SCALE = 1 / 0.012  # The base diffuse sits near 0.012 linear; this brings it to about 1 so the paint keeps its color
 
 
@@ -529,7 +549,7 @@ def build_material(material, info, file_extension, paint=None):
         bsdf.inputs['Base Color'].default_value = base
     else:
         tree.links.new(base, bsdf.inputs['Base Color'])
-    if info.shader == "illum" or info.shader in FROZEN_SHADERS:
+    if info.shader in CUT_SHADERS:
         if info.alpha_test > 0 and "Diffuse" in textures:  # Cut-outs: pixels below it are thrown away
             alpha = _math(tree, 'GREATER_THAN', diffuse.outputs['Alpha'], info.alpha_test)
         if info.opacity < 1 or info.decal is not None:  # Alpha-blended in the game: glass, decals, signs
@@ -537,9 +557,9 @@ def build_material(material, info, file_extension, paint=None):
             blend = info.opacity
             if "Diffuse" in textures and "GLOSS_DIFFUSEALPHA" not in flags:
                 blend = _math(tree, 'MULTIPLY', diffuse.outputs['Alpha'], info.opacity)
+            if info.painted and info.shader == "illum":
+                blend = _math(tree, 'MULTIPLY', blend, _node(tree, 'ShaderNodeAttribute', attribute_name=BLEND_MASK).outputs['Fac'])
             if info.decal is not None:
-                if info.painted:
-                    blend = _math(tree, 'MULTIPLY', blend, _node(tree, 'ShaderNodeAttribute', attribute_name=BLEND_MASK).outputs['Fac'])
                 blend = decal_alpha(tree, blend, info.decal)
             alpha = blend if alpha is None else _math(tree, 'MULTIPLY', alpha, blend)
         if isinstance(alpha, float):
@@ -547,12 +567,13 @@ def build_material(material, info, file_extension, paint=None):
         elif alpha is not None:
             tree.links.new(alpha, bsdf.inputs['Alpha'])
     older = info.highlight is not None and info.shader != "monitor"
-    smooth = _gloss_file(textures.get("Bumpmap")) if info.smoothness is not None and info.shader == "illum" else None
-    if ("Specular" in textures or smooth) and not older:
-        gloss, color = 0.5, info.specular + (1.0,)
+    smooth = _gloss_file(textures.get("Bumpmap")) if info.smoothness is not None and info.shader in CUT_SHADERS else None
+    matt = info.smoothness if info.shader == "vegetation" else None  # KCD2's plants without a map
+    if ("Specular" in textures or smooth or matt is not None) and not older:
+        gloss, color = 0.5 if matt is None else matt, info.specular + (1.0,)
         if "Specular" in textures:
             spec = _image(tree, textures["Specular"], file_extension, 'sRGB', (-900, 250))
-            gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else 0.5
+            gloss = spec.outputs['Alpha'] if "SPECULARPOW_GLOSSALPHA" in flags else gloss
             color = spec.outputs['Color']
             if len(info.colorizing) > 1:  # Its green names regions
                 color = _node(tree, 'ShaderNodeSeparateColor', {0: color}).outputs[0]
@@ -564,8 +585,8 @@ def build_material(material, info, file_extension, paint=None):
                           operation='SCALE', location=(-400, 250)).outputs[0]
         group = _node(tree, 'ShaderNodeGroup', {0: color, 1: gloss},
                       node_tree=specular_group(), location=(-250, 250))
-        for output, target in (("IOR", "IOR"), ("Tint", "Specular Tint"), ("Roughness", "Roughness")):
-            tree.links.new(group.outputs[output], bsdf.inputs[target])
+        for name, target in (("IOR", "IOR"), ("Tint", "Specular Tint"), ("Roughness", "Roughness")):
+            tree.links.new(group.outputs[name], bsdf.inputs[target])
     if "Bumpmap" in textures:
         normal = _image(tree, textures["Bumpmap"], file_extension, 'Non-Color', (-900, -100)).outputs['Color']
         if layer is not None and layer.normal is not None:
@@ -576,6 +597,28 @@ def build_material(material, info, file_extension, paint=None):
         tree.links.new(normal, bsdf.inputs['Normal'])
     if older:
         _add_highlight(tree, info, bsdf, output, diffuse, dirt, alpha, normal, file_extension)
+    if info.shader == "vegetation" and info.translucency is not None and info.translucency[0] and diffuse is not None:
+        _add_translucency(tree, info, output, base, alpha, file_extension)
+
+
+def _add_translucency(tree, info, output, base, alpha, file_extension):
+    """The light leaves and grass let through (Vegetation.cfx), as much as the green of their merged map, or their
+    Opacity map, says."""
+    amount, color = info.translucency
+    if "MERGED_TEXTURES" in info.flags and "Specular" in info.textures:
+        spec = _image(tree, info.textures["Specular"], file_extension, 'sRGB', (-900, -700))
+        amount = _math(tree, 'MULTIPLY', _node(tree, 'ShaderNodeSeparateColor', {0: spec.outputs['Color']}).outputs[1], amount, clamp=True)
+    elif "LEAVES" in info.flags and "Opacity" in info.textures:
+        amount = _math(tree, 'MULTIPLY', _image(tree, info.textures["Opacity"], file_extension, 'sRGB', (-900, -700)).outputs['Color'], amount, clamp=True)
+    else:
+        amount = min(amount, 1.0)
+    color = _multiply(tree, base, color, (0, -700))
+    for scale in (amount, alpha):
+        if scale is not None:
+            color = _node(tree, 'ShaderNodeVectorMath', {0: color, 'Scale': scale}, operation='SCALE').outputs[0]
+    through = _node(tree, 'ShaderNodeBsdfTranslucent', {'Color': color}, location=(300, -700))
+    surface = output.inputs['Surface'].links[0].from_socket
+    tree.links.new(_node(tree, 'ShaderNodeAddShader', {0: surface, 1: through.outputs[0]}, location=(600, -100)).outputs[0], output.inputs['Surface'])
 
 
 def decal_alpha(tree, alpha, decal):
@@ -1054,6 +1097,7 @@ def rebuild_usd_materials(usd_file, objects, file_extension):
         material_xml = mtls[source.mtl] and find_submaterial(mtls[source.mtl], source.index, source.name)
         if material_xml is not None:
             _build_from_mtl(material, material_xml, source.mtl, file_extension)
+    raise_cards(objects)
 
 
 def apply_mtl_override(usd_file, objects, override_mtl, file_extension):
@@ -1140,6 +1184,58 @@ def _load_mtl(mtl):
     return _read_mtl(path) if path and os.path.isfile(path) else None
 
 
+def tile(tree, tiling):
+    """Repeat a material's maps as its Tiling says, the layers with a repeat of their own within it."""
+    (u, v), (du, dv), top_down = tiling
+    layers = [link for link in tree.links if link.from_node.type == 'TEX_COORD']
+    source = (_node(tree, 'ShaderNodeNewGeometry', location=(-1700, 300)).outputs['Position'] if top_down
+              else _node(tree, 'ShaderNodeTexCoord', location=(-1700, 300)).outputs['UV'])
+    # The game's v runs down where Blender's runs up; from above it is -y
+    mapping = _node(tree, 'ShaderNodeMapping', {'Vector': source, 'Scale': (u, v, 0.0 if top_down else 1.0),
+                                                'Location': (du, 1.0 - dv - (0.0 if top_down else v), 0.0)}, location=(-1500, 300)).outputs[0]
+    for target in [link.to_socket for link in layers] + [n.inputs['Vector'] for n in tree.nodes if n.type == 'TEX_IMAGE' and not n.inputs['Vector'].is_linked]:
+        tree.links.new(mapping, target)
+
+
+CARD = "cryengine_card"  # On a far tree's material: how far its corners can go, in metres
+CARD_DEFORM = "15"       # VertexDeform's Type
+FAR_TREES = "EngineAssets/Textures/BillboardAtlas/Diffuse/uberlods_facing_1_diff.tif"  # Seen from one of 8 sides
+
+
+def _card_size(material_xml, info, file_extension):
+    """A KCD2 far tree material's card size, or None: also without the atlas of their pictures (Engine.pak's)."""
+    deform = material_xml.find("VertexDeform")
+    if "BILLBOARD_ATLAS" not in info.flags or deform is None or deform.get("Type") != CARD_DEFORM:
+        return None
+    return float(deform.get("DividerX", 0)) if os.path.isfile(utilities.get_filename(FAR_TREES, file_extension)) else None
+
+
+def raise_cards(objects):
+    """Stand up KCD2's far trees: cards kept as a point each, their vertex colours saying how far each corner goes along
+    the camera's right and up (WHBillboardQuads.cfi). Ours can't turn to the camera, so each is two, crossed."""
+    import bmesh  # Here, as the tests without Blender have none
+    from mathutils import Vector
+    for mesh in {o.data for o in objects if o.type == 'MESH'}:
+        sizes = {i: m[CARD] for i, m in enumerate(mesh.materials) if m is not None and CARD in m}
+        if not sizes or not {"displayColor", BLEND_MASK} <= set(mesh.attributes.keys()):
+            continue
+        shape = bmesh.new()
+        shape.from_mesh(mesh)
+        color, alpha = shape.verts.layers.float_color["displayColor"], shape.verts.layers.float[BLEND_MASK]
+        faces = [f for f in shape.faces if f.material_index in sizes]
+        reach = {v: sizes[f.material_index] for f in faces for v in f.verts}
+        copies = bmesh.ops.duplicate(shape, geom=faces)["vert_map"]
+        for vertex, size in reach.items():
+            (red, green, blue, _), high = vertex[color], vertex[alpha]  # Two bytes a number
+            right, up = (((coarse * 256 + fine) / 257 * 2 - 1) * size for coarse, fine in ((green, red), (high, blue)))
+            vertex.co += Vector((right, 0, up))
+            copies[vertex].co += Vector((0, right, up))
+        shape.to_mesh(mesh)
+        shape.free()
+        if "custom_normal" in mesh.attributes:  # From before they stood up
+            mesh.attributes.remove(mesh.attributes["custom_normal"])
+
+
 def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None, palette_name=None):
     """Rebuild a material from its .mtl <Material> and mark it with the .mtl.
     False, leaving it alone, if its shader isn't one we handle. A painted (mech)
@@ -1149,6 +1245,10 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     shader = "nodraw" if is_hidden_material(material_xml) else info.shader
     if shader not in REBUILT_SHADERS:
         return False
+    card = _card_size(material_xml, info, file_extension)
+    if card:
+        info = info._replace(textures={**info.textures, "Diffuse": FAR_TREES})
+        material[CARD] = card
     material.use_nodes = True
     material.surface_render_method = 'DITHERED'  # The USD import blends cut-outs, and what's behind shows through
     if shader == "nodraw":
@@ -1175,6 +1275,8 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
         paint = (paint_group(paint_name or f"{mech_name(mtl)} Paint", info.skin_colors)
                  if "CUSTOMIZEDSKIN" in info.flags else None)
         build_material(material, info, file_extension, paint)
+    if info.tiling is not None:
+        tile(material.node_tree, info.tiling)
     material["cryengine_mtl"] = mtl
     return True
 

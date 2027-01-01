@@ -1,5 +1,6 @@
 """Tests for hlods.py: KCD2's placed models and plants."""
 
+import dataclasses
 import math
 import sys
 import unittest
@@ -73,6 +74,13 @@ class TestHlods(unittest.TestCase):
         c, s = math.cos(math.radians(72)), math.sin(math.radians(72))
         for expected, value in zip([c, s, 0, 0, -s, c, 0, 0], plants[0][1]):
             self.assertAlmostEqual(expected, value, 5)
+
+    def test_the_backdrop_is_the_levels_not_a_regions(self):
+        tables = dataclasses.replace(TABLES, brushes=["objects/wall.cgf", "Objects/Panorama/hill.cgf"])
+        tree, data = hlods_bytes(("root", [], [("Main", [model_bytes(0, matrix_at(5, 5))], []), ("horizon", [model_bytes(1, matrix_at(5, 5))], [])]))
+        self.assertEqual([("hill", "horizon")], [(p.name, p.layer) for p in hlods.backdrop(tree, data, tables)])
+        self.assertEqual(["wall"], [p.name for p in hlods.read(tree, data, tables, Area(Region(centres=((5, 5),), reach=6)))[0]])
+        self.assertEqual(["wall", "hill"], [p.name for p in hlods.read(tree, data, tables)[0]])
 
     def test_only_what_is_in_the_region(self):
         placements, plants = self.read(

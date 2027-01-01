@@ -349,7 +349,9 @@ def _material(path, projected, info, look):
             alpha.default_value = 1.0
             share = materials.decal_alpha(tree, share, look.decal)
         _fade(tree, share)
-    elif "VERTCOLORS" in info.flags:  # A road's ends
+    elif info.tiling is not None:
+        materials.tile(tree, info.tiling)
+    if not projected and "VERTCOLORS" in info.flags:  # A road's ends
         _fade(tree, _node(tree, 'ShaderNodeAttribute', attribute_name=FADE).outputs['Fac'])
     return material
 

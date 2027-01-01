@@ -28,7 +28,7 @@
   - Props and vehicles come in too, vehicles with the paint and modification the level gives them.
   - Grass and flowers (up to 1.7 million in a level) are instances in a *Ground Cover* collection, hidden until you switch it on.
 
-- **Kingdom Come: Deliverance II**: a map comes in as its terrain, then you add places by name (towns, castles, mills, Kuttenberg's streets and buildings) or what's around the 3D cursor, from the sidebar's *Level Regions* panel, and remove them again. A **Textures** switch there sets them to full, half or quarter size.
+- **Kingdom Come: Deliverance II**: a map comes in as its terrain and the hills around it, then you add places by name (towns, castles, mills, Kuttenberg's streets and buildings) or what's around the 3D cursor, from the sidebar's *Level Regions* panel, and remove them again. A **Textures** switch there sets them to full, half or quarter size.
   - Buildings come in by the game's own groups, each interior in its own collection.
   - Doors, chests, furniture and lamps come in by the editor's layers. Lamps have the game's real brightness.
   - Trees, bushes, grass and fallen leaves are instances, hidden until you switch them on.
@@ -51,6 +51,8 @@
 - MWO and Crysis 3 materials reflect light the way those games do, so roads and walls no longer turn white at low angles.
 - **Material Sets** panel: MWO camos and paint colours with the game's presets, Star Citizen paints, and sibling material variants (snow, night, wet, damaged...).
 - KCD2 buildings and props in their game colours: recoloured textures, moss and dirt where the game puts them, painted shading, and decals as strong as the game draws them.
+- Plants as the games draw them: crisp leaves in their own tint, with light shining through.
+- Textures repeat as often as the material says (rocks, plaster, ground).
 - KCD2 clothing in its game colours (the material atlas; see the README for the one-time setup).
 - Split textures that no model names (ground, roads, decals, clothing) are put together by [DDS-Unsplitter](https://github.com/Markemp/DDS-Unsplitter), which now comes with the converter's installer.
 

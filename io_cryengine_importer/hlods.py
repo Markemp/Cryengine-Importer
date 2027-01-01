@@ -19,6 +19,7 @@ TREE, DATA = "terrain/hlods.xml", "terrain/hlods.dat"
 VERSION = 2
 STAND_IN = "/hlods/"      # Models the game draws in place of a whole group from afar
 LITTER = ("objects/natural/vegetation/branches/", "objects/natural/vegetation/leaves/")  # Fallen: 3/4 of the plants
+BACKDROP = "objects/panorama/"  # Distant hills and towns, up to 6 km wide, most of them off the map
 BUILDINGS = {"Prefab", "Interior"}  # Groups that are one building (or gate, shed...), or the inside of one
 GAME_ROOT = "data/"       # Some paths start at the game's root, not its data folder
 _MODEL = np.dtype({"names": ["kind", "bounds", "index", "matrix", "material"],
@@ -32,10 +33,16 @@ def is_litter(mesh):
     return mesh.replace("\\", "/").lower().startswith(LITTER)
 
 
+def is_backdrop(mesh):
+    """Whether a model is scenery far off the map, which every part of it sees."""
+    return mesh.replace("\\", "/").lower().startswith(BACKDROP)
+
+
 def read(tree, data, tables, area=None):
     """(placements, plants) from the two files' bytes. Models are placements whose layer is their
     group's path ("Main/city/gate"); plants {vegetation index: (positions xyz, column-major world
-    matrices)}, flat. Only what is in area (regions.Area) when given, buildings whole. Raises ValueError."""
+    matrices)}, flat. Only what is in area (regions.Area) when given, buildings whole and the backdrop left
+    out. Raises ValueError."""
     placements, plants = [], []
     buildings = {}  # Its own group: its parts' [(path, records)]
     for path, building, records in _blocks(tree, data):
@@ -49,7 +56,16 @@ def read(tree, data, tables, area=None):
         if area.takes_whole(*_places(np.concatenate([records for _, records in parts]))):
             for path, records in parts:
                 placements += _models(records, path, tables)
+    if area is not None:
+        placements = [p for p in placements if not is_backdrop(p.mesh)]
     return placements, _matrices(np.concatenate(plants), tables) if plants else {}
+
+
+def backdrop(tree, data, tables):
+    """The placements of the distant scenery alone. Raises ValueError."""
+    far = [i for i, mesh in enumerate(tables.brushes) if is_backdrop(mesh)]
+    return [p for path, _, records in _blocks(tree, data) if records.dtype == _MODEL
+            for p in _models(records[np.isin(records["index"], far)], path, tables)]
 
 
 def model_places(tree, data):

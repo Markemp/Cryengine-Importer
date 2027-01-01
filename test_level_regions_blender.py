@@ -38,23 +38,27 @@ class RegionTestCase(levels_tests.LevelTestCase):
         <Entity Name="town" EntityClass="SmartAreaShape" EntityId="5" EditorLayer="Main/ttac_tachov/_script" Pos="5,5,0"><Properties guidLocationId="1a"/>
           <Area><Points><Point Pos="0,0,0"/><Point Pos="10,0,0"/><Point Pos="10,10,0"/><Point Pos="0,10,0"/></Points></Area></Entity>"""
 
+    HORIZON = []
+
     def setUp(self):
         super().setUp()
         patch = mock.patch.object(constants, "basedir", self.game)
         patch.start()
         self.addCleanup(patch.stop)
-        for name in ("house", "barrel"):
-            self.write(f"objects/{name}.usda", usda((name, (0, 0, 0))))
+        os.makedirs(os.path.join(self.game, "objects/panorama"))
+        for name in ("house", "barrel", "panorama/hill"):
+            self.write(f"objects/{name}.usda", usda((os.path.basename(name), (0, 0, 0))))
         os.makedirs(os.path.join(self.game, "materials"))
         self.write("materials/dirt.mtl", '<Material Shader="Illum" StringGenMask="%DECAL" Diffuse="1,1,1" Opacity="0.5"/>')
         tree, data = hlods_bytes(("root", [], [
             ("Main", [model(0, 10, 10), model(2, 100, 10)], [("house_a:Prefab", [model(1, 30, 10), model(1, 50, 10)], [])]),
+            ("horizon", self.HORIZON, []),
             ("vegetation_0", [plant_bytes(0, 10, 12), plant_bytes(0, 100, 12)], [])]))
         road = [(0, 20, 5), (0, 24, 5), (128, 20, 5), (128, 24, 5)]
         os.makedirs(os.path.join(self.game, "Libs/Tables/rpg"))
         self.write("Libs/Tables/rpg/location.xml", '<database><location location_id="1a" location_name="location_tachov"/></database>')
         self.level_pak(kcd2_terrain_bytes([(20 * i, 0) for i in range(4)], b"\x00", side=2, vegetation=["objects/grass.cgf"], materials=["materials/dirt"],
-                                          brushes=["objects/rock.cgf", "objects/house.cgf", "objects/barrel.cgf"],
+                                          brushes=["objects/rock.cgf", "objects/house.cgf", "objects/barrel.cgf", "Objects/panorama/hill.cgf"],
                                           records=[road_piece_bytes(road, version=29), decal_bytes((10, 14, 2.5), 2, version=29),
                                                    decal_bytes((100, 14, 3.5), 2, version=29)]),
                        extra={"terrain/hlods.xml": tree, "terrain/hlods.dat": data, "layers/a.xml": f"<Objects>{self.ENTITIES}</Objects>"},
@@ -75,6 +79,15 @@ class RegionTestCase(levels_tests.LevelTestCase):
 
     def quads(self):
         return len(bpy.data.objects["Terrain"].data.polygons)
+
+
+class TestBackdrop(RegionTestCase):
+    HORIZON = [model(3, 10, 10), model(3, -2000, 10)]
+
+    def test_it_comes_with_the_terrain_not_with_a_region(self):
+        root = self.terrain_only()
+        self.assertEqual(["hill", "hill"], self.names(root.children["Layers"].children["horizon"]))
+        self.assertNotIn("hill", self.names(self.add(root, around(10, 10))))
 
 
 class TestAdd(RegionTestCase):

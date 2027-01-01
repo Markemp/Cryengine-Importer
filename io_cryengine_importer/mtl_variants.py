@@ -1,6 +1,7 @@
 """Sibling .mtl variants: <base>_<suffix>.mtl files beside a host's .mtl with the same
 submaterials (names, in order, case ignored): day/night, snow, wet, damaged, hair colours.
-They become material sets, one per suffix, each swapping every .mtl that has that variant."""
+They become material sets, one per suffix, each swapping every .mtl that has that variant.
+Star Citizen keeps its outfits' and hair's in a folder instead: mtl_var/<base>/<variant>.mtl."""
 
 import os
 
@@ -19,16 +20,31 @@ def variant_sets(basedir, mtls):
         if not names:
             continue
         folder, file_name = os.path.split(path)
-        stem = os.path.splitext(file_name)[0].lower() + "_"
-        written = mtl.replace("\\", "/").rpartition("/")[0]
-        for sibling in sorted(os.listdir(folder)):
-            base, ext = os.path.splitext(sibling)
-            if ext.lower() != ".mtl" or not base.lower().startswith(stem):
+        folder_name = os.path.splitext(file_name)[0]
+        stem = folder_name.lower()
+        written = "".join(mtl.replace("\\", "/").rpartition("/")[:2])  # With its slash, if it has a folder
+        in_var_folder = folder.replace("\\", "/").lower().endswith("/mtl_var/" + stem)
+        found = [(folder, written, f) for f in os.listdir(folder)
+                 if f.lower().startswith(stem + "_") or in_var_folder]
+        var_folder = os.path.join(folder, "mtl_var", folder_name)
+        if os.path.isdir(var_folder):
+            found += [(var_folder, f"{written}mtl_var/{folder_name}/", f) for f in os.listdir(var_folder)]
+        for where, game_folder, variant in sorted(found):
+            base, ext = os.path.splitext(variant)
+            if ext.lower() != ".mtl" or base.lower() == stem:
                 continue
-            if _submaterials(os.path.join(folder, sibling)) == names:
-                name = base[len(stem):].replace("_", " ").title()
-                sets.setdefault(name, {})[mtl] = f"{written}/{sibling}" if written else sibling
+            if _submaterials(os.path.join(where, variant)) == names:
+                sets.setdefault(_name(stem, base), {})[mtl] = game_folder + variant
     return sorted(sets.items())
+
+
+def _name(stem, variant):
+    """What to call a variant: its name without the words it shares with stem from the start; a
+    number (Star Citizen's m_suit_01_01_02) says it's a variant's."""
+    words, shared = variant.split("_"), stem.split("_")
+    same = next((i for i, pair in enumerate(zip(words, shared)) if pair[0].lower() != pair[1]), len(shared))
+    name = " ".join(words[same:]).title()
+    return f"Variant {name}" if name[:1].isdigit() else name
 
 
 def _submaterials(path):

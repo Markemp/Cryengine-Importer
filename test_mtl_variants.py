@@ -69,6 +69,32 @@ class VariantSetsTests(unittest.TestCase):
         self.assertEqual({HAIR: "Objects/characters/hair/hair_01_red.mtl"}, sets["Red"])
         self.assertEqual(["Dark", "Red", "Wet"], list(sets))
 
+    def test_star_citizens_variants_are_in_a_folder_named_after_the_mtl(self):
+        suit = "Objects/armor/m_suit_01_01_01.mtl"
+        self.write(suit, mtl("cloth"))
+        self.write("Objects/armor/mtl_var/m_suit_01_01_01/m_suit_01_01_02.mtl", mtl("cloth"))
+        self.write("Objects/armor/mtl_var/m_suit_01_01_01/m_suit_01_02_01.mtl", mtl("cloth"))
+        self.write("Objects/armor/mtl_var/m_suit_01_01_01/m_suit_01_01_imperator.mtl", mtl("cloth"))
+        self.write("Objects/armor/mtl_var/m_suit_01_01_01/m_suit_01_01_03.mtl", mtl("glass"))  # other submaterials
+        self.write("Objects/armor/mtl_var/m_boots_01/m_boots_02.mtl", mtl("cloth"))  # another item's
+        var = "Objects/armor/mtl_var/m_suit_01_01_01/m_suit_01_"
+        self.assertEqual([("Imperator", {suit: var + "01_imperator.mtl"}),
+                          ("Variant 02", {suit: var + "01_02.mtl"}),
+                          ("Variant 02 01", {suit: var + "02_01.mtl"})], variant_sets(self.game, [suit]))
+
+    def test_a_star_citizen_mtl_inside_its_own_variants_folder_has_the_others(self):
+        pack = "Objects/armor/mtl_var/pack_01_01/pack_01_01.mtl"
+        self.write(pack, mtl("cloth"))
+        self.write("Objects/armor/mtl_var/pack_01_01/pack_01_02.mtl", mtl("cloth"))
+        self.assertEqual([("Variant 02", {pack: "Objects/armor/mtl_var/pack_01_01/pack_01_02.mtl"})],
+                         variant_sets(self.game, [pack]))
+
+    def test_other_games_folders_named_after_an_mtl_hold_other_things(self):
+        head = "Objects/head/m_head_040/m_head_040.mtl"
+        self.write(head, mtl("skin"))
+        self.write("Objects/head/m_head_040/m_neck_040.mtl", mtl("skin"))
+        self.assertEqual([], variant_sets(self.game, [head]))
+
     def test_a_missing_or_unreadable_mtl_has_no_variants(self):
         self.write("Objects/broken.mtl", "not xml")
         self.write("Objects/broken_b.mtl", "not xml")

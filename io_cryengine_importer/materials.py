@@ -1071,6 +1071,108 @@ def build_hard_surface(material, info, palette_name, file_extension):
         tree.links.new(normal.outputs[0], bsdf.inputs['Normal'])
 
 
+# --- Star Citizen hair and eyes --------------------------------------------------
+# The game ships no source for these shaders: what the maps and settings mean was read off the files.
+
+HAIR_STOPS = 5  # Colours worked out along the strands' variation
+HAIR_DEPTH = 3.5  # Unreal's is about 5.9: a plain surface doesn't pass light on from strand to strand. So that the game's blonde, red, brown and black look it
+HAIR_SHINE = 0.05  # Cards lie flat where strands are round: more than this hides the hair's colour (judged by renders)
+
+
+def melanin_colour(melanin, redness):
+    """The linear colour of hair with that much pigment (0-1), redness of it the red kind: Unreal Engine's
+    hair shader's maths, which Star Citizen's settings are named after."""
+    amount = -math.log(max(1 - min(max(melanin, 0.0), 1.0), 0.0001))
+    absorbed = (amount * ((1 - redness) * dark + redness * red)
+                for dark, red in zip((0.506, 0.841, 1.653), (0.343, 0.733, 1.924)))
+    return tuple(math.exp(-HAIR_DEPTH * math.sqrt(a)) for a in absorbed)
+
+
+def is_sc_hair_or_eye(info):
+    """Whether info is Star Citizen's hair or eye: other games' Hair and Eye name their maps otherwise."""
+    return info.shader == "hairpbr" or info.shader in ("hair", "eye") and (
+        "TexSlot1" in info.textures or any(f.startswith("EYE_") for f in info.flags))
+
+
+def build_hair(material, info, params, file_extension):
+    """Star Citizen's HairPBR and older Hair: strands or cards coloured by their melanin (a little
+    different each, by the id map), caps (the scalp under them) and older hair by Diffuse, cut out by the
+    opacity map. Left out: strand highlights along their direction map, dye that fades along the hair."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    number = lambda *names, default: next((float(params[n]) for n in names if n in params), default)
+    bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {
+        'Base Color': info.diffuse + (1.0,), 'Roughness': 1 - min(number("Smoothness", default=0.4), 0.8),
+        'Specular IOR Level': HAIR_SHINE * min(number("SpecularMultiplier", default=0.5), 1.0)}, location=(300, 300))
+    _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(600, 300))
+    file = info.textures.get("TexSlot1")
+    image = _image(tree, file, file_extension, 'sRGB' if info.shader == "hair" else 'Non-Color', (-900, 0)) if file else None
+    if image is not None:
+        red = os.path.splitext(file)[0].lower().endswith("_opac")
+        alpha = (_node(tree, 'ShaderNodeSeparateColor', {0: image.outputs['Color']}, location=(-600, 0)).outputs[0]
+                 if red else image.outputs['Alpha'])
+        if info.shader == "hair":
+            tree.links.new(_multiply(tree, image.outputs['Color'], info.diffuse, (-250, 300)), bsdf.inputs['Base Color'])
+            alpha = _math(tree, 'MULTIPLY', alpha, info.opacity * number("AlphaBlendMultiplier", default=1.0), clamp=True)
+        tree.links.new(alpha, bsdf.inputs['Alpha'])
+    if info.shader == "hair" or "HAIR_CAP" in info.flags:
+        return
+    base, redness = number("BaseMelanin", "MelaninBase", default=0.5), number("BaseMelaninRedness", "MelaninRedness", default=0.0)
+    tint = _color(params.get("BaseTintColor") or params.get("TintColor", "1,1,1"))[:3]
+    dye, dyed = _color(params.get("DyeColor", "1,1,1"))[:3], number("DyeAmount", default=0.0)
+
+    def colour(melanin):
+        return tuple((c * t) * (1 - dyed) + d * dyed for c, t, d in zip(melanin_colour(melanin, redness), tint, dye)) + (1.0,)
+
+    bsdf.inputs['Base Color'].default_value = colour(base)
+    if "TexSlot4" in info.textures:
+        strand = _image(tree, info.textures["TexSlot4"], file_extension, 'Non-Color', (-900, 500))
+        ramp = _node(tree, 'ShaderNodeValToRGB', {0: strand.outputs['Color']}, location=(-600, 500))
+        stops = ramp.color_ramp.elements
+        for i in range(1, HAIR_STOPS - 1):
+            stops.new(i / (HAIR_STOPS - 1))
+        for stop in stops:
+            stop.color = colour(base + number("BaseMelaninVariation", default=0.0) * (stop.position - 0.5))
+        tree.links.new(ramp.outputs[0], bsdf.inputs['Base Color'])
+
+
+def build_eye(material, info, params, file_extension):
+    """Star Citizen's Eye. The eyeball: its map, the iris (the map's alpha) tinted by IrisColor, under a clear
+    cornea. Overlays: the lids' wet edge only reflects, and the shadow around the eye darkens by its
+    map's alpha. Left out: refraction, the iris's depth and the pupil's size."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    output = _node(tree, 'ShaderNodeOutputMaterial', location=(600, 300))
+    if "EYE_SPECULAR_OVERLAY" in info.flags:
+        clear = _node(tree, 'ShaderNodeBsdfTransparent')
+        wet = _node(tree, 'ShaderNodeBsdfPrincipled', {'Base Color': (0.0, 0.0, 0.0, 1.0), 'Roughness': 0.08, 'IOR': 1.376})
+        tree.links.new(_node(tree, 'ShaderNodeAddShader', {0: clear.outputs[0], 1: wet.outputs[0]}).outputs[0], output.inputs[0])
+    else:
+        bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {'Base Color': info.diffuse + (1.0,), 'Roughness': 0.5}, location=(300, 300))
+        tree.links.new(bsdf.outputs[0], output.inputs[0])
+        image = (_image(tree, info.textures["TexSlot1"], file_extension, 'sRGB', (-900, 300))
+                 if "TexSlot1" in info.textures else None)
+        if "EYE_AO_OVERLAY" in info.flags:
+            bsdf.inputs['Specular IOR Level'].default_value = 0.0
+            if image is not None:
+                tree.links.new(image.outputs['Alpha'], bsdf.inputs['Alpha'])
+        else:
+            if image is not None:
+                white = _multiply(tree, image.outputs['Color'], info.diffuse, (-500, 400))
+                iris = _multiply(tree, white, tuple(2 * c for c in _color(params.get("IrisColor", "0.5,0.5,0.5"))[:3]), (-250, 200))
+                tree.links.new(_mix(tree, image.outputs['Alpha'], white, iris), bsdf.inputs['Base Color'])
+            bsdf.inputs['Coat Weight'].default_value = 1.0
+            bsdf.inputs['Coat Roughness'].default_value = 1 - float(params.get("CorneaSmoothness", 0.95))
+            for slot, target in (("TexSlot2", 'Normal'), ("TexSlot3", 'Coat Normal')):
+                if slot in info.textures:
+                    normal = _image(tree, info.textures[slot], file_extension, 'Non-Color', (-900, -300 if slot == "TexSlot2" else -600))
+                    group = _node(tree, 'ShaderNodeGroup', {0: normal.outputs['Color']}, node_tree=normal_group())
+                    tree.links.new(group.outputs[0], bsdf.inputs[target])
+            return
+    material.surface_render_method = 'BLENDED'
+    material.use_transparent_shadow = True
+
+
 REBUILT_SHADERS = PBR_SHADERS | {"distanceclouds", "glass", "nodraw", "hardsurface", "glasspbr", "meshdecal", "layerblend_v2"}
 
 
@@ -1275,12 +1377,14 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     a Star Citizen one the palette palette_name, else its .mtl's DefaultPalette."""
     info = read_material(material_xml, mtl)
     shader = "nodraw" if is_hidden_material(material_xml) else info.shader
-    if shader not in REBUILT_SHADERS:
+    if shader not in REBUILT_SHADERS and not is_sc_hair_or_eye(info):
         return False
     card = _card_size(material_xml, info, file_extension)
     if card:
         info = info._replace(textures={**info.textures, "Diffuse": FAR_TREES})
         material[CARD] = card
+    params = material_xml.find("PublicParams")
+    params = params.attrib if params is not None else {}
     material.use_nodes = True
     material.surface_render_method = 'DITHERED'  # The USD import blends cut-outs, and what's behind shows through
     if shader == "nodraw":
@@ -1288,8 +1392,11 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     elif shader == "glass":
         build_glass(material, info, file_extension)
     elif shader == "distanceclouds":
-        params = material_xml.find("PublicParams")
-        build_distance_clouds(material, info, params.attrib if params is not None else {}, file_extension)
+        build_distance_clouds(material, info, params, file_extension)
+    elif shader in ("hairpbr", "hair"):
+        build_hair(material, info, params, file_extension)
+    elif shader == "eye":
+        build_eye(material, info, params, file_extension)
     elif shader == "meshdecal":
         build_mesh_decal(material, info, file_extension)
     elif shader in ("hardsurface", "glasspbr", "layerblend_v2"):

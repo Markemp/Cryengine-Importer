@@ -55,6 +55,33 @@ SHIP_MTL = """<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/Tint
   <Material Name="stencil" Shader="MeshDecal" StringGenMask="%VERTDATA%STENCIL_MAP">
    <Textures><Texture Map="TexSlot7" File="$TintPaletteDecal"/></Textures>
   </Material>
+  <Material Name="strands" Shader="HairPBR" StringGenMask="%HAIR_CARDS%CARD_ID_MAP" Diffuse="1,1,1" Opacity="1">
+   <Textures><Texture Map="TexSlot1" File="Textures/hair/strands_opac.tif"/>
+    <Texture Map="TexSlot4" File="Textures/hair/strands_id.tif"/></Textures>
+   <PublicParams BaseMelanin="0.5" BaseMelaninRedness="0" BaseMelaninVariation="0.8" BaseTintColor="1,1,1" DyeAmount="0.25" DyeColor="1,0,0" Smoothness="0.4"/>
+  </Material>
+  <Material Name="brow" Shader="HairPBR" StringGenMask="%HAIR_CARDS%MELANIN_MODEL" Diffuse="0.1,0.1,0.1" Opacity="1">
+   <PublicParams MelaninBase="1" MelaninRedness="0" TintColor="1,1,1"/>
+  </Material>
+  <Material Name="scalp" Shader="HairPBR" StringGenMask="%HAIR_CAP" Diffuse="0.1,0.05,0" Opacity="1">
+   <Textures><Texture Map="TexSlot1" File="Textures/hair/scalp.tif"/></Textures>
+  </Material>
+  <Material Name="lashes" Shader="Hair" StringGenMask="%ANISO_SPECULAR" Diffuse="0.2,0.1,0.1" Opacity="0.5" AlphaTest="1">
+   <Textures><Texture Map="TexSlot1" File="Textures/hair/lashes_diff.tif"/></Textures>
+   <PublicParams AlphaBlendMultiplier="1.6"/>
+  </Material>
+  <Material Name="other_games_hair" Shader="Hair" Diffuse="1,1,1" Opacity="1">
+   <Textures><Texture Map="Diffuse" File="Textures/hair/lashes_diff.tif"/></Textures>
+  </Material>
+  <Material Name="eyeInner" Shader="Eye" StringGenMask="%NORMAL_MAP%VERTCOLORS" Diffuse="1,1,1" Opacity="1">
+   <Textures><Texture Map="TexSlot1" File="Textures/eyes/eye_diff.tif"/>
+    <Texture Map="TexSlot2" File="Textures/eyes/iris_ddna.tif"/><Texture Map="TexSlot3" File="Textures/eyes/cornea_ddna.tif"/></Textures>
+   <PublicParams IrisColor="0.1,0.2,0.7" CorneaSmoothness="0.95"/>
+  </Material>
+  <Material Name="eyeWet" Shader="Eye" StringGenMask="%EYE_SPECULAR_OVERLAY%VERTCOLORS" Diffuse="1,1,1" Opacity="1"/>
+  <Material Name="eyeAO" Shader="Eye" StringGenMask="%EYE_AO_OVERLAY%VERTCOLORS" Diffuse="0,0,0" Opacity="1">
+   <Textures><Texture Map="TexSlot1" File="Textures/eyes/eyeao_diff.tif"/></Textures>
+  </Material>
  </SubMaterials>
 </Material>"""
 
@@ -86,6 +113,9 @@ class HardSurfaceTestCase(unittest.TestCase):
             for suffix in ("diff", "ddna", "blend", "spec"):
                 self.write(f"Textures/layers/{stem}_{suffix}.dds", "dds")
         self.write("Textures/glass/canopy_ddna.dds", "dds")
+        for name in ("hair/strands_opac", "hair/strands_id", "hair/scalp", "hair/lashes_diff",
+                     "eyes/eye_diff", "eyes/iris_ddna", "eyes/cornea_ddna", "eyes/eyeao_diff"):
+            self.write(f"Textures/{name}.dds", "dds")
         for name in ("text_diff", "lines_diff", "lines_ddna"):
             self.write(f"Textures/decals/{name}.dds", "dds")
 
@@ -238,6 +268,78 @@ class TestLayerBlend(HardSurfaceTestCase):
         mix = bsdf.inputs['Base Color'].links[0].from_node
         self.assertEqual(decal.outputs['Alpha'], mix.inputs[0].links[0].from_socket)
         self.assertEqual(decal.outputs['Color'], mix.inputs[7].links[0].from_socket)
+
+
+class TestHairAndEyes(HardSurfaceTestCase):
+    def bsdf(self, name):
+        return self.nodes(self.build(name), 'BSDF_PRINCIPLED')[0]
+
+    def test_hair_colour_comes_from_its_melanin(self):
+        black, brown, blonde = (materials.melanin_colour(m, 0.0) for m in (1.0, 0.55, 0.15))
+        for darker, lighter in ((black, brown), (brown, blonde)):
+            self.assertLess(sum(darker), sum(lighter))
+        self.assertGreater(blonde[0], blonde[2] * 2)  # Yellowish, not grey
+        red = materials.melanin_colour(0.15, 1.0)
+        self.assertGreater(red[0] / red[1], blonde[0] / blonde[1])  # Redder
+
+    def test_hair_strands_are_cut_out_by_their_opacity_maps_red(self):
+        material = self.build("strands")
+        bsdf = self.nodes(material, 'BSDF_PRINCIPLED')[0]
+        channel = bsdf.inputs['Alpha'].links[0].from_node
+        self.assertEqual('SEPARATE_COLOR', channel.type)
+        self.assertIn("strands_opac", channel.inputs[0].links[0].from_node.image.filepath)
+        self.assertEqual('DITHERED', material.surface_render_method)
+
+    def test_each_strand_has_its_own_melanin(self):
+        material = self.build("strands")
+        self.assertTrue(any("strands_id" in f for f in self.images(material)))
+        ramp = next(n for n in material.node_tree.nodes if n.type == 'VALTORGB')
+        dark, light = ramp.color_ramp.elements[-1].color, ramp.color_ramp.elements[0].color
+        self.assertLess(sum(dark[:3]), sum(light[:3]))
+
+    def test_hair_without_maps_is_plain_strands_of_its_melanins_colour(self):
+        bsdf = self.bsdf("brow")
+        self.assertFalse(bsdf.inputs['Alpha'].links)
+        self.assertEqual(1.0, bsdf.inputs['Alpha'].default_value)
+        self.assertLess(max(bsdf.inputs['Base Color'].default_value[:3]), 0.02)  # Black, not the .mtl's grey
+
+    def test_a_hair_cap_is_its_diffuse_colour_by_its_maps_alpha(self):
+        bsdf = self.bsdf("scalp")
+        self.assertEqual("Alpha", bsdf.inputs['Alpha'].links[0].from_socket.name)
+        for got, want in zip(bsdf.inputs['Base Color'].default_value, (0.1, 0.05, 0)):
+            self.assertAlmostEqual(want, got, places=4)
+
+    def test_older_hair_is_its_diffuse_map_by_its_alpha(self):
+        bsdf = self.bsdf("lashes")
+        alpha = bsdf.inputs['Alpha'].links[0].from_node
+        self.assertEqual('MATH', alpha.type)
+        self.assertAlmostEqual(0.8, alpha.inputs[1].default_value, places=4)  # Opacity x AlphaBlendMultiplier
+        self.assertEqual('MIX', bsdf.inputs['Base Color'].links[0].from_node.type)
+
+    def test_other_games_hair_keeps_the_converters_material(self):
+        xml = next(m for m in ET.fromstring(SHIP_MTL).iter("Material") if m.get("Name") == "other_games_hair")
+        self.assertFalse(materials._build_from_mtl(bpy.data.materials.new("x"), xml, "Objects/ship.mtl", ".dds"))
+
+    def test_an_eye_tints_its_iris_under_a_clear_cornea(self):
+        material = self.build("eyeInner")
+        bsdf = self.nodes(material, 'BSDF_PRINCIPLED')[0]
+        mix = bsdf.inputs['Base Color'].links[0].from_node
+        self.assertEqual("Alpha", mix.inputs[0].links[0].from_socket.name)  # The iris's mask
+        self.assertEqual(1.0, bsdf.inputs['Coat Weight'].default_value)
+        self.assertAlmostEqual(0.05, bsdf.inputs['Coat Roughness'].default_value, places=4)
+        self.assertTrue(bsdf.inputs['Coat Normal'].links)
+
+    def test_an_eyes_wet_edge_only_reflects(self):
+        material = self.build("eyeWet")
+        self.assertEqual(1, len(self.nodes(material, 'BSDF_TRANSPARENT')))
+        self.assertEqual('BLENDED', material.surface_render_method)
+
+    def test_an_eyes_shadow_is_dark_by_its_maps_alpha(self):
+        material = self.build("eyeAO")
+        bsdf = self.nodes(material, 'BSDF_PRINCIPLED')[0]
+        self.assertEqual("Alpha", bsdf.inputs['Alpha'].links[0].from_socket.name)
+        self.assertEqual((0, 0, 0), tuple(bsdf.inputs['Base Color'].default_value)[:3])
+        self.assertEqual('BLENDED', material.surface_render_method)
 
 
 class TestPalette(HardSurfaceTestCase):

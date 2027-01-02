@@ -1136,6 +1136,42 @@ def build_hair(material, info, params, file_extension):
         tree.links.new(ramp.outputs[0], bsdf.inputs['Base Color'])
 
 
+def build_skin(material, info, params, file_extension):
+    """Star Citizen's HumanSkin_V2: its map, brought from its own average colour to the person's tone, with the
+    decal map (face paint, tattoos) over it. Left out: the light under the skin, wrinkles, pores, and the
+    character creator's makeup and blemishes."""
+    tree = material.node_tree
+    tree.nodes.clear()
+    bsdf = _node(tree, 'ShaderNodeBsdfPrincipled', {'Base Color': info.diffuse + (1.0,)}, location=(300, 300))
+    _node(tree, 'ShaderNodeOutputMaterial', {0: bsdf.outputs[0]}, location=(600, 300))
+    textures = info.textures
+    if "TexSlot1" not in textures:
+        return
+    tone = info.diffuse
+    if "TONE_ADJUSTMENT" in info.flags:
+        final, source = (_color(params.get(name, "1,1,1"))[:3] for name in ("FinalSkinTone", "SourceAverageColor"))
+        tone = tuple(d * f / max(s, 0.001) for d, f, s in zip(tone, final, source))
+    image = _image(tree, textures["TexSlot1"], file_extension, 'sRGB', (-900, 500))
+    color = _multiply(tree, image.outputs['Color'], tone, (-500, 500))
+    if "DECAL_MAP" in info.flags and "TexSlot9" in textures:
+        decal = _image(tree, textures["TexSlot9"], file_extension, 'sRGB', (-900, 800))
+        color = _mix(tree, decal.outputs['Alpha'], color, decal.outputs['Color'])
+    tree.links.new(color, bsdf.inputs['Base Color'])
+    shine = info.specular + (1.0,)
+    if "TexSlot4" in textures:
+        mask = _image(tree, textures["TexSlot4"], file_extension, 'Non-Color', (-900, 200))
+        shine = _multiply(tree, mask.outputs['Color'], info.specular, (-500, 200))
+    gloss_file = _gloss_file(textures.get("TexSlot2"))
+    gloss = _image(tree, gloss_file, file_extension, 'Non-Color', (-900, -400)).outputs['Color'] if gloss_file else 0.5
+    specular = _node(tree, 'ShaderNodeGroup', {0: shine, 1: gloss}, node_tree=specular_group())
+    for output, target in (("IOR", "IOR"), ("Tint", "Specular Tint"), ("Roughness", "Roughness")):
+        tree.links.new(specular.outputs[output], bsdf.inputs[target])
+    if "TexSlot2" in textures:
+        normal = _image(tree, textures["TexSlot2"], file_extension, 'Non-Color', (-900, -100))
+        group = _node(tree, 'ShaderNodeGroup', {0: normal.outputs['Color']}, node_tree=normal_group())
+        tree.links.new(group.outputs[0], bsdf.inputs['Normal'])
+
+
 def build_eye(material, info, params, file_extension):
     """Star Citizen's Eye. The eyeball: its map, the iris (the map's alpha) tinted by IrisColor, under a clear
     cornea. Overlays: the lids' wet edge only reflects, and the shadow around the eye darkens by its
@@ -1173,7 +1209,7 @@ def build_eye(material, info, params, file_extension):
     material.use_transparent_shadow = True
 
 
-REBUILT_SHADERS = PBR_SHADERS | {"distanceclouds", "glass", "nodraw", "hardsurface", "glasspbr", "meshdecal", "layerblend_v2"}
+REBUILT_SHADERS = PBR_SHADERS | {"distanceclouds", "glass", "nodraw", "hardsurface", "glasspbr", "meshdecal", "layerblend_v2", "humanskin_v2"}
 
 
 def _read_mtl(path):
@@ -1395,6 +1431,8 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
         build_distance_clouds(material, info, params, file_extension)
     elif shader in ("hairpbr", "hair"):
         build_hair(material, info, params, file_extension)
+    elif shader == "humanskin_v2":
+        build_skin(material, info, params, file_extension)
     elif shader == "eye":
         build_eye(material, info, params, file_extension)
     elif shader == "meshdecal":

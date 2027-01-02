@@ -73,6 +73,11 @@ SHIP_MTL = """<Material MtlFlags="256" DefaultPalette="Libs/Foundry/Records/Tint
   <Material Name="other_games_hair" Shader="Hair" Diffuse="1,1,1" Opacity="1">
    <Textures><Texture Map="Diffuse" File="Textures/hair/lashes_diff.tif"/></Textures>
   </Material>
+  <Material Name="skin" Shader="HumanSkin_V2" StringGenMask="%DECAL_MAP%TONE_ADJUSTMENT" Diffuse="1,1,1" Specular="0.03,0.03,0.03" Opacity="1">
+   <Textures><Texture Map="TexSlot1" File="Textures/skin/face_diff.tif"/><Texture Map="TexSlot2" File="Textures/skin/face_ddna.tif"/>
+    <Texture Map="TexSlot4" File="Textures/skin/face_spec.tif"/><Texture Map="TexSlot9" File="Textures/skin/paint.tif"/></Textures>
+   <PublicParams SourceAverageColor="0.4,0.2,0.1" FinalSkinTone="0.2,0.1,0.1"/>
+  </Material>
   <Material Name="eyeInner" Shader="Eye" StringGenMask="%NORMAL_MAP%VERTCOLORS" Diffuse="1,1,1" Opacity="1">
    <Textures><Texture Map="TexSlot1" File="Textures/eyes/eye_diff.tif"/>
     <Texture Map="TexSlot2" File="Textures/eyes/iris_ddna.tif"/><Texture Map="TexSlot3" File="Textures/eyes/cornea_ddna.tif"/></Textures>
@@ -114,7 +119,7 @@ class HardSurfaceTestCase(unittest.TestCase):
                 self.write(f"Textures/layers/{stem}_{suffix}.dds", "dds")
         self.write("Textures/glass/canopy_ddna.dds", "dds")
         for name in ("hair/strands_opac", "hair/strands_id", "hair/scalp", "hair/lashes_diff",
-                     "eyes/eye_diff", "eyes/iris_ddna", "eyes/cornea_ddna", "eyes/eyeao_diff"):
+                     "skin/face_diff", "skin/face_ddna", "skin/face_spec", "skin/paint", "eyes/eye_diff", "eyes/iris_ddna", "eyes/cornea_ddna", "eyes/eyeao_diff"):
             self.write(f"Textures/{name}.dds", "dds")
         for name in ("text_diff", "lines_diff", "lines_ddna"):
             self.write(f"Textures/decals/{name}.dds", "dds")
@@ -319,6 +324,22 @@ class TestHairAndEyes(HardSurfaceTestCase):
     def test_other_games_hair_keeps_the_converters_material(self):
         xml = next(m for m in ET.fromstring(SHIP_MTL).iter("Material") if m.get("Name") == "other_games_hair")
         self.assertFalse(materials._build_from_mtl(bpy.data.materials.new("x"), xml, "Objects/ship.mtl", ".dds"))
+
+    def test_skin_is_its_map_toned_under_its_decal(self):
+        bsdf = self.bsdf("skin")
+        decal = bsdf.inputs['Base Color'].links[0].from_node
+        self.assertIn("paint", decal.inputs[7].links[0].from_node.image.filepath)
+        self.assertEqual("Alpha", decal.inputs[0].links[0].from_socket.name)
+        tone = decal.inputs[6].links[0].from_node
+        for got, want in zip(tone.inputs[7].default_value, (0.5, 0.5, 1.0)):  # Final / source
+            self.assertAlmostEqual(want, got, places=4)
+        self.assertIn("face_diff", tone.inputs[6].links[0].from_node.image.filepath)
+        self.assertTrue(bsdf.inputs['Normal'].links)
+
+    def test_skins_shine_is_its_specular_by_the_maps_mask(self):
+        tint = self.bsdf("skin").inputs['IOR'].links[0].from_node.inputs[0].links[0].from_node
+        self.assertIn("face_spec", tint.inputs[6].links[0].from_node.image.filepath)
+        self.assertAlmostEqual(0.03, tint.inputs[7].default_value[0], places=4)
 
     def test_an_eye_tints_its_iris_under_a_clear_cornea(self):
         material = self.build("eyeInner")

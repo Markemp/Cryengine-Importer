@@ -64,14 +64,24 @@ class Game:
         gear = b.struct("VehicleLandingGear", Prop("bone", STRING), Prop("geometry", CLASS, path))
         self.landing_gear_system = b.struct("VehicleLandingGearSystem", Prop("gears", CLASS, gear, array=True))
 
+        chunk = b.struct("SCItemClothingMeshChunkParams", Prop("MeshChunk", STRING), Prop("Layer", INT32))
+        hidden = b.struct("SCItemClothingHiddenPartsParams", Prop("PortName", STRING))
+        self.clothing_params = b.struct("SCItemClothingParams", Prop("Chunks", CLASS, chunk, array=True),
+                                        Prop("HiddenParts", CLASS, hidden, array=True))
+
         self.entity_def = b.struct("EntityClassDefinition", Prop("Components", STRONG_POINTER, array=True))
 
     def item_type(self, attach_type, sub_type="UNDEFINED"):
         return Ptr(self.attachable, self.b.instance(self.attachable, (attach_type, sub_type)))
 
-    def model(self, geometry, material="", palette=NO_REF, wear=0.0, paints=()):
-        """paints: its SubGeometry, (tags, material, palette Ref, wear)."""
-        subs = tuple((tags, ((geometry,), (mtl,), (ref,), w)) for tags, mtl, ref, w in paints)
+    def clothing(self, zones, hides=()):
+        """zones: (zone, layer); hides: port names."""
+        return Ptr(self.clothing_params, self.b.instance(self.clothing_params, Arr(tuple(zones)), Arr(tuple((h,) for h in hides))))
+
+    def model(self, geometry, material="", palette=NO_REF, wear=0.0, paints=(), subs=()):
+        """paints: its SubGeometry, (tags, material, palette Ref, wear), or subs, (tags, model)."""
+        subs = (tuple((tags, ((geometry,), (mtl,), (ref,), w)) for tags, mtl, ref, w in paints)
+                + tuple((tags, ((model,), ("",), (NO_REF,), 0.0)) for tags, model in subs))
         return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,), wear),
                                                                   Arr(subs))))
 

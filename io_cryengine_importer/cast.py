@@ -27,7 +27,7 @@ import bpy
 from mathutils import Quaternion
 
 from . import (Cryengine_Importer, character_import, characters as cdfs, clothing_materials, constants, converter as
-               cry_converter, cutscenes, human_rig, materials, npcs, wardrobe)
+               cry_converter, cutscenes, human_rig, materials, npcs, sc_cover, wardrobe)
 from .import_report import ImportReport
 
 ORIGIN = "Cast Origin"
@@ -164,6 +164,7 @@ def take_off(name, slot):
     """Take off what the character called name wears in slot: worn through the Cast, or one of its model's
     own pieces (an NPC's shirt: slots named after their attachment), which the recipe remembers."""
     character_import.take_off(_armature(name), slot)
+    sc_cover.cover(_armature(name))
     recipe = _load()
     entry = _entry(recipe, name)
     if entry.get("outfit", {}).pop(slot, None) is None and slot not in entry.get("taken_off", []):
@@ -221,6 +222,11 @@ def _wear(armature, entry, item, slot, converter, unsplitter, report):
         report.add_warning(f"{item}: nothing to wear (its models aren't converted or are missing)")
         entry.get("outfit", {}).pop(slot, None)
         return None
+    if clothing is None:
+        covers = sc_cover.look_up(basedir, elements[0][0])  # A Star Citizen item's
+        for mesh in meshes if covers else ():
+            sc_cover.remember(mesh, covers)
+    sc_cover.cover(armature)
     tints = _wardrobe(basedir)[2]
     if clothing is not None and clothing.kind == "Clothing" and tints:
         materials.dress(meshes, item, clothing.features, tints, basedir, unsplitter, report)

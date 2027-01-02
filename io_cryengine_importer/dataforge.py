@@ -158,6 +158,19 @@ class DataForge:
         """A record's values, following strong pointers; references stay as ids."""
         return self._instance(record.struct_index, record.instance_index)
 
+    def pointed(self, record, name, type_name):
+        """The objects of type type_name that record's array of pointers called name points to, reading nothing else."""
+        at = self._struct_offsets[record.struct_index] + record.instance_index * self._size(record.struct_index)
+        for prop_name, prop_struct, data_type, conversion, _ in self._all_props(record.struct_index):
+            if conversion and data_type == STRONG_POINTER and self._name(prop_name) == name:
+                count, first = struct.unpack_from("<II", self.data, at)
+                base = self._pool_offsets[STRONG_POINTER] + first * 8
+                pointers = struct.iter_unpack("<II", self.data[base:base + count * 8])
+                return [self._instance(s, i) for s, i in pointers
+                        if s != NO_STRUCT and self._name(self._structs[s][0]) == type_name]
+            at += 8 if conversion else self._size(prop_struct) if data_type == CLASS else _INLINE_SIZE[data_type]
+        return []
+
     def _instance(self, s, index):
         return self._struct(s, self._struct_offsets[s] + index * self._size(s))
 

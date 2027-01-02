@@ -2,14 +2,13 @@
 with the clothes: nothing is deleted."""
 
 import json
-import os
 from collections import Counter
 
 import bpy
 import numpy as np
 from mathutils import kdtree
 
-from . import dataforge, sc_clothing, sc_entities
+from . import sc_clothing
 
 CLOTHING = "cryengine_clothing"  # On a worn mesh: its Clothing, as JSON
 ZONE = "zone"  # The converter's face attribute: a number for each body zone the mesh is cut into
@@ -25,15 +24,6 @@ def remembered(mesh):
         return None
     port, zones, hides = json.loads(mesh[CLOTHING])
     return sc_clothing.Clothing(port, zones, tuple(hides))
-
-
-def look_up(basedir, model):
-    """The Clothing of the game item whose model is model (game-relative), or None: another game, or none found."""
-    try:
-        with dataforge.open_dataforge(os.path.join(basedir, "Game2.dcb")) as dcb:
-            return sc_entities.clothing_of(dcb, model)
-    except (OSError, ValueError):
-        return None
 
 
 def cover(armature):

@@ -18,6 +18,7 @@ A KCD2 cutscene is played by the cast: each actor mapped to a character stands w
 it (level coordinates: the scene origin is the level's) and plays its clip keys as NLA strips; its
 cameras are placed with their field of view keyed, and the Director's cuts are camera markers."""
 
+import contextlib
 import json
 import math
 import os
@@ -27,7 +28,8 @@ import bpy
 from mathutils import Quaternion
 
 from . import (Cryengine_Importer, character_import, characters as cdfs, clothing_materials, constants, converter as
-               cry_converter, cutscenes, human_rig, materials, npcs, sc_cover, wardrobe)
+               cry_converter, cutscenes, human_rig, materials, npcs,
+               sc_cover, sc_entities, sc_npcs, sc_scalp, dataforge, utilities, wardrobe)
 from .import_report import ImportReport
 
 ORIGIN = "Cast Origin"
@@ -38,6 +40,9 @@ SLOT_PROPERTY = character_import.SLOT_PROPERTY
 SKIN_FILES = (".skin", ".cdf")
 _tables = {}  # Game folder -> (clothing catalogue, slot rules, clothing tints); Nones for a game without them
 _souls = {}  # Game folder -> npcs.Data
+PLACEHOLDER = re.compile(r"_mtl_material\d+(\.\d+)?$")
+_people = {}  # Game folder -> souls() of a Star Citizen one, None for others
+_databases = {}  # Game folder -> its open DataForge, while something is being built from it
 LOOK_ORDER = ("Body", "Head", "Hair", "Beard")  # A beard is fitted to its head
 
 
@@ -69,8 +74,12 @@ def add_character(path, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
 def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, unsplitter=None, report=None):
     """Build the KCD2 NPC whose soul (name or id) is in the extracted game at game: its gender's skeleton
     wearing the looks and outfit Storm's rules give it (npcs.py), named after the soul. What the game
-    picks at random or the tables lack is reported. Returns its name, or None after report.fail()."""
+    picks at random or the tables lack is reported. In Star Citizen's folder soul is one of souls(), or an
+    actor's record. Returns its name, or None after report.fail()."""
     report = report or ImportReport()
+    with _database(game) as dcb:
+        if dcb is not None:
+            return _add_person(dcb, game, soul, location, rotation, converter, unsplitter, report)
     data = _soul_data(game)
     name = _free_name(data.ids.get(soul, soul))  # What the game draws at random is drawn from it: a second NPC differs
     preset = npcs.preset(data, soul, seed=name)
@@ -94,6 +103,45 @@ def add_npc(game, soul, location=(0, 0, 0), rotation=(0, 0, 0), converter=None, 
     return name
 
 
+def _add_person(dcb, game, person, location, rotation, converter, unsplitter, report):
+    """add_npc for Star Citizen (sc_npcs): person is a name souls() gives, or a record's."""
+    record = sc_npcs.people(dcb).get(person, person)
+    preset = sc_npcs.preset(dcb, record, lambda path: character_import._read_xml(game, path))
+    if preset is None or not preset.items:
+        report.fail(f"{person}: nobody the game gives fixed looks in {game}")
+        return None
+    name = add_character(os.path.join(game, sc_npcs.SKELETONS[preset.gender]), location, rotation, converter, report, _free_name(person))
+    if name is None:
+        return None
+    recipe = _load()
+    _entry(recipe, name)["soul"] = record
+    _save(recipe)
+    for note in preset.notes:
+        report.add_warning(note)
+    for slot, item in preset.items.items():
+        wear(name, item, slot, converter=converter, unsplitter=unsplitter, report=report)
+    return name
+
+
+@contextlib.contextmanager
+def _database(game):
+    """The game's DataForge if it's Star Citizen, else None; opened once for all that's done inside."""
+    if game in _databases:
+        yield _databases[game]
+        return
+    try:
+        dcb = dataforge.open_dataforge(os.path.join(game, "Game2.dcb"))
+    except (OSError, ValueError):
+        yield None
+        return
+    _databases[game] = dcb
+    try:
+        yield dcb
+    finally:
+        del _databases[game]
+        dcb.close()
+
+
 def _free_name(name):
     """name, or the first of name.001, name.002... no object has."""
     numbered = (f"{name}.{i:03}" for i in range(1, 1000))
@@ -101,8 +149,12 @@ def _free_name(name):
 
 
 def souls(game):
-    """The souls an NPC can be built from in the extracted game at game (none if it isn't KCD2)."""
-    return npcs.names(_soul_data(game))
+    """The souls an NPC can be built from in the extracted game at game: KCD2's, or Star Citizen's people,
+    those with a name of their own first."""
+    if game not in _people:
+        with _database(game) as dcb:
+            _people[game] = list(sc_npcs.people(dcb)) if dcb is not None else None
+    return npcs.names(_soul_data(game)) if _people[game] is None else _people[game]
 
 
 def _soul_data(game):
@@ -164,9 +216,10 @@ def take_off(name, slot):
     """Take off what the character called name wears in slot: worn through the Cast, or one of its model's
     own pieces (an NPC's shirt: slots named after their attachment), which the recipe remembers."""
     character_import.take_off(_armature(name), slot)
-    sc_cover.cover(_armature(name))
     recipe = _load()
     entry = _entry(recipe, name)
+    sc_cover.cover(_armature(name))
+    sc_scalp.paint(_armature(name), entry["game"], _gender(_armature(name)))
     if entry.get("outfit", {}).pop(slot, None) is None and slot not in entry.get("taken_off", []):
         entry.setdefault("taken_off", []).append(slot)
     _save(recipe)
@@ -198,13 +251,27 @@ def rigged(name):
 
 def _wear(armature, entry, item, slot, converter, unsplitter, report):
     """Wear item; returns its slot, or None after a warning."""
+    with _database(entry["game"]) as dcb:
+        return _put_on(dcb, armature, entry, item, slot, converter, unsplitter, report)
+
+
+def _put_on(dcb, armature, entry, item, slot, converter, unsplitter, report):
     basedir = entry["game"]
-    clothing = None
+    clothing = covers = None
     if item.lower().endswith(SKIN_FILES):
         relative = _recorded(item, basedir)
         elements = _file_elements(basedir, relative)
         slot = slot or os.path.splitext(os.path.basename(relative))[0]
         label = os.path.splitext(os.path.basename(relative))[0]
+        covers = sc_entities.clothing_of(dcb, elements[0][0]) if dcb is not None and elements else None
+    elif dcb is not None:
+        label = item.split(" ")[0]
+        elements = sc_npcs.elements(dcb, item, _gender(armature), lambda folder: _files(basedir, folder))
+        covers = sc_entities.clothing(dcb, label)
+        slot = slot or (covers.port if covers else label)
+        if not elements:
+            report.add_warning(f"{label}: no model to wear in the game's database")
+            return None
     else:
         clothes, rules, _ = _wardrobe(basedir)
         clothing = wardrobe.find(clothes or [], item, armature.get(character_import.CHR_PROPERTY, ""))
@@ -222,11 +289,14 @@ def _wear(armature, entry, item, slot, converter, unsplitter, report):
         report.add_warning(f"{item}: nothing to wear (its models aren't converted or are missing)")
         entry.get("outfit", {}).pop(slot, None)
         return None
-    if clothing is None:
-        covers = sc_cover.look_up(basedir, elements[0][0])  # A Star Citizen item's
+    if dcb is not None:
+        for mesh in [m for m in meshes if _unpainted(m)]:  # Lashes naming a .mtl the game hasn't
+            bpy.data.objects.remove(mesh)
+            meshes.remove(mesh)
         for mesh in meshes if covers else ():
             sc_cover.remember(mesh, covers)
-    sc_cover.cover(armature)
+        sc_cover.cover(armature)
+        sc_scalp.paint(armature, basedir, _gender(armature), converter, report)
     tints = _wardrobe(basedir)[2]
     if clothing is not None and clothing.kind == "Clothing" and tints:
         materials.dress(meshes, item, clothing.features, tints, basedir, unsplitter, report)
@@ -235,6 +305,20 @@ def _wear(armature, entry, item, slot, converter, unsplitter, report):
     if clothing is not None and clothing.kind in ("Hair", "Beard") and head is not None:
         character_import.bake_poses(armature, head.elements[0][0], basedir)  # They follow the face
     return slot
+
+
+def _gender(armature):
+    return "female" if "female" in armature.get(character_import.CHR_PROPERTY, "").lower() else "male"
+
+
+def _files(basedir, folder):
+    path = utilities.find_file(basedir, folder)
+    return os.listdir(path) if path and os.path.isdir(path) else []
+
+
+def _unpainted(mesh):
+    """Whether all mesh has are the materials the converter makes up for a missing .mtl."""
+    return bool(mesh.data.materials) and all(m and PLACEHOLDER.search(m.name) for m in mesh.data.materials)
 
 
 def _file_elements(basedir, relative):
@@ -295,9 +379,10 @@ def rebuild(converter=None, unsplitter=None, report=None):
         entry = dict(entry, name=armature.name)
         for slot in entry.get("taken_off", []):
             character_import.take_off(armature, slot)
-        for slot, item in list(entry.get("outfit", {}).items()):
-            path = os.path.join(entry["game"], item) if item.lower().endswith(SKIN_FILES) else item
-            _wear(armature, entry, path, slot, converter, unsplitter, report)
+        with _database(entry["game"]):
+            for slot, item in list(entry.get("outfit", {}).items()):
+                path = os.path.join(entry["game"], item) if item.lower().endswith(SKIN_FILES) else item
+                _wear(armature, entry, path, slot, converter, unsplitter, report)
         if entry.get("rig"):
             human_rig.add(armature, report)
         kept.append(entry)

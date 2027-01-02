@@ -1136,6 +1136,9 @@ def build_hair(material, info, params, file_extension):
         tree.links.new(ramp.outputs[0], bsdf.inputs['Base Color'])
 
 
+SKIN = "cryengine_skin"  # On a material: skin with a map
+
+
 def build_skin(material, info, params, file_extension):
     """Star Citizen's HumanSkin_V2: its map, brought from its own average colour to the person's tone, with the
     decal map (face paint, tattoos) over it. Left out: the light under the skin, wrinkles, pores, and the
@@ -1432,6 +1435,7 @@ def _build_from_mtl(material, material_xml, mtl, file_extension, paint_name=None
     elif shader in ("hairpbr", "hair"):
         build_hair(material, info, params, file_extension)
     elif shader == "humanskin_v2":
+        material[SKIN] = "TexSlot1" in info.textures
         build_skin(material, info, params, file_extension)
     elif shader == "eye":
         build_eye(material, info, params, file_extension)

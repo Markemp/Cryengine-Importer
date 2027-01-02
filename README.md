@@ -149,7 +149,7 @@ Clothing shows as new: the game's grime, scratches and blood aren't drawn.
 
 Kingdom Come: Deliverance II also has:
 
-- **Add NPC**: builds one of the game's named characters from their soul (head, hair, beard and outfit, by the game's own rules), e.g. `tzel_david`.
+- **Add NPC**: builds one of the game's named characters from their soul (head, hair, beard and outfit, by the game's own rules), e.g. `tzel_david`. In Star Citizen (pick the `Data` folder holding `Game2.dcb`) it builds the mission givers by name, e.g. `Miles Eckhart`, and about 1,500 guards, shopkeepers and other people; clothes hide the skin under them.
 - **Add Cutscene**: pick a `level.pak` and one of its cutscenes, then a cast character for each actor (or **Auto-cast** to build the named NPCs). **Play** places and animates them from the current frame, adds the cutscene's cameras and marks its cuts. Lights, props and audio aren't brought in yet.
 - **Add IK Rig**: an IK rig for a selected KCD2 or Star Citizen human: arm and leg IK with poles, finger curl sliders, and eyes on a target. It's controlled from the *IK Rig* panel, starts at 0 on its *IK / Animation* slider so clips still play, and **Snap IK to Animation** moves the controls onto the current pose.
 

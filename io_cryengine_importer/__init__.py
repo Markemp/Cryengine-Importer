@@ -1507,19 +1507,19 @@ def _cast_game():
 
 
 def _soul_search(self, context, edit_text):
-    """Add NPC's Soul suggestions: the named souls of the game folder."""
+    """Add NPC's suggestions: the people of the game folder."""
     if not os.path.isdir(self.game):
         return []
     return [n for n in cast.souls(self.game) if edit_text.lower() in n.lower()]
 
 
 class CastAddNPC(bpy.types.Operator):
-    """Add a KCD2 NPC to the Cast, at the scene origin, built from its soul: its head, hair, beard and outfit"""
+    """Add one of the game's people to the Cast, at the scene origin, with their head, hair and outfit (Kingdom Come: Deliverance II, Star Citizen)"""
     bl_idname = "object.cryengine_cast_add_npc"
     bl_label = "Add NPC"
     bl_options = {'UNDO'}
-    game: StringProperty(name="Game Folder", subtype='DIR_PATH', description="The extracted Kingdom Come: Deliverance II folder")
-    soul: StringProperty(name="Soul", search=_soul_search, description="The NPC's soul: one the game's rules give looks or an outfit")
+    game: StringProperty(name="Game Folder", subtype='DIR_PATH', description="The extracted game's folder (Star Citizen's: Data, with Game2.dcb in it)")
+    soul: StringProperty(name="NPC", search=_soul_search, description="Who to add: type part of a name to search. In KCD2 a soul; in Star Citizen people with a name come first")
     convert_models: BoolProperty(name="Convert Models", default=True,
                                  description="Convert its models first if their .usda is missing or outdated")
 

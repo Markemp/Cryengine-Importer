@@ -16,6 +16,7 @@ TERRAIN = "terrain/terrain.dat"
 MISSION = "mission_mission0.xml"
 LEVELDATA = "leveldata.xml"
 COVER = "terrain/cover.ctc"
+OBJECTS, LAYERS = "objects_mission0.xml", "layers/"
 
 
 @dataclass(frozen=True)
@@ -28,11 +29,19 @@ class LevelFiles:
 def open_level(level_pak):
     """The level's terrain.dat, mission and leveldata bytes (None for any it lacks)."""
     found = _read_entries(level_pak, (TERRAIN, MISSION, LEVELDATA))
-    if found[TERRAIN] is None:
-        terrain_pak = os.path.join(os.path.dirname(level_pak), "terrain.pak")
-        if os.path.isfile(terrain_pak):
-            found[TERRAIN] = _read_entries(terrain_pak, (TERRAIN,))[TERRAIN]
+    if found[TERRAIN] is None and os.path.isfile(terrain_pak(level_pak)):
+        found[TERRAIN] = _read_entries(terrain_pak(level_pak), (TERRAIN,))[TERRAIN]
     return LevelFiles(terrain=found[TERRAIN], mission=found[MISSION], leveldata=found[LEVELDATA])
+
+
+def terrain_pak(level_pak):
+    """Where KCD2 keeps a level's terrain.dat and grass."""
+    return os.path.join(os.path.dirname(level_pak), "terrain.pak")
+
+
+def object_files(level_pak):
+    """KCD2's entities: objects_mission0.xml and a file per layer (none in other games)."""
+    return read_matching(level_pak, lambda name: name == OBJECTS or name.startswith(LAYERS) and name.endswith(".xml")).values()
 
 
 def terrain_cover(level_pak):
@@ -91,6 +100,12 @@ def surface_types(leveldata):
     """Surface type id -> its detail material (a .mtl path without the extension) from leveldata.xml."""
     return {int(surface.get("SurfaceTypeID", "0")): surface.get("DetailMaterial")
             for surface in _elements(leveldata, "SurfaceType") if surface.get("DetailMaterial")}
+
+
+def vegetation_models(leveldata):
+    """{GUID: model path} of KCD2's plant groups from leveldata.xml (other games' have no GUID)."""
+    return {plant.get("GUID"): plant.get("FileName") for plant in _elements(leveldata, "Object")
+            if plant.get("GUID") and plant.get("FileName")}
 
 
 def detail_distance_ratio(mission):

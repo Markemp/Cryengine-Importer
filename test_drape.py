@@ -12,7 +12,8 @@ sys.modules["bpy_extras.io_utils"] = sys.modules["bpy_extras"].io_utils
 
 import numpy as np
 
-from io_cryengine_importer.drape import grid_surface, lay_strips, surface, wrap
+from io_cryengine_importer import decals as decals_module
+from io_cryengine_importer.drape import Faces, grid_surface, lay_strips, model, placed, wrap
 
 
 def area(points, faces):
@@ -93,13 +94,25 @@ class TestWrap(unittest.TestCase):
         i, j = (v.ravel() for v in np.meshgrid(np.arange(40), np.arange(40), indexing="ij"))
         a, b, c, d = i * 41 + j, (i + 1) * 41 + j, (i + 1) * 41 + j + 1, i * 41 + j + 1
         normal = np.array([-tilt, 0, 1]) / np.hypot(tilt, 1)
-        corners = points[np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])]
-        return surface(corners, np.broadcast_to(normal, corners.shape))
+        ids = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+        return Faces(points[ids], np.broadcast_to(normal, (len(ids), 3, 3)), ids)
+
+    def test_a_placed_model_gives_only_its_faces_in_the_box(self):
+        """Turned a quarter about z, scaled by 2 and moved: its faces and their normals go along."""
+        corners = np.array([[(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(50, 0, 0), (51, 0, 0), (50, 1, 0)]], float)
+        shape = model(corners, np.broadcast_to((1.0, 0.0, 0.0), corners.shape), np.arange(6).reshape(2, 3))
+        matrix = np.array([(0, -2, 0, 10), (2, 0, 0, 20), (0, 0, 2, 30), (0, 0, 0, 1)], float)
+        faces = placed(shape, matrix, np.array((10.0, 20, 30)), np.eye(3))
+        np.testing.assert_allclose([[(10, 20, 30), (10, 22, 30), (8, 20, 30)]], faces.corners)
+        np.testing.assert_allclose([[(0, 1, 0)] * 3], faces.normals, atol=1e-9)
+        self.assertEqual([[0, 1, 2]], faces.ids.tolist())
+        self.assertIsNone(placed(shape, matrix, np.array((90.0, 20, 30)), np.eye(3)))
 
     def test_only_the_faces_reaching_into_the_box(self):
         copy = wrap(np.array([0.5, 0.5, 0]), self.AXES, self.ground())
         self.assertEqual((-2, 3), (copy.points[:, 0].min(), copy.points[:, 0].max()))  # Whole faces: the image's edge cuts them
-        self.assertEqual(50 * 3, len(copy.points))
+        self.assertEqual((6 * 6, 50 * 3), (len(copy.points), len(copy.corners)))  # Neighbours share their corners
+        self.assertAlmostEqual(25, np.abs(np.cross(*(np.diff(copy.points[copy.corners].reshape(-1, 3, 3), axis=1).swapaxes(0, 1)))[:, 2]).sum() / 2)
         np.testing.assert_allclose(copy.place, (copy.points - [0.5, 0.5, 0]) / 2)
         self.assertEqual({(0, 0, 1)}, {tuple(n) for n in copy.normals})
 
@@ -130,6 +143,34 @@ class TestWrap(unittest.TestCase):
 
     def test_a_surface_somewhere_else(self):
         self.assertIsNone(wrap(np.array([90.0, 0, 0]), self.AXES, self.ground()))
+
+
+class TestStacked(unittest.TestCase):
+    """How far off the ground decals go: over those they overlap, not over every one a map has."""
+
+    def lifts(self, *decals):
+        return decals_module.stacked([order for order, _ in decals], [box for _, box in decals])
+
+    def test_only_what_overlaps_is_stacked(self):
+        box = lambda x: (x, 0, 0, x + 2, 2, 2)
+        alone = self.lifts(*((order, box(order * 10)) for order in range(90)))
+        self.assertLess(max(alone), decals_module.LIFT + 2 * decals_module.PRIORITY)
+
+    def test_the_higher_is_over_those_it_overlaps_in_any_order(self):
+        low, middle, high = (1, (0, 0, 0, 4, 2, 2)), (5, (3, 0, 0, 7, 2, 2)), (9, (6, 0, 0, 9, 2, 2))
+        for order in ((0, 1, 2), (2, 1, 0), (1, 2, 0)):
+            lifts = self.lifts(*((low, middle, high)[i] for i in order))
+            by = {i: lift for i, lift in zip(order, lifts)}
+            self.assertTrue(by[0] < by[1] < by[2], by)
+
+    def test_a_deep_pile_stays_close_to_the_ground(self):
+        pile = self.lifts(*((order, (0, 0, 0, 1, 1, 1)) for order in range(30)))
+        self.assertEqual(sorted(pile), pile)
+        self.assertLessEqual(max(pile), decals_module.LIFT + decals_module.PILE + 1e-9)
+
+    def test_two_of_one_priority_are_a_hair_apart(self):
+        a, b = self.lifts((1, (0, 0, 0, 1, 1, 1)), (1, (0, 0, 0, 1, 1, 1)))
+        self.assertTrue(0 < abs(a - b) < decals_module.PRIORITY)
 
 
 if __name__ == "__main__":

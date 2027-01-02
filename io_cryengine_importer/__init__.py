@@ -42,10 +42,10 @@ from . import animations
 from . import bones
 from . import sc_animations, sc_lights, sc_parts, sky, vehicle_import
 from . import material_sets
-from . import cast, cutscenes, human_rig
-from . import materials, unsplitter
+from . import cast, cutscenes, human_rig, level_pak, level_regions, regions
+from . import materials, texture_size, unsplitter
 from .import_report import ImportReport
-from .placements import descendants
+from .placements import chosen_by_default, descendants
 
 # Handoff state for the modal animation import operator
 _anim_import_state = {
@@ -443,6 +443,11 @@ class CryengineImporterPreferences(bpy.types.AddonPreferences):
         layout.operator(InstallConverter.bl_idname, icon='IMPORT')
 
 
+def is_huge_level(path):
+    """Whether a level.pak is one of Kingdom Come: Deliverance 2's, whose models alone can fill the memory."""
+    return os.path.basename(path).lower() == "level.pak" and os.path.isfile(level_pak.terrain_pak(path))
+
+
 class LevelOptions:
     """Options both level operators take: the file browser's, passed on to the layer picker."""
     texture_type: EnumProperty(
@@ -485,7 +490,8 @@ class LevelOptions:
     region_radius: FloatProperty(
         name="Region Radius",
         description="Import only what lies within this distance of the centre (snapped out to 64 m "
-                    "sectors), with full-resolution terrain there. 0 imports the whole level",
+                    "sectors, but in Kingdom Come 2's maps), with full-resolution terrain there. 0 imports the whole "
+                    "level (Kingdom Come 2: its terrain alone)",
         default=0.0, min=0.0, unit='LENGTH')
     region_x: FloatProperty(name="Centre X", description="Region centre, world X (defaults to the 3D cursor)",
                             unit='LENGTH')
@@ -518,7 +524,7 @@ class LevelOptions:
             terrain_spacing=None if self.terrain == 'NONE' else int(self.terrain),
             region_centre=(self.region_x, self.region_y), region_radius=self.region_radius,
             convert_models=self.convert_models, characters=self.characters, layers=layers,
-            decals=self.decals, path=self.filepath)
+            decals=self.decals, contents=not is_huge_level(self.filepath), path=self.filepath)
         self.report({report.severity}, report.summary())
         return {'FINISHED'}
 
@@ -537,6 +543,9 @@ class LevelOptions:
         region = layout.box()
         region.label(text="Import Region")
         region.prop(self, "region_radius")
+        if self.region_radius == 0 and is_huge_level(self.filepath):
+            region.label(text="A Kingdom Come 2 map comes in as its terrain: add parts of it from the", icon='INFO')
+            region.label(text="sidebar's Level Regions panel (Cryengine tab), or set a radius here", icon='BLANK1')
         row = region.row(align=True)
         row.enabled = self.region_radius > 0
         row.prop(self, "region_x")
@@ -576,7 +585,7 @@ class LevelImporter(LevelOptions, bpy.types.Operator, ImportHelper):
         if self.layers:
             return self.import_level(context, [name for name in self.layers.split(";") if name])
         if bpy.app.background:  # A script naming no layers: the dialog's default
-            return self.import_level(context, [MAIN_LAYER])
+            return self.import_level(context, chosen_by_default(Cryengine_Importer.levels.layer_list(self.filepath), MAIN_LAYER))
         try:
             return bpy.ops.import_scene.cryengine_level_layers('INVOKE_DEFAULT', filepath=self.filepath,
                                                                **self.level_options())
@@ -619,7 +628,7 @@ class CRYENGINE_UL_level_layers(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row()
         row.separator(factor=2.0 * item.depth)
-        row.prop(item, "chosen", text=f"{item.name} ({item.count})")
+        row.prop(item, "chosen", text=f"{item.name.rsplit('/', 1)[-1]} ({item.count})")  # KCD2's are paths
 
 
 class LevelLayerPicker(LevelOptions, bpy.types.Operator):
@@ -1342,6 +1351,96 @@ class MatchCameras(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def place_names(root, context, text):
+    """A level's named places that hold every word of text, for its panel's Place field."""
+    return [place.name for place in level_regions.places_of(root).places if all(word in place.name.lower() for word in text.lower().split())]
+
+
+def place_size(root):
+    """How big the place named in a level's Place field is (a street or building only in models), or None if that names none."""
+    places = level_regions.places_of(root)
+    place = next((p for p in places.places if p.name == root.cryengine_region_place), None)
+    if place is None:
+        return None
+    models = f"{place.count:,} model{'' if place.count == 1 else 's'}"
+    if not place.outline:
+        return models
+    x0, y0, x1, y1 = places.region(place.name, 0).square
+    return f"{x1 - x0:.0f} x {y1 - y0:.0f} m, {models}"
+
+
+class AddRegion(bpy.types.Operator):
+    """Import a place of the map, or what lies within the radius of the 3D cursor: buildings whole, without what other regions have"""
+    bl_idname = "scene.cryengine_add_region"
+    bl_label = "Add Region at 3D Cursor"
+    bl_options = {'REGISTER', 'UNDO'}
+    level: StringProperty(options={'HIDDEN'})
+    place: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        root, settings = bpy.data.collections[self.level], context.window_manager
+        if not self.place:
+            region = regions.around(context.scene.cursor.location, settings.cryengine_region_radius)
+        elif self.place in place_names(root, context, ""):
+            region = level_regions.places_of(root).region(self.place, settings.cryengine_region_margin)
+        else:
+            self.report({'ERROR'}, f"{root.name} has no place called {self.place}")
+            return {'CANCELLED'}
+        report = Cryengine_Importer.add_level_region(context, root, region)
+        self.report({report.severity}, report.summary())
+        return {'FINISHED'} if report.error is None else {'CANCELLED'}
+
+
+class RemoveRegion(bpy.types.Operator):
+    """Remove this region and the models and textures nothing else uses. What another region left to it stays out until that one is added again"""
+    bl_idname = "scene.cryengine_remove_region"
+    bl_label = "Remove Region"
+    bl_options = {'REGISTER', 'UNDO'}
+    level: StringProperty(options={'HIDDEN'})
+    region: StringProperty(options={'HIDDEN'})
+
+    def execute(self, context):
+        level_regions.remove(bpy.data.collections[self.level], bpy.data.collections[self.region])
+        return {'FINISHED'}
+
+
+class LevelRegionsPanel(bpy.types.Panel):
+    bl_label = "Level Regions"
+    bl_idname = "CRYENGINE_PT_level_regions"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Cryengine"
+
+    @classmethod
+    def poll(cls, context):
+        return bool(level_regions.levels_in(context.scene))
+
+    def draw(self, context):
+        for root in level_regions.levels_in(context.scene):
+            box = self.layout.box()
+            box.label(text=root.name)
+            for collection, _ in level_regions.regions_of(root):
+                row = box.row(align=True)
+                row.label(text=collection.name, icon='OUTLINER_COLLECTION')
+                remove = row.operator(RemoveRegion.bl_idname, text="", icon='X')
+                remove.level, remove.region = root.name, collection.name
+            box.row().prop(root, "cryengine_texture_size", expand=True)
+            if level_regions.PLACES in root:
+                column = box.column()
+                column.prop(root, "cryengine_region_place", icon='VIEWZOOM')
+                size = place_size(root)
+                if size:
+                    column.label(text=size)
+                column.prop(context.window_manager, "cryengine_region_margin")
+                row = column.row()
+                row.enabled = size is not None
+                add = row.operator(AddRegion.bl_idname, text="Add Place", icon='HOME')
+                add.level, add.place = root.name, root.cryengine_region_place
+            column = box.column()
+            column.prop(context.window_manager, "cryengine_region_radius")
+            column.operator(AddRegion.bl_idname, icon='CURSOR').level = root.name
+
+
 class SkyPanel(bpy.types.Panel):
     bl_label = "Time of Day"
     bl_idname = "CRYENGINE_PT_sky"
@@ -1408,19 +1507,19 @@ def _cast_game():
 
 
 def _soul_search(self, context, edit_text):
-    """Add NPC's Soul suggestions: the named souls of the game folder."""
+    """Add NPC's suggestions: the people of the game folder."""
     if not os.path.isdir(self.game):
         return []
     return [n for n in cast.souls(self.game) if edit_text.lower() in n.lower()]
 
 
 class CastAddNPC(bpy.types.Operator):
-    """Add a KCD2 NPC to the Cast, at the scene origin, built from its soul: its head, hair, beard and outfit"""
+    """Add one of the game's people to the Cast, at the scene origin, with their head, hair and outfit (Kingdom Come: Deliverance II, Star Citizen)"""
     bl_idname = "object.cryengine_cast_add_npc"
     bl_label = "Add NPC"
     bl_options = {'UNDO'}
-    game: StringProperty(name="Game Folder", subtype='DIR_PATH', description="The extracted Kingdom Come: Deliverance II folder")
-    soul: StringProperty(name="Soul", search=_soul_search, description="The NPC's soul: one the game's rules give looks or an outfit")
+    game: StringProperty(name="Game Folder", subtype='DIR_PATH', description="The extracted game's folder (Star Citizen's: Data, with Game2.dcb in it)")
+    soul: StringProperty(name="NPC", search=_soul_search, description="Who to add: type part of a name to search. In KCD2 a soul; in Star Citizen people with a name come first")
     convert_models: BoolProperty(name="Convert Models", default=True,
                                  description="Convert its models first if their .usda is missing or outdated")
 
@@ -1824,6 +1923,9 @@ classes = (
      VehiclePanel,
      MatchCameras,
      SkyPanel,
+     AddRegion,
+     RemoveRegion,
+     LevelRegionsPanel,
      ApplyMaterialSet,
      PaintPreset,
      MaterialSetsPanel,
@@ -1853,6 +1955,20 @@ def register():
     bpy.types.Scene.cryengine_cutscene = PointerProperty(type=CastCutscene)
     # The level layer picker's list (a window manager's, so ticking a layer can tick its children)
     bpy.types.WindowManager.cryengine_level_layers = CollectionProperty(type=CryengineLevelLayer)
+    bpy.types.WindowManager.cryengine_region_radius = FloatProperty(
+        name="Radius", description="How far around the 3D cursor to import", default=25.0, min=1.0, soft_max=500.0, unit='LENGTH')
+    bpy.types.WindowManager.cryengine_region_margin = FloatProperty(
+        name="Margin", description="How far past a town's outline to import (a street or building takes what is nearest to it)",
+        default=20.0, min=0.0, soft_max=200.0, unit='LENGTH')
+    bpy.types.Collection.cryengine_region_place = StringProperty(
+        name="Place", description="A town, castle or mill of the map, or a street or building of Kuttenberg",
+        search=place_names, search_options=set())
+    bpy.types.Collection.cryengine_texture_size = EnumProperty(
+        name="Textures", description="The size of the level's textures. Blender holds each whole, so big regions may not fit in memory",
+        items=(('FULL', "Full", "The game's own textures: for the final render, if they fit"),
+               ('HALF', "Half", "Half as wide and high, a quarter of the memory. The copies (<texture>.half.dds) are made beside the originals"),
+               ('QUARTER', "Quarter", "A quarter as wide and high, a sixteenth of the memory: for setting up and animating")),
+        update=lambda root, context: texture_size.apply(root, root.cryengine_texture_size))
     # A UI setting, not the ship's: the Star Citizen Ship panel's part search, filtering as you type
     bpy.types.WindowManager.cryengine_part_search = StringProperty(
         name="Search Parts", description="Show only the parts whose name holds every word typed", options={'TEXTEDIT_UPDATE'})
@@ -1878,6 +1994,10 @@ def unregister():
     del bpy.types.Object.cryengine_light_brightness
     del bpy.types.WindowManager.cryengine_part_search
     del bpy.types.WindowManager.cryengine_level_layers
+    del bpy.types.WindowManager.cryengine_region_radius
+    del bpy.types.WindowManager.cryengine_region_margin
+    del bpy.types.Collection.cryengine_region_place
+    del bpy.types.Collection.cryengine_texture_size
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 

@@ -14,6 +14,7 @@ from . import constants, materials, utilities, weapons
 
 HELPER_PREFIXES = ("_occlusion", "shadowproxy")  # Meshes the converter exports that the game never draws
 PROTOTYPE_SUFFIX = " (prototype)"   # Keeps the plain names free for the placed objects
+MODEL = "cryengine_model"           # On a prototype: its .usda and material override
 _BLENDER_SUFFIX = re.compile(r"\.\d{3}$")  # Blender's name-collision suffix
 
 
@@ -34,7 +35,15 @@ def load_prototype(usd_path, collection, cache, override=None, report=None):
     else:
         prototype = _import(usd_path, collection)
     cache[key] = prototype
+    if prototype is not None and MODEL not in prototype:
+        prototype[MODEL] = [usd_path, override or ""]
     return prototype
+
+
+def known_prototypes(collection):
+    """load_prototype's cache of what an earlier import left in collection."""
+    models = [(tuple(obj[MODEL]), obj) for obj in collection.all_objects if MODEL in obj]
+    return {(path, override) if override else path: obj for (path, override), obj in models}
 
 
 def _with_override(base, usd_path, override, collection, report):

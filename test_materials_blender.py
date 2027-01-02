@@ -15,6 +15,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from test_instancing_blender import rendered_middle
 from io_cryengine_importer import clothing_materials, constants, materials, wardrobe
 from io_cryengine_importer.import_report import ImportReport
 
@@ -307,6 +308,143 @@ class TestBlendLayer(unittest.TestCase):
         self.assertNotIn("snow_sdf.dds", self.images(material))
 
 
+class TestSurfaceColours(unittest.TestCase):
+    """KCD2's recoloured textures and masked blend layers (Crysis 3's too), as their shaders have them
+    (WHColorizing.cfi, shadeLib.cfi), read off a plane that glows in the material's base colour."""
+    GREY, GREEN = (0.5, 0.4, 0.2), (0.1, 0.6, 0.1)
+
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.folder = tempfile.TemporaryDirectory()
+        constants.basedir = self.folder.name
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def image(self, name, colour):
+        image = bpy.data.images.new(name, 4, 4, alpha=True, float_buffer=True)
+        image.colorspace_settings.name = 'Non-Color'
+        image.pixels = (*colour, 1)[:4] * 16
+        image.filepath_raw, image.file_format = os.path.join(self.folder.name, name + ".dds"), 'OPEN_EXR'
+        image.save()
+        bpy.data.images.remove(image)
+
+    def colour(self, flags, params="", mask=None, spec=None, alpha=1.0, diffuse="1,1,1",
+               painted=(1.0, 1.0, 1.0), socket='Base Color'):
+        maps = {"Diffuse": ("wall", self.GREY), "Custom": ("moss", self.GREEN), "Opacity": ("mask", mask and (mask, 0, 0)),
+                "Specular": ("spec", spec)}
+        for name, colour in maps.values():
+            if colour:
+                self.image(name, colour)
+        textures = "".join(f'<Texture Map="{slot}" File="{name}.tif"/>' for slot, (name, colour) in maps.items() if colour)
+        material = bpy.data.materials.new("wall")
+        self.assertTrue(materials._build_from_mtl(material, ET.fromstring(
+            f'''<Material Shader="Illum" Opacity="1" Diffuse="{diffuse}" StringGenMask="{flags}"><Textures>{textures}</Textures>
+            <PublicParams {params}/></Material>'''), "objects/wall.mtl", ".dds"))
+        for image in bpy.data.images:  # The fixtures' colours are linear already
+            image.colorspace_settings.name = 'Non-Color'
+        tree = material.node_tree
+        glow = tree.nodes.new('ShaderNodeEmission')
+        shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        tree.links.new(shader.inputs[socket].links[0].from_socket, glow.inputs[0])
+        tree.links.new(glow.outputs[0], next(n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Surface'])
+        bpy.ops.mesh.primitive_plane_add(size=10)
+        plane = bpy.context.object
+        plane.data.attributes.new("displayOpacity", 'FLOAT', 'POINT').data.foreach_set("value", [alpha] * 4)
+        plane.data.attributes.new("displayColor", 'FLOAT_COLOR', 'POINT').data.foreach_set("color", (*painted, 1.0) * 4)
+        plane.data.materials.append(material)
+        middle = rendered_middle(self.folder.name, (0, 0, 5), 0.1)
+        bpy.data.objects.remove(plane)
+        return middle
+
+    def assertColour(self, expected, found):
+        for a, b in zip(expected, found):
+            self.assertAlmostEqual(a, b, delta=0.01, msg=f"{expected} {found}")
+
+    def recoloured(self, *tint):
+        return [min(max(sum(m * c for m, c in zip(row, self.GREY)), 0), 1) for row in clothing_materials.hsv_matrix(*tint)]
+
+    def roughness(self, gloss, params='DecalFalloff="1" RockDarkeningStrength="0"', maps="", specular="0.25,0.25,0.25"):
+        """The surface's roughness and IOR, with a gloss map of this value beside its normal map (None: without)."""
+        for name, value in (("bump_ddna", 0.5), ("bump_ddna_gloss", gloss)):
+            path = os.path.join(self.folder.name, name + ".dds")
+            if os.path.isfile(path):
+                os.remove(path)
+            if value is not None:
+                image = bpy.data.images.new(name, 4, 4)
+                image.pixels = (value, value, value, 1.0) * 16
+                image.filepath_raw, image.file_format = path, 'PNG'
+                image.save()
+        xml = ET.fromstring(f"""<Material Name="m" Shader="Illum" StringGenMask="" Diffuse="1,1,1" Opacity="1" Shininess="204" Specular="{specular}">
+            <Textures><Texture Map="Bumpmap" File="bump_ddna.tif"/>{maps}</Textures><PublicParams {params}/></Material>""")
+        material = bpy.data.materials.new("m")
+        materials._build_from_mtl(material, xml, "m.mtl", ".dds")
+        shader = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+        return material, shader
+
+    def test_kcd2s_gloss_is_the_map_beside_its_normals_by_shininess(self):
+        material, shader = self.roughness(0.5)
+        group = shader.inputs['Roughness'].links[0].from_node
+        self.assertEqual(materials.specular_group(), group.node_tree)
+        self.assertEqual((0.25, 0.25, 0.25), tuple(group.inputs[0].default_value)[:3])
+        product = group.inputs[1].links[0].from_node
+        self.assertEqual('MULTIPLY', product.operation)
+        self.assertAlmostEqual(0.8, product.inputs[1].default_value)
+        self.assertIn("bump_ddna_gloss", next(n for n in material.node_tree.nodes if n == product.inputs[0].links[0].from_node).image.filepath)
+
+    def test_without_the_map_or_in_other_games_it_stays_as_it_was(self):
+        for gloss, params in ((None, 'RockDarkeningStrength="0"'), (0.5, 'Other="0"')):
+            _, shader = self.roughness(gloss, params)
+            self.assertFalse(shader.inputs['Roughness'].is_linked)
+
+    def test_colorizing_turns_the_diffuse(self):
+        self.assertColour(self.recoloured(30, 0.5, 0.8), self.colour(
+            "%COLORIZING", 'ColorizingHue="30" ColorizingSaturation="0.5" ColorizingBrightness="0.8"'))
+
+    def test_a_specular_maps_green_picks_the_region_to_colour(self):
+        params = 'ColorizingHue="10" ColorizingSaturation="1" ColorizingBrightness="1" ' + " ".join(
+            f'MaskHue{i}="{40 * i}" MaskSaturation{i}="0.{i}" MaskBrightness{i}="0.{9 - i}"' for i in (1, 2, 3))
+        for green, tint in ((0.1, (10, 1, 1)), (0.35, (40, 0.1, 0.8)), (0.6, (80, 0.2, 0.7)), (1.0, (120, 0.3, 0.6))):
+            with self.subTest(green):
+                self.assertColour(self.recoloured(*tint), self.colour(
+                    "%COLORIZING_WITH_MASK%SPECULAR_MAP", params, spec=(0.2, green, 0.0)))
+
+    def test_a_region_mask_reflects_only_by_its_maps_red(self):
+        tint = self.colour("%COLORIZING_WITH_MASK%SPECULAR_MAP", spec=(0.2, 1.0, 0.0), socket='Specular Tint')
+        self.assertColour(tint[:1] * 3, tint)  # Its green, the region's number, showed as a lime sheen
+
+    def test_kcd2_paints_shade_on_vertices_with_a_half_as_neutral(self):
+        shade, kcd2 = (0.5, 0.25, 0.1), 'RockDarkeningPrePostDetail="1"'
+        self.assertColour([2 * a * b for a, b in zip(self.GREY, shade)], self.colour("%VERTCOLORS", kcd2, painted=shade))
+        for flags, params in (("", kcd2), ("%VERTCOLORS%SNDUVS", kcd2), ("%VERTCOLORS", "")):  # The last: other games'
+            with self.subTest(flags=flags, params=params):
+                self.assertColour(self.GREY, self.colour(flags, params, painted=shade))
+
+    def test_kcd2_decals_are_see_through_by_their_own_settings(self):
+        self.GREY = (0.5, 0.4, 0.2, 0.6)  # Its alpha
+        params = 'DecalAlphaMult="1.5" DecalFalloff="2" DecalDiffuseOpacity="0.5" RockDarkeningStrength="0"'
+        for flags, vertex, shown in (("%DECAL", 0.5, 0.81 / 2), ("%DECAL%VERTCOLORS", 0.5, 0.2025 / 2)):  # (0.6 x 1.5)^2; with the vertex's
+            with self.subTest(flags):
+                self.assertColour([shown] * 3, self.colour(flags, params, alpha=vertex, socket='Alpha'))
+
+    def blended(self, factor):
+        return [a + (b - a) * factor for a, b in zip(self.GREY, self.GREEN)]
+
+    def test_a_mask_says_where_the_second_layer_shows(self):
+        params = 'BlendFactor="{}" BlendFalloff="2" BlendLayer2Tiling="1" BlendMaskTiling="1"'
+        for factor, mask, alpha, shown in ((1, 0.3, 1.0, 0.36), (1, 0.6, 0.5, 0.36), (1, 0.9, 1.0, 1.0),
+                                           (-1, 0.3, 1.0, 0.64), (-1, 0.9, 1.0, 0.0)):  # Negative: the mask inverted
+            with self.subTest(factor=factor, mask=mask):
+                self.assertColour(self.blended(shown), self.colour("%BLENDLAYER", params.format(factor), mask=mask, alpha=alpha))
+
+    def test_kcd2_layers_without_a_mask_show_everywhere(self):
+        self.assertColour(self.GREEN, self.colour("%BLENDLAYER", 'BlendFactor="1" BlendFalloff="2" BlendMaskTiling="1"'))
+
+    def test_the_materials_colour_tints_both_layers(self):
+        self.assertColour([c * 0.5 for c in self.GREEN], self.colour(
+            "%BLENDLAYER", 'BlendFactor="1" BlendFalloff="2" BlendMaskTiling="1"', diffuse="0.5,0.5,0.5"))
+
+
 ATLAS = "EngineAssets/Textures/MaterialAtlas/"
 CLOTHING_MTL = """<Material Shader="Illum" StringGenMask="%CLOTHING_SYSTEM%NORMAL_MAP%SPECULAR_MAP"><Textures>
   <Texture Map="Diffuse" File="objects/coat/coat_diff.tif"/>
@@ -399,6 +537,7 @@ class TestOpacity(unittest.TestCase):
                             f'AlphaTest="{alpha_test}"><Textures>'
                             '<Texture Map="Diffuse" File="objects/decal.tif"/></Textures></Material>')
         material = bpy.data.materials.new("glass")
+        material.surface_render_method = 'BLENDED'  # As the USD import leaves many
         self.assertTrue(materials._build_from_mtl(material, xml, "objects/car.mtl", ".dds"))
         return material, next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
 
@@ -409,6 +548,14 @@ class TestOpacity(unittest.TestCase):
         self.assertEqual("MULTIPLY", times.operation)
         self.assertEqual(("Alpha", 0.85), (times.inputs[0].links[0].from_socket.name, round(times.inputs[1].default_value, 3)))
 
+    def test_kcd2s_by_its_painted_alpha_too(self):  # CommonZPass.cfi: its panorama's haze fades upward
+        xml = ET.fromstring('<Material Name="haze" Shader="Illum" StringGenMask="%VERTCOLORS" Opacity="0.25"><Textures/><PublicParams RockDarkeningStrength="0"/></Material>')
+        material = bpy.data.materials.new("haze")
+        self.assertTrue(materials._build_from_mtl(material, xml, "haze.mtl", ".dds"))
+        alpha = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED').inputs['Alpha']
+        times = alpha.links[0].from_node
+        self.assertEqual((0.25, "displayOpacity"), (times.inputs[0].default_value, times.inputs[1].links[0].from_node.attribute_name))
+
     def test_opacity_alone_where_the_diffuse_alpha_is_gloss(self):
         material, bsdf = self.build(flags="%GLOSS_DIFFUSEALPHA")
         self.assertEqual((False, 0.85), (bsdf.inputs["Alpha"].is_linked, round(bsdf.inputs["Alpha"].default_value, 3)))
@@ -417,6 +564,215 @@ class TestOpacity(unittest.TestCase):
         material, bsdf = self.build(opacity="1")
         self.assertEqual((False, 1.0), (bsdf.inputs["Alpha"].is_linked, bsdf.inputs["Alpha"].default_value))
         self.assertNotEqual('BLENDED', material.surface_render_method)
+
+
+class TestVegetation(unittest.TestCase):
+    """Plants (Vegetation.cfx): always cut out, their merged map's channels a reflection mask, how much light leaves
+    let through and the gloss; vertex colours are for the wind."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        constants.basedir = folder.name
+        for name in ("leaf_diff", "leaf_spec", "leaf_ddna", "leaf_ddna_gloss", "leaf_sss"):
+            with open(os.path.join(folder.name, name + ".dds"), "w") as f:
+                f.write("dds")
+
+    def build(self, flags="%LEAVES", params='', maps=(("Diffuse", "diff"),), attributes='Opacity="1" AlphaTest="0.5"'):
+        textures = "".join(f'<Texture Map="{kind}" File="leaf_{name}.tif"/>' for kind, name in maps)
+        xml = ET.fromstring(f'<Material Name="leaf" Shader="Vegetation" StringGenMask="%TEMP_VEGETATION%VERTCOLORS{flags}" Diffuse="0.5,0.5,0.5" '
+                            f'Specular="0.1,0.1,0.1" {attributes}><Textures>{textures}</Textures><PublicParams {params}/></Material>')
+        material = bpy.data.materials.new("leaf")
+        material.surface_render_method = 'BLENDED'
+        self.assertTrue(materials._build_from_mtl(material, xml, "leaf.mtl", ".dds"))
+        self.assertEqual([], [n.attribute_name for n in material.node_tree.nodes if n.type == 'ATTRIBUTE'])
+        return material
+
+    def node(self, material, kind):
+        return next((n for n in material.node_tree.nodes if n.type == kind), None)
+
+    def behind(self, socket):
+        """The names of every image and operation a socket is fed by."""
+        found = set()
+        for link in socket.links:
+            node = link.from_node
+            found.add(os.path.basename(node.image.filepath) if node.type == 'TEX_IMAGE' else getattr(node, "operation", node.type))
+            for other in node.inputs:
+                found |= self.behind(other)
+        return found
+
+    def test_it_is_cut_out(self):
+        material = self.build()
+        self.assertEqual({"GREATER_THAN", "leaf_diff.dds"}, self.behind(self.node(material, 'BSDF_PRINCIPLED').inputs['Alpha']))
+        self.assertEqual('DITHERED', material.surface_render_method)
+
+    def test_one_without_opacity_is_never_drawn(self):  # KCD2's trees: a second canopy, for shadows
+        alpha = self.node(self.build(attributes='AlphaTest="0.5"'), 'BSDF_PRINCIPLED').inputs['Alpha']
+        times = alpha.links[0].from_node
+        self.assertIn(0.0, [i.default_value for n in (times, *(l.from_node for i in times.inputs for l in i.links)) for i in n.inputs if not i.is_linked])
+
+    def test_leaves_let_light_through(self):
+        through = self.node(self.build(params='BackDiffuseMultiplier="0.5" BackDiffuse="1,0.5,0"'), 'BSDF_TRANSLUCENT')
+        self.assertIn("leaf_diff.dds", self.behind(through.inputs['Color']))
+        self.assertEqual({"GREATER_THAN", "leaf_diff.dds"}, self.behind(through.inputs['Color']) & {"GREATER_THAN", "leaf_diff.dds"})  # Where it isn't cut
+
+    def test_as_much_as_their_map_says(self):
+        merged = self.build(flags="%LEAVES%MERGED_TEXTURES", params='BackDiffuseMultiplier="1" FresnelBias="1" FresnelScale="0"',
+                            maps=(("Diffuse", "diff"), ("Specular", "spec")))
+        self.assertIn("leaf_spec.dds", self.behind(self.node(merged, 'BSDF_TRANSLUCENT').inputs['Color']))
+        own = self.build(flags="%LEAVES%OPACITY_MAP", params='BackDiffuseMultiplier="1" TransmittanceColor="1,1,0.6"',
+                         maps=(("Diffuse", "diff"), ("Opacity", "sss")))
+        self.assertIn("leaf_sss.dds", self.behind(self.node(own, 'BSDF_TRANSLUCENT').inputs['Color']))
+
+    def test_bark_does_not(self):
+        self.assertIsNone(self.node(self.build(flags=""), 'BSDF_TRANSLUCENT'))
+
+    def test_kcd2s_without_a_gloss_map_is_as_matt_as_its_shininess(self):
+        rough = self.node(self.build(params='TransmittanceColor="1,1,1"', attributes='Opacity="1" AlphaTest="0.5" Shininess="51"'), 'BSDF_PRINCIPLED').inputs['Roughness']
+        self.assertAlmostEqual(0.2, rough.links[0].from_node.inputs['Gloss'].default_value, places=5)
+
+    def test_kcd2s_gloss_is_beside_its_normal_map(self):
+        material = self.build(params='TransmittanceColor="1,1,1" BackDiffuseMultiplier="1"', maps=(("Diffuse", "diff"), ("Bumpmap", "ddna")))
+        self.assertIn("leaf_ddna_gloss.dds", self.behind(self.node(material, 'BSDF_PRINCIPLED').inputs['Roughness']))
+        self.assertTrue(self.node(material, 'BSDF_TRANSLUCENT').outputs[0].is_linked)
+
+
+class TestTiling(unittest.TestCase):
+    """The diffuse's TexMod is every map's (ModificatorTC.cfi's _TCModify): repeats and offsets, or from above, by the metre."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        constants.basedir = folder.name
+        for name in ("rock_diff", "rock_ddn", "moss_diff"):
+            with open(os.path.join(folder.name, name + ".dds"), "w") as f:
+                f.write("dds")
+
+    def build(self, mod, flags="", more=""):
+        xml = ET.fromstring(f'<Material Name="rock" Shader="Illum" StringGenMask="{flags}" Opacity="1"><Textures><Texture Map="Diffuse" File="rock_diff.tif">{mod}</Texture>'
+                            f'<Texture Map="Bumpmap" File="rock_ddn.tif"/>{more}</Textures></Material>')
+        material = bpy.data.materials.new("rock")
+        self.assertTrue(materials._build_from_mtl(material, xml, "rock.mtl", ".dds"))
+        return [n for n in material.node_tree.nodes if n.type == 'TEX_IMAGE']
+
+    def mapping(self, image):
+        node = image.inputs['Vector'].links[0].from_node
+        return node, [round(v, 3) for v in (*node.inputs['Scale'].default_value[:2], *node.inputs['Location'].default_value[:2])]
+
+    def test_every_map_repeats_with_it(self):
+        for image in self.build('<TexMod TileU="2" TileV="0.5" OffsetV="0.1"/>'):
+            node, values = self.mapping(image)
+            self.assertEqual([2, 0.5, 0, 0.4], values)  # The game's v runs down: 1 - (0.5 (1 - v) + 0.1)
+            self.assertEqual("UV", node.inputs['Vector'].links[0].from_socket.name)
+
+    def test_nothing_to_do(self):
+        for mod in ("", '<TexMod TexMod_RotateType="0"/>', '<TexMod TileU="1" TileV="0"/>'):  # 0 is 1
+            self.assertFalse(any(i.inputs['Vector'].is_linked for i in self.build(mod)))
+
+    def test_from_above_by_the_metre(self):
+        for image in self.build('<TexMod TexMod_TexGenType="3" TileU="0.25" TileV="0.25"/>'):
+            node, values = self.mapping(image)
+            self.assertEqual([0.25, 0.25, 0, 1], values)
+            self.assertEqual("Position", node.inputs['Vector'].links[0].from_socket.name)
+
+    def test_a_second_layer_repeats_within_it(self):
+        images = self.build('<TexMod TileU="2" TileV="2"/>', "%BLENDLAYER", '<Texture Map="Custom" File="moss_diff.tif"/>')
+        moss = next(i for i in images if "moss" in i.image.filepath)
+        own = moss.inputs['Vector'].links[0].from_node
+        self.assertEqual([2, 2], list(own.inputs['Vector'].links[0].from_node.inputs['Scale'].default_value[:2]))
+
+
+class TestFarTrees(unittest.TestCase):
+    """KCD2's distant trees (WHBillboardQuads.cfi): cards shrunk to a point, their colours saying how far each corner goes."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        constants.basedir = self.folder = folder.name
+
+    def card(self):
+        xml = ET.fromstring('<Material Name="far" Shader="Vegetation" StringGenMask="%LEAVES%BILLBOARD_ATLAS" Opacity="1" AlphaTest="0.35"><Textures/>'
+                            '<VertexDeform Type="15" DividerX="200"/></Material>')
+        material = bpy.data.materials.new("far")
+        self.assertTrue(materials._build_from_mtl(material, xml, "far.mtl", ".dds"))
+        mesh = bpy.data.meshes.new("trees")
+        mesh.from_pydata([(5, 6, 7)] * 3 + [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2), (3, 4, 5)])
+        mesh.materials.append(material)
+        mesh.materials.append(bpy.data.materials.new("hill"))
+        mesh.polygons[1].material_index = 1
+        color, alpha = mesh.attributes.new("displayColor", 'FLOAT_COLOR', 'POINT'), mesh.attributes.new("displayOpacity", 'FLOAT', 'POINT')
+        for i, (x, y) in enumerate(((0.45, 0.5), (0.55, 0.5), (0.55, 0.6))):
+            color.data[i].color, alpha.data[i].value = (x, x, y, 1), y
+        obj = bpy.data.objects.new("trees", mesh)
+        materials.raise_cards([obj])
+        return material, mesh
+
+    def test_they_stand_crossed_in_the_atlas_picture(self):
+        os.makedirs(os.path.join(self.folder, "EngineAssets/Textures/BillboardAtlas/Diffuse"))
+        with open(os.path.join(self.folder, "EngineAssets/Textures/BillboardAtlas/Diffuse/uberlods_facing_1_diff.dds"), "w") as f:
+            f.write("dds")
+        material, mesh = self.card()
+        self.assertTrue(any(n.type == 'TEX_IMAGE' and "uberlods_facing_1_diff" in n.image.filepath for n in material.node_tree.nodes))
+        corners = sorted(tuple(round(c) for c in v.co) for v in mesh.vertices if v.co.z > 1)
+        self.assertEqual(sorted([(-15, 6, 7), (25, 6, 7), (25, 6, 47), (5, -14, 7), (5, 26, 7), (5, 26, 47)]), corners)
+        self.assertEqual(3, len(mesh.polygons))
+
+    def test_without_the_atlas_they_are_left_alone(self):
+        _, mesh = self.card()
+        self.assertEqual((2, 6), (len(mesh.polygons), len(mesh.vertices)))
+
+
+class TestDecalSurfaces(unittest.TestCase):
+    """A model's own decals lie exactly on the surface under them: the game pushes them out 1 mm as it draws them (ModificatorVT.cfi)."""
+    def setUp(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def wall(self, flags="%DECAL%VERTCOLORS", shader="Illum", textures=""):
+        """A wall facing -y and, in the same place, the same wall in the material in question."""
+        decal = bpy.data.materials.new("decal")
+        materials._build_from_mtl(decal, ET.fromstring(f'<Material Name="decal" Shader="{shader}" StringGenMask="{flags}" Opacity="1"><Textures>{textures}</Textures></Material>'), "a.mtl", ".dds")
+        mesh = bpy.data.meshes.new("wall")
+        corners = [(0, 0, 0), (1, 0, 0), (1, 0, 1)]
+        mesh.from_pydata(corners * 2, [], [(0, 1, 2), (3, 4, 5)])
+        mesh.materials.append(bpy.data.materials.new("plaster"))
+        mesh.materials.append(decal)
+        mesh.polygons[1].material_index = 1
+        return bpy.data.objects.new("wall", mesh)
+
+    def depths(self, obj):
+        return [round(v.co.y, 5) for v in obj.data.vertices]
+
+    def test_they_stand_a_millimetre_out(self):
+        obj = self.wall()
+        materials.lift_decals([obj, bpy.data.objects.new("wall again", obj.data)])
+        self.assertEqual([0, 0, 0, -0.001, -0.001, -0.001], self.depths(obj))
+
+    def test_only_once(self):
+        obj = self.wall()
+        materials.lift_decals([obj])
+        materials.lift_decals([obj])
+        self.assertEqual(-0.001, self.depths(obj)[3])
+
+    def test_star_citizens_too(self):
+        for shader, flags in (("Illum", "%DECAL"), ("MeshDecal", "")):
+            obj = self.wall(flags, shader, '<Texture Map="TexSlot1" File="a.tif"/>')
+            materials.lift_decals([obj])
+            self.assertEqual([0, 0, 0, -0.001, -0.001, -0.001], self.depths(obj))
+
+    def test_other_materials_stay(self):
+        for kind in ({"flags": "%VERTCOLORS"}, {"shader": "Glass"}, {"shader": "GlassPBR"}):
+            obj = self.wall(**kind)
+            materials.lift_decals([obj])
+            self.assertEqual([0] * 6, self.depths(obj))
+
+    def test_a_usd_import_lifts_them(self):
+        obj = self.wall()
+        with tempfile.TemporaryDirectory() as folder:
+            usda = os.path.join(folder, "wall.usda")
+            with open(usda, "w") as f:
+                f.write("#usda 1.0")
+            materials.rebuild_usd_materials(usda, [obj], ".dds")
+        self.assertEqual(-0.001, self.depths(obj)[3])
 
 
 class TestAlphaTest(TestOpacity):

@@ -24,15 +24,20 @@ def name_field(name, size=256, junk=b""):
     return raw + b"\0" * (size - len(raw))
 
 
-def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 64, 64, 10)):
-    """A whole version 29 terrain.dat of one 64 m sector (1 m units): 4-byte samples (height steps
+def kcd2_terrain_bytes(leaf_samples, surface_types, step=0.05, bounds=(0, 0, 0, 64, 64, 10),
+                       vegetation=("objects/tree.cgf",), brushes=("objects/rock.cgf",), materials=(), records=(), side=1):
+    """A whole version 29 terrain.dat of one 64 m sector, or side (1 or 2) x side of the same (1 m units): 4-byte samples (height steps
     << 20 | surface index), 6 LOD errors, the height step where others keep the range."""
     size = round(len(leaf_samples) ** 0.5)
     node = struct.pack("<2h6f2f2i", 8, 0, *bounds, 2.0, step, size, len(surface_types))
     node += struct.pack(f"<{len(leaf_samples)}I", *(h << 20 | s for h, s in leaf_samples)) + b"\0" * 24
     node += surface_types + b"\0" * (-len(surface_types) % 4)
-    data = struct.pack("<4b2if2i2f", 29, 0, 6, 1, 0, 64, 1.0, 64, 1, 0.0038, -1.0)
-    data += tables_bytes(("objects/tree.cgf",), ("objects/rock.cgf",), version=29) + node + octree_node([b"\x63" * 40], version=8)
+    if side == 2:
+        at = lambda x, y: node[:4] + struct.pack("<6f", x, y, 0, x + 64, y + 64, 10) + node[28:]
+        node = (struct.pack("<2h6f2f2i", 8, 0, 0, 0, 0, 128, 128, 10, 0, 0, 0, 0) + b"\0" * 24
+                + b"".join(at(x, y) for x in (0, 64) for y in (0, 64)))
+    data = struct.pack("<4b2if2i2f", 29, 0, 6, 1, 0, 64 * side, 1.0, 64, side, 0.0038, -1.0)
+    data += tables_bytes(vegetation, brushes, materials, version=29) + node + octree_node(records, version=8)
     return data[:4] + struct.pack("<i", len(data)) + data[8:]
 
 
@@ -81,6 +86,9 @@ def road_piece_bytes(points, along=(0.0, 1.0), whole=(0.0, 1.0), priority=0, mat
     and whole at the ends of the road it is a piece of."""
     if bounds is None:
         bounds = (*map(min, zip(*points)), *map(max, zip(*points)))
+    if version == 29:  # With its baked mesh: 3 vertices and indices, padded, before its points
+        body = struct.pack("<10f5i2hi", *along, *whole, *bounds, 3, 3, 3, 0, len(points), priority, 0, material)
+        return record_head(11, 0, layer, bounds, version) + body + b"\x77" * 92 + b"".join(struct.pack("<3f", *p) for p in points)
     body = struct.pack("<ihhi4f", len(points), priority, 0, material, *along, *whole)
     return record_head(11, 0, layer, bounds, version) + body + b"".join(struct.pack("<3f", *p) for p in points)
 
@@ -108,16 +116,19 @@ def water_volume_bytes(points, height, river=False, layer=1, material=0, colour=
     if version == 25:
         head += struct.pack("<fi3f", 0.4, 0, 0.1, 0.1, 5.0)  # Shadowing and caustics
     contour = [] if river else points
-    head += struct.pack("<4fi2fi", 0.0, 1.0, 1.0, 1.0, len(points), depth, 2.0, len(contour)) + b"\0" * (4 if version == 25 else 0)
+    if version == 29:
+        head += struct.pack("<9fi2fi", *(1.0,) * 9, len(points), depth, 2.0, len(contour)) + b"\0" * 76
+    else:
+        head += struct.pack("<4fi2fi", 0.0, 1.0, 1.0, 1.0, len(points), depth, 2.0, len(contour)) + b"\0" * (4 if version == 25 else 0)
     xs, ys = zip(*(p[:2] for p in points))
     bounds = (min(xs), min(ys), height - depth, max(xs), max(ys), height)
     return (record_head(9, 0, layer, bounds, version) + head
             + b"".join(struct.pack("<3f", *p) for p in (*points, *contour)))
 
 
-def merged_mesh_bytes(pairs=2):
-    """Version 25: a count, a box and that many int pairs."""
-    return record_head(23, 0, version=25) + struct.pack("<i6f", pairs, *BOX) + b"\0" * 8 * pairs
+def merged_mesh_bytes(pairs=2, version=25):
+    """A count, a box and that many int pairs (KCD2: threes)."""
+    return record_head(23, 0, version=version) + struct.pack("<i6f", pairs, *BOX) + b"\0" * (12 if version == 29 else 8) * pairs
 
 
 def octree_node(records, children=0, version=4):
@@ -142,6 +153,13 @@ def merged_sector_block(i, j, k, index, instances):
     return data + b"".join(struct.pack("<4I", x, y, z, angle << 8 | scale) for x, y, z, scale, angle in instances)
 
 
+def grass_block(i, j, k, group, plants):
+    """A KCD2 merged mesh block: header with the plant group's hash, then each plant (x, y, z within the
+    sector, scale byte, rotation as a quaternion x, y, z, w of signed bytes)."""
+    return struct.pack("<I3i2I", 0xCAFEBAB6, i, j, k, group, len(plants)) + b"".join(
+        struct.pack("<3HB4bx", x, y, z, scale, *turn) for x, y, z, scale, turn in plants)
+
+
 def bc3_tile(quadrants, size=256):
     """A DXT5 tile whose quadrants [row half][column half] are plain RGB565 colours."""
     block = lambda colour: b"\xff\xff" + b"\0" * 6 + struct.pack("<2HI", colour, colour, 0)
@@ -157,3 +175,38 @@ def cover_bytes(index, tiles, multiplier=1.0, texture_format=24, size=256):
     data = b"CRY\0" + struct.pack("<2B3Hf", 100, 0, 9, 2, 0, multiplier) + layer * 2
     data += struct.pack(f"<H{len(index)}h", len(index), *index)
     return data + b"".join(tile + b"\0" * size_bytes for tile in tiles)
+
+
+HLOD_BOX = (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+
+
+def model_bytes(index, matrix, material=-1):
+    return struct.pack("<i6fH10xH2x12f4xi4x", 1, *HLOD_BOX, 0, index, *matrix, material)
+
+
+def plant_bytes(index, x, y, z=0.0, scale=1.0, angle=0):
+    return struct.pack("<i6fH10xH2x4f2B2x", 2, *HLOD_BOX, 0, index, x, y, z, scale, 0, angle)
+
+
+def hlods_bytes(tree):
+    """(hlods.xml, hlods.dat) of a nested (name, records, children) tree. A name may end in its type ("gate:Prefab")."""
+    data = bytearray(struct.pack("<I", 2))
+
+    def node(name, records, children):
+        block = b"".join(records)
+        offset = len(data)
+        data.extend(struct.pack("<I", len(block)) + block)
+        inner = "".join(node(*child) for child in children)
+        name, _, kind = name.partition(":")
+        return f'<HLod DataOffset="{offset}" DataSize="{len(block) + 4}" Type="{kind or "Layer"}" Name="{name}">{inner}</HLod>'
+
+    return node(*tree).encode(), bytes(data)
+
+
+def dds_bytes(width, height, mips, four=b"DXT1", dxgi=None):
+    """A DDS whose every level is filled with its number."""
+    block = 8 if four in (b"DXT1", b"ATI1") or dxgi in (71, 80) else 16
+    head = struct.pack("<4s7I44x2I4s20x4I4x", b"DDS ", 124, 0x21007, height, width, 0, 0, mips, 32, 4, four, 0x401008, 0, 0, 0)
+    if dxgi is not None:
+        head += struct.pack("<5I", dxgi, 3, 0, 1, 0)
+    return head + b"".join(bytes([level]) * (max(1, (width >> level) + 3 >> 2) * max(1, (height >> level) + 3 >> 2) * block) for level in range(mips))

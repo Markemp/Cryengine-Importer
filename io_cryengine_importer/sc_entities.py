@@ -9,8 +9,11 @@ Ships' own weapon ports are defined in their vehicle XML (`vehicleDefinition`), 
 `item_ports` reads the ports DataForge defines, which is where items (mounts, racks) keep theirs.
 """
 
+import os
 import uuid
 from dataclasses import dataclass
+
+from .sc_clothing import Clothing
 
 ENTITY_PREFIX = "EntityClassDefinition."
 
@@ -174,6 +177,50 @@ def ship_paints(dcb, name_or_id):
         name = tag[len(PAINT_TAG):].replace("_", " ") if tag.startswith(PAINT_TAG) else tag
         paints.append(ShipPaint(name, material, palette, data["Wear"]))
     return paints
+
+
+def clothing(dcb, name_or_id):
+    """What the item covers when worn (sc_clothing.Clothing), or None if it isn't clothing (or a body)."""
+    record = find_entity(dcb, name_or_id)
+    return _clothing(_components(dcb, record)) if record else None
+
+
+def clothing_of(dcb, model):
+    """The Clothing of an item whose model is model (game-relative), or None. Reading every item takes 20 s, so only
+    those named like it are: m_alb_jacket_01.skin is alb_jacket_01_01_01's."""
+    model = game_path(model).lower()
+    stem = os.path.splitext(model.rpartition("/")[2])[0]
+    stem = stem[2:] if stem.startswith(("m_", "f_")) else stem
+    for record in dcb.records:
+        if (record.type_name == "EntityClassDefinition" and stem in record.name.lower()
+                and "/characters/" in record.file_name.lower()):
+            components = _components(dcb, record)
+            resource = _component(components, "SGeometryResourceParams")
+            if resource is not None and model in _geometries(resource["Geometry"]):
+                found = _clothing(components)
+                if found is not None:
+                    return found
+    return None
+
+
+def _geometries(node):
+    """Every model a geometry node names, its variants' (Male, Female) included, lowercased."""
+    yield game_path(node["Geometry"]["Geometry"]["path"]).lower()
+    for sub in node.get("SubGeometry") or ():
+        yield from _geometries(sub)
+
+
+PORT_ALIASES = {"Torso_2": "Clothing_Torso_2", "Clothing_feet": "Clothing_Feet"}  # Names no port has, in 560 items
+
+
+def _clothing(components):
+    params = _component(components, "SCItemClothingParams")
+    attachable = _component(components, "SAttachableComponentParams")
+    if params is None or attachable is None:
+        return None
+    port = attachable["AttachDef"]["Type"].removeprefix("Char_").removeprefix("Head_")  # Char_Head_Hair: the port is Hair_ItemPort
+    return Clothing(port, {c["MeshChunk"].removesuffix("_zone"): c["Layer"] for c in params["Chunks"]},
+                    tuple(PORT_ALIASES.get(h["PortName"], h["PortName"]).removesuffix("_ItemPort") for h in params["HiddenParts"]))
 
 
 def item_ports(dcb, name_or_id):

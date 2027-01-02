@@ -20,8 +20,9 @@ sys.modules["mathutils"] = MagicMock()
 sys.modules["rna_prop_ui"] = MagicMock()
 
 
-from terrain_fixtures import merged_sector_block as block
+from terrain_fixtures import grass_block, merged_sector_block as block
 from io_cryengine_importer import merged_meshes
+from io_cryengine_importer.regions import Area, Region
 
 
 class TestReadSectors(unittest.TestCase):
@@ -49,6 +50,49 @@ class TestReadSectors(unittest.TestCase):
     def test_a_file_that_is_not_a_sector(self):
         with self.assertRaises(ValueError):
             merged_meshes.read_sectors([b"\0" * 24])
+
+
+GRASS, FERN = "71f21aef-16ab-4c60-a1b6-f5e752a18cdc", "63e98672-69f0-4861-ab24-7f5d99ebba37"
+UP, QUARTER, FALLEN = (0, 0, 0, 127), (0, 0, 90, 90), (90, 0, 0, 90)  # Turned a quarter about z; tipped a quarter about x
+
+
+class TestKcd2Grass(unittest.TestCase):
+    """KCD2's blocks name their plant by a hash of its group's GUID and turn each plant any way."""
+    MODELS = {GRASS: "objects/grass.cgf", FERN: "objects/fern.cgf"}
+
+    def read(self, *sectors, area=None):
+        return merged_meshes.read_groups(sectors, self.MODELS, area)
+
+    def test_plants_by_model(self):
+        grass, fern = map(merged_meshes.group_hash, (GRASS, FERN))
+        plants, unlisted = self.read(grass_block(2, 0, 1, grass, [(0, 65535, 0, 128, UP)]) + grass_block(2, 0, 1, fern, [(0, 0, 0, 64, UP)]),
+                                     grass_block(0, 0, 0, grass, [(0, 0, 65535, 64, UP)]), grass_block(0, 0, 0, 7, [(0, 0, 0, 64, UP)] * 3))
+        self.assertEqual(({"objects/grass.cgf", "objects/fern.cgf"}, 3), (set(plants), unlisted))
+        positions, matrices = plants["objects/grass.cgf"]
+        self.assertEqual([32, 16, 16, 0, 0, 16], [round(float(v), 3) for v in positions])
+        self.assertEqual([2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 32, 16, 16, 1], [round(float(v), 3) for v in matrices[:16]])
+
+    def test_plants_are_turned(self):
+        for turn, x_axis, z_axis in ((QUARTER, (0, 1, 0), (0, 0, 1)), (FALLEN, (1, 0, 0), (0, -1, 0))):
+            plants, _ = self.read(grass_block(0, 0, 0, merged_meshes.group_hash(GRASS), [(0, 0, 0, 64, turn)]))
+            matrix = [round(float(v), 3) for v in plants["objects/grass.cgf"][1]]
+            self.assertEqual((x_axis, z_axis), (tuple(matrix[:3]), tuple(matrix[8:11])))
+
+    def test_only_the_region(self):
+        sector = grass_block(0, 0, 0, merged_meshes.group_hash(GRASS), [(0, 0, 0, 64, UP), (65535, 0, 0, 64, UP)])
+        plants, _ = self.read(sector, area=Area(Region(centres=((16, 0),), reach=6)))
+        self.assertEqual([16, 0, 0], list(plants["objects/grass.cgf"][0]))
+        self.assertEqual({}, self.read(sector, area=Area(Region(centres=((150, 0),), reach=6)))[0])
+
+    def test_sector_files_by_region(self):
+        wanted = [merged_meshes.sector_wanted(merged_meshes.FOLDER + name, (16, 0, 31, 15)) for name in
+                  ("sector_1_0_0_0.dat", "sector_0_0_0_0.dat", "sector_2_1_0.dat", "mmrm_used_meshes.lst")]
+        self.assertEqual([True, True, False, False], wanted)  # The second reaches its edge
+        self.assertTrue(merged_meshes.sector_wanted(merged_meshes.FOLDER + "sector_9_9_0.dat", None))
+
+    def test_a_broken_file_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self.read(grass_block(0, 0, 0, 1, [(0, 0, 0, 64, UP)])[:-4])
 
 
 if __name__ == "__main__":

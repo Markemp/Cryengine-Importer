@@ -135,8 +135,18 @@ def descendants(depths, index):
     return result
 
 
+def chosen_by_default(rows, main):
+    """The names of layer_rows' rows the dialog starts with: the main layer (any case) and those under it."""
+    chosen = set()
+    for index, (name, _, _) in enumerate(rows):
+        if name.lower() == main:
+            chosen |= {index, *descendants([depth for _, depth, _ in rows], index)}
+    return [rows[index][0] for index in sorted(chosen)]
+
+
 INSTANCES_THRESHOLD = 5000  # Placements above which 'AUTO' uses Geometry Nodes instances
-EDITOR_CLASSES = {"GhostDummy"}  # Entities only the editor draws (KCD2's NPC pose mannequins)
+EDITOR_CLASSES = {"GhostDummy", "InteractionTrigger", "ActionTrigger"}  # Entities only the editor draws (KCD2's NPC pose mannequins, boxes to act in)
+EDITOR_MODELS = "objects/special/"  # Its stand-ins for what has no model: boxes, spheres
 
 
 def region_square(centre, radius, header):
@@ -225,7 +235,8 @@ def flatten(objects):
     placements, others = [], []
     for obj, enclosing, groups in entries:
         matrix = world(obj, enclosing)
-        hidden = obj.hidden_in_game or obj.entity_class in EDITOR_CLASSES
+        hidden = (obj.hidden_in_game or obj.entity_class in EDITOR_CLASSES
+                  or (obj.geometry_path or "").replace("\\", "/").lower().startswith(EDITOR_MODELS))
         if obj.geometry_path:
             placements.append(Placement(mesh=obj.geometry_path, matrix=matrix,
                                         kind="brush" if obj.type == "Brush" else "entity",
@@ -262,19 +273,19 @@ def placements_from_terrain(tables, records, layer_names):
                              f"is past its table ({len(table)} entries)")
         mesh = table[record.index]
         if brush:
-            matrix, material = record.matrix, _material(tables, record.material)
+            matrix, material = record.matrix, material_name(tables, record.material)
         else:
             angle = record.angle / 255 * 2 * math.pi  # Inferred, not checked against the game
             half = angle / 2
             matrix = trs_matrix(record.position, (math.cos(half), 0.0, 0.0, math.sin(half)), (record.scale,) * 3)
             material = None
         placements.append(Placement(mesh=mesh, matrix=matrix, kind="brush" if brush else "vegetation",
-                                    name=_stem(mesh), layer=layer_names.get(record.layer) if record.layer else None,
+                                    name=stem(mesh), layer=layer_names.get(record.layer) if record.layer else None,
                                     material=material, bounds=record.bounds))
     return placements
 
 
-def _material(tables, index):
+def material_name(tables, index):
     if index < 0:
         return None
     if index >= len(tables.materials):
@@ -282,5 +293,5 @@ def _material(tables, index):
     return tables.materials[index]
 
 
-def _stem(path):
+def stem(path):
     return posixpath.splitext(posixpath.basename(path.replace("\\", "/")))[0]

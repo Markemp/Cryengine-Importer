@@ -259,6 +259,16 @@ class TestAttachments(CharacterTestCase):
         self.assertEqual((True, True), (helmet.hide_get(), helmet.hide_render))
         self.assertFalse(bpy.data.objects["body"].hide_render)
 
+    def test_one_hidden_at_start_in_a_switched_off_collection(self):  # A level's Hidden In Game: objects there can't be hidden themselves
+        self.run_import(bone_cdf(self.helmet('Flags="1"'), skins=("body",)))  # Writes the files
+        for obj in list(bpy.data.objects):
+            bpy.data.objects.remove(obj)
+        off = bpy.data.collections.new("Off")
+        bpy.context.scene.collection.children.link(off)
+        bpy.context.view_layer.layer_collection.children["Off"].exclude = True
+        objects = character_import.import_cdf("objects/man/man.cdf", "man", off, self.game, self.report)
+        self.assertTrue(next(o for o in objects if o.name == "helmet").hide_render)
+
     def test_a_given_transform_is_character_space(self):
         self.run_import(bone_cdf(self.helmet('Position="0.5,0,1.7" Rotation="1,0,0,0"')))
         self.assertAlmostEqual((bpy.data.objects["helmet"].matrix_world.translation - Vector((0.5, 0, 1.7))).length, 0, places=4)

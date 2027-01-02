@@ -30,14 +30,22 @@ class Game:
                         Prop("Palette", CLASS, palette_ref), Prop("Wear", SINGLE))
         # SC's SubGeometry entries are SGeometryNodeParams too; the reader only goes by field names.
         sub_node = b.struct("SGeometrySubNodeParams", Prop("Tags", STRING), Prop("Geometry", CLASS, data))
+        self.variant_node = b.struct("SGeometryMaterialVariantParams", Prop("Tags", STRING), Prop("Material", CLASS, material))
+        variants = b.struct("SGeometryMaterialParams", Prop("materialVariants", CLASS, self.variant_node, array=True))
         node = b.struct("SGeometryNodeParams", Prop("Geometry", CLASS, data),
                         Prop("SubGeometry", CLASS, sub_node, array=True))
-        self.geometry = b.struct("SGeometryResourceParams", Prop("Geometry", CLASS, node))
+        self.geometry = b.struct("SGeometryResourceParams", Prop("Geometry", CLASS, node),
+                                 Prop("Material", CLASS, variants))
 
         self.entry = b.struct("SItemPortLoadoutEntryParams", Prop("itemPortName", STRING),
                               Prop("entityClassName", STRING), Prop("entityClassReference", REFERENCE),
                               Prop("loadout", STRONG_POINTER))
         self.manual = b.struct("SItemPortLoadoutManualParams", Prop("entries", CLASS, self.entry, array=True))
+        self.xml_loadout = b.struct("SItemPortLoadoutXMLParams", Prop("loadoutPath", STRING))
+        self.random_loadout = b.struct("SItemPortLoadoutRandomGeneratedParams", Prop("seed", INT32))
+        outfit = b.struct("SItemPortLoadoutOutfitTagParams", Prop("Loadouts", STRONG_POINTER, array=True))
+        self.outfits = b.struct("SItemPortLoadoutOutfitParams", Prop("BaseLoadout", STRONG_POINTER),
+                                Prop("Outfits", CLASS, outfit, array=True))
         self.default_loadout = b.struct("SEntityComponentDefaultLoadoutParams", Prop("loadout", STRONG_POINTER))
 
         vec3 = b.struct("Vec3", Prop("x", SINGLE), Prop("y", SINGLE), Prop("z", SINGLE))
@@ -53,7 +61,7 @@ class Game:
         self.attachment = attachment
         self.ports = b.struct("SItemPortContainerComponentParams", Prop("Ports", CLASS, self.port_def, array=True))
 
-        item_def = b.struct("SItemDefinition", Prop("Type", STRING), Prop("SubType", STRING))
+        item_def = b.struct("SItemDefinition", Prop("Type", STRING), Prop("SubType", STRING), Prop("Tags", STRING))
         self.attachable = b.struct("SAttachableComponentParams", Prop("AttachDef", CLASS, item_def))
 
         container = b.struct("SVehicleObjectContainerParams", Prop("fileName", STRING), Prop("Offset", CLASS, quat_t),
@@ -64,16 +72,39 @@ class Game:
         gear = b.struct("VehicleLandingGear", Prop("bone", STRING), Prop("geometry", CLASS, path))
         self.landing_gear_system = b.struct("VehicleLandingGearSystem", Prop("gears", CLASS, gear, array=True))
 
+        chunk = b.struct("SCItemClothingMeshChunkParams", Prop("MeshChunk", STRING), Prop("Layer", INT32))
+        hidden = b.struct("SCItemClothingHiddenPartsParams", Prop("PortName", STRING))
+        self.clothing_params = b.struct("SCItemClothingParams", Prop("Chunks", CLASS, chunk, array=True),
+                                        Prop("HiddenParts", CLASS, hidden, array=True))
+
         self.entity_def = b.struct("EntityClassDefinition", Prop("Components", STRONG_POINTER, array=True))
 
-    def item_type(self, attach_type, sub_type="UNDEFINED"):
-        return Ptr(self.attachable, self.b.instance(self.attachable, (attach_type, sub_type)))
+    def item_type(self, attach_type, sub_type="UNDEFINED", tags=""):
+        return Ptr(self.attachable, self.b.instance(self.attachable, (attach_type, sub_type, tags)))
 
-    def model(self, geometry, material="", palette=NO_REF, wear=0.0, paints=()):
-        """paints: its SubGeometry, (tags, material, palette Ref, wear)."""
-        subs = tuple((tags, ((geometry,), (mtl,), (ref,), w)) for tags, mtl, ref, w in paints)
+    def xml(self, path):
+        return Ptr(self.xml_loadout, self.b.instance(self.xml_loadout, path))
+
+    def dressed(self, base, *outfits):
+        """An actor's loadout: its base .xml and its outfits'."""
+        rows = tuple((Arr(tuple(self.xml(path) for path in outfit)),) for outfit in outfits)
+        return self.default(Ptr(self.outfits, self.b.instance(self.outfits, self.xml(base), Arr(rows))))
+
+    def random_looks(self):
+        return self.default(Ptr(self.random_loadout, self.b.instance(self.random_loadout, 7)))
+
+    def clothing(self, zones, hides=()):
+        """zones: (zone, layer); hides: port names."""
+        return Ptr(self.clothing_params, self.b.instance(self.clothing_params, Arr(tuple(zones)), Arr(tuple((h,) for h in hides))))
+
+    def model(self, geometry, material="", palette=NO_REF, wear=0.0, paints=(), subs=(), variants=()):
+        """paints: its SubGeometry, (tags, material, palette Ref, wear), or subs, (tags, model[, material]).
+        variants: (tags, material)."""
+        subs = (tuple((tags, ((geometry,), (mtl,), (ref,), w)) for tags, mtl, ref, w in paints)
+                + tuple((tags, ((model,), (mtl[0] if mtl else "",), (NO_REF,), 0.0)) for tags, model, *mtl in subs))
         return Ptr(self.geometry, self.b.instance(self.geometry, (((geometry,), (material,), (palette,), wear),
-                                                                  Arr(subs))))
+                                                                  Arr(subs)),
+                                                        (Arr(tuple((tags, (mtl,)) for tags, mtl in variants)),)))
 
     def loadout(self, *entries):
         """entries: (port, class name, Ref or NO_REF, child loadout Ptr or None)."""

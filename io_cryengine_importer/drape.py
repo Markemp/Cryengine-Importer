@@ -22,24 +22,49 @@ class Laid(NamedTuple):
 
 
 BEHIND, IN_FRONT = 0.527, 0.3  # How far a decal's image reaches from its middle, in its half sizes
+REACH = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (IN_FRONT, -BEHIND)])  # Its box's corners
 FACING = 0.55                  # The least a face may face it (a cosine), if its material doesn't say: D3DDeferredShading.cpp, DeferredShading.cfx
 
 
-class Surface(NamedTuple):
+class Faces(NamedTuple):
     corners: np.ndarray  # (n, 3, 3): triangles' corners
     normals: np.ndarray  # and their normals
+    ids: np.ndarray      # (n, 3): the vertex each corner is
+
+
+class Model(NamedTuple):
+    faces: Faces
     low: np.ndarray      # (3, n): each triangle's box
     high: np.ndarray
 
 
 class Copy(NamedTuple):
-    points: np.ndarray   # Three by three, a triangle each
-    normals: np.ndarray
+    points: np.ndarray   # Each vertex once
     place: np.ndarray    # Where in the decal's box: right, up and front, -1 to 1
+    corners: np.ndarray  # Three by three, a triangle each: their points
+    normals: np.ndarray  # and normals
 
 
-def surface(corners, normals):
-    return Surface(corners, normals, corners.min(1).T.astype(np.float32), corners.max(1).T.astype(np.float32))
+def model(corners, normals, ids):
+    return Model(Faces(corners, normals, ids), corners.min(1).T, corners.max(1).T)
+
+
+def placed(model, matrix, centre, axes):
+    """The triangles of a model placed by matrix that may reach into a decal's box; None without any. Only those are
+    turned: placed whole, KCD2's thousands of dense models took over 12 GB."""
+    turn = np.linalg.inv(matrix[:3, :3])
+    box = (REACH @ axes.T + centre - matrix[:3, 3]) @ turn.T
+    low, high = box.min(0), box.max(0)
+    near = np.ones(model.low.shape[1], bool)
+    for axis in range(3):
+        near &= (model.low[axis] <= high[axis]) & (model.high[axis] >= low[axis])
+    near = np.flatnonzero(near)
+    if not len(near):
+        return None
+    corners, normals, ids = (part[near] for part in model.faces)
+    normals = normals @ turn
+    return Faces(corners @ matrix[:3, :3].T + matrix[:3, 3],
+                 normals / np.maximum(np.linalg.norm(normals, axis=-1, keepdims=True), 1e-9), ids)
 
 
 def grid_surface(heights, holes, spacing, corner, low, high):
@@ -52,32 +77,28 @@ def grid_surface(heights, holes, spacing, corner, low, high):
     faces, _ = _faces(heights, holes, spacing, i, j)
     if not len(faces):
         return None
+    x, y = np.rint(np.moveaxis(faces[..., :2], -1, 0) / spacing).astype(int)
     faces[..., :2] += corner
-    return surface(faces[..., :3], _normals(faces[..., 3:]))
+    return Faces(faces[..., :3], _normals(faces[..., 3:]), x * heights.shape[1] + y)
 
 
 def decal_box(centre, axes):
     """The world box around what a decal reaches; axes: its right, up and front half sizes as columns."""
-    side = abs(axes[:, 0]) + abs(axes[:, 1])
-    ends = np.stack([axes[:, 2] * IN_FRONT, axes[:, 2] * -BEHIND])
-    return centre - side + ends.min(0), centre + side + ends.max(0)
+    reach = REACH @ axes.T
+    return centre + reach.min(0), centre + reach.max(0)
 
 
-def wrap(centre, axes, surface, facing=FACING):
-    """The surface's triangles that reach into a decal's box and face it (by more than facing), whole; None without any."""
-    low, high = decal_box(centre, axes)
-    near = np.ones(surface.low.shape[1], bool)
-    for axis in range(3):
-        near &= (surface.low[axis] <= high[axis]) & (surface.high[axis] >= low[axis])
-    near = np.flatnonzero(near)
-    corners, normals = surface.corners[near], surface.normals[near]
-    place = (corners - centre) @ np.linalg.inv(axes).T
-    first, last = place.min(1), place.max(1)
+def wrap(centre, axes, faces, facing=FACING):
+    """The triangles that reach into a decal's box and face it (by more than facing), whole; None without any."""
+    place = (faces.corners - centre) @ np.linalg.inv(axes).T
     front = axes[:, 2] / np.linalg.norm(axes[:, 2])
-    kept = ((first < [1, 1, IN_FRONT]) & (last > [-1, -1, -BEHIND])).all(1) & ((normals @ front) > facing).any(1)
-    if not kept.any():
+    kept = np.flatnonzero(((place.min(1) < [1, 1, IN_FRONT]) & (place.max(1) > [-1, -1, -BEHIND])).all(1)
+                          & ((faces.normals @ front) > facing).any(1))
+    if not len(kept):
         return None
-    return Copy(*(v[kept].reshape(-1, 3) for v in (corners, normals, place)))
+    _, first, corners = np.unique(faces.ids[kept], return_index=True, return_inverse=True)
+    return Copy(faces.corners[kept].reshape(-1, 3)[first], place[kept].reshape(-1, 3)[first], corners.ravel(),
+                faces.normals[kept].reshape(-1, 3))
 
 
 def lay_strips(strips, heights, holes, spacing, corner):

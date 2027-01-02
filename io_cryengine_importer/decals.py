@@ -15,7 +15,8 @@ from .materials import _fix_textures, _math, _node, unsplitter_command
 from .terrain_dat import DecalRecord, RoadRecord
 
 LIFT = 0.02        # Metres over what lies below: enough not to flicker, too little to notice
-PRIORITY = 0.004   # and more for each drawing priority a level uses
+PRIORITY = 0.004   # and more for each one it lies over
+PILE = 0.03        # but no more than this for the deepest pile
 IN_TURN = 16       # Neighbours of one priority are this many small steps apart, so overlaps don't flicker either
 FADE, PLACE, FRONT = "cryengine_fade", "cryengine_place", "cryengine_front"
 SMOOTHEST = 0.95   # A mirror would show every light as a glaring dot
@@ -24,13 +25,14 @@ CARD = np.array([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], float)
 
 
 class Look(NamedTuple):
-    """What Star Citizen's decal shaders say themselves; the defaults are what the older games' do."""
+    """What Star Citizen's and KCD2's decal shaders say themselves; the defaults are what the older games' do."""
     facing: float = drape.FACING  # The least a face may face it
     falloff: float = 2.0          # How sharply it fades with depth
     smoothness: float = None      # At most: a gloss map beside its normal map can lower it
     strength: float = 1.0         # Of its colour
     opacity_map: str = None       # Its shape, in place of its diffuse alpha
     tile: tuple = (1.0, 1.0)
+    decal: materials.Decal = None # KCD2's settings
 
 
 def gather(records, tables, layer_names, square):
@@ -38,7 +40,7 @@ def gather(records, tables, layer_names, square):
     {(layer, .mtl path without its extension or None, whether projected): [(record, lift)]}."""
     found = [r for r in records if isinstance(r, (RoadRecord, DecalRecord)) and (square is None or _reaches(r.bounds, square))]
     projected = lambda r: isinstance(r, DecalRecord) and r.projected
-    lifts = stacked([(projected(r), r.priority) for r in found])  # The game projects onto the finished ground, roads and all
+    lifts = stacked([(projected(r), r.priority) for r in found], [_box(r) for r in found])  # The game projects onto the finished ground, roads and all
     roads, decals = collections.defaultdict(list), collections.defaultdict(list)
     for record, lift in zip(found, lifts):
         material = tables.materials[record.material] if 0 <= record.material < len(tables.materials) else None
@@ -47,10 +49,49 @@ def gather(records, tables, layer_names, square):
     return roads, decals
 
 
-def stacked(orders):
-    """How far off what it covers to draw each of what has these orders (the higher over the lower)."""
-    ranks = {order: rank for rank, order in enumerate(sorted(set(orders)))}
-    return [LIFT + PRIORITY * (ranks[order] + turn % IN_TURN / IN_TURN) for turn, order in enumerate(orders)]
+def _box(record):
+    """A record's box, of any height for a road: it lies on the terrain, wherever its own points are."""
+    x0, y0, z0, x1, y1, z1 = record.bounds
+    return (x0, y0, -np.inf, x1, y1, np.inf) if isinstance(record, RoadRecord) else record.bounds
+
+
+def within(records, area, sector_size):
+    """The records without the decals centred outside area (a regions.Area) and the roads that miss the
+    terrain sectors under it."""
+    decals = [r for r in records if isinstance(r, DecalRecord)]
+    held = area.holds(*zip(*(r.position[:2] for r in decals))) if decals else ()
+    out = {id(r) for r, inside in zip(decals, held) if not inside}
+    low, high = np.floor(np.array(area.square[:2]) / sector_size), np.ceil(np.array(area.square[2:]) / sector_size)
+    square = (*(low * sector_size), *(high * sector_size))
+    return [r for r in records if id(r) not in out and (not isinstance(r, RoadRecord) or _reaches(r.bounds, square))]
+
+
+def stacked(orders, boxes=None):
+    """How far off what it covers to draw each of what has these orders (the higher over the lower, of
+    those whose boxes, min xyz and max xyz, overlap if given: a KCD2 town has 100 orders, 40 cm on one pile)."""
+    if boxes is None:
+        ranks = {order: rank for rank, order in enumerate(sorted(set(orders)))}
+        levels = [ranks[order] for order in orders]
+    else:
+        levels = _levels(orders, np.reshape(boxes, (-1, 6)))
+    step = PRIORITY if boxes is None else min(PRIORITY, PILE / (max(levels, default=0) + 1))
+    return [LIFT + step * (level + turn % IN_TURN / IN_TURN) for turn, level in enumerate(levels)]
+
+
+def _levels(orders, boxes):
+    levels, done = np.zeros(len(orders), int), []
+    by_order = collections.defaultdict(list)
+    for at, order in enumerate(orders):
+        by_order[order].append(at)
+    for order in sorted(by_order):
+        below = np.array(done, int)
+        for at in by_order[order]:
+            box, others = boxes[at], boxes[below]
+            over = ((others[:, :3] <= box[3:]) & (others[:, 3:] >= box[:3])).all(1)
+            if over.any():
+                levels[at] = levels[below[over]].max() + 1
+        done += by_order[order]
+    return levels.tolist()
 
 
 def _reaches(bounds, square):
@@ -130,16 +171,19 @@ def _card_mesh(name, decals):
 def _wrapped_mesh(name, decals, grounds, facing):
     """The decals' copies, a little off what they copy, each point knowing its place in its decal's box, which
     the material cuts and fades the image by."""
-    copies, fronts = [], []
+    copies, fronts, count = [], [], 0
     for record, lift in decals:
         axes = np.reshape(record.axes, (3, 3))
-        for copy in grounds.wrapped(np.array(record.position), axes, facing):
-            copies.append(copy._replace(points=copy.points + copy.normals * lift))
-            fronts.append(np.tile(axes[:, 2] / np.linalg.norm(axes[:, 2]), (len(copy.points), 1)))
+        for points, place, corners, normals in grounds.wrapped(np.array(record.position), axes, facing):
+            outwards = np.empty_like(points)
+            outwards[corners] = normals
+            copies.append((points + outwards * lift, place.astype(np.float32), corners + count, normals.astype(np.float32)))
+            fronts.append(np.tile((axes[:, 2] / np.linalg.norm(axes[:, 2])).astype(np.float32), (len(points), 1)))
+            count += len(points)
     if not copies:
         return None
-    points, normals, place = (np.concatenate(parts) for parts in zip(*copies))
-    mesh = _mesh(name, points, np.arange(len(points)), np.full(len(points) // 3, 3), place[:, :2] / 2 + 0.5, normals)
+    points, place, corners, normals = (np.concatenate(parts) for parts in zip(*copies))
+    mesh = _mesh(name, points, corners, np.full(len(corners) // 3, 3), place[:, :2] / 2 + 0.5, normals)
     for attribute, values in ((PLACE, place), (FRONT, np.concatenate(fronts))):
         mesh.attributes.new(attribute, 'FLOAT_VECTOR', 'POINT').data.foreach_set("vector", values.astype(np.float32).ravel())
     return mesh
@@ -163,31 +207,24 @@ class _Grounds:
             low.append(box.min(0))
             high.append(box.max(0))
         self.low, self.high = np.reshape(low, (-1, 3)), np.reshape(high, (-1, 3))
-        self.models, self.surfaces = {}, {}  # Read when a decal first reaches them
+        self.models = {}  # Read when a decal first reaches them
 
     def wrapped(self, centre, axes, facing):
         low, high = drape.decal_box(centre, axes)
-        for surface in self._under(low, high):
-            copy = drape.wrap(centre, axes, surface, facing) if surface is not None else None
+        for faces in self._under(centre, axes, low, high):
+            copy = drape.wrap(centre, axes, faces, facing) if faces is not None else None
             if copy is not None:
                 yield copy
 
-    def _under(self, low, high):
+    def _under(self, centre, axes, low, high):
         for _, heights, holes, spacing, corner in self.grids:
             yield drape.grid_surface(heights, holes, spacing, corner, low, high)
         for at in np.flatnonzero(((self.low <= high) & (self.high >= low)).all(1)):
-            if at not in self.surfaces:
-                self.surfaces[at] = self._surface(*self.placed[at])
-            yield self.surfaces[at]
-
-    def _surface(self, matrix, mesh):
-        if mesh not in self.models:
-            self.models[mesh] = _solid_faces(mesh)
-        if self.models[mesh] is None:
-            return None
-        corners, normals = self.models[mesh]
-        turned = normals @ np.linalg.inv(matrix[:3, :3])
-        return drape.surface(_moved(corners, matrix), turned / np.maximum(np.linalg.norm(turned, axis=-1, keepdims=True), 1e-9))
+            matrix, mesh = self.placed[at]
+            if mesh not in self.models:
+                self.models[mesh] = _solid_faces(mesh)
+            if self.models[mesh] is not None:
+                yield drape.placed(self.models[mesh], matrix, centre, axes)
 
 
 def _moved(points, matrix):
@@ -195,7 +232,7 @@ def _moved(points, matrix):
 
 
 def _solid_faces(mesh):
-    """(corners, normals) of a mesh's triangles, without those one sees through (leaves, fences, glass): a copy
+    """A mesh's triangles (a drape.Model), without those one sees through (leaves, fences, glass): a copy
     would fill their gaps. None without any."""
     mesh.calc_loop_triangles()
     count = len(mesh.loop_triangles)
@@ -207,7 +244,7 @@ def _solid_faces(mesh):
     loops = _read(mesh.loop_triangles, "loops", count * 3, np.int32).reshape(-1, 3)[kept]
     points = _read(mesh.vertices, "co", len(mesh.vertices) * 3, np.float32).reshape(-1, 3)
     normals = _read(mesh.corner_normals, "vector", len(mesh.loops) * 3, np.float32).reshape(-1, 3)
-    return (points[vertices], normals[loops]) if len(vertices) else None
+    return drape.model(points[vertices], normals[loops], vertices) if len(vertices) else None
 
 
 def _read(data, name, size, kind):
@@ -224,7 +261,7 @@ def _is_solid(material):
 
 
 def _mesh(name, points, corners, sizes, uv, normals):
-    """A mesh of faces with sizes corners each; uv and normals per point."""
+    """A mesh of faces with sizes corners each; uv per point, normals per corner."""
     mesh = bpy.data.meshes.new(name)
     mesh.vertices.add(len(points))
     mesh.vertices.foreach_set("co", points.astype(np.float32).ravel())
@@ -234,7 +271,9 @@ def _mesh(name, points, corners, sizes, uv, normals):
     mesh.polygons.foreach_set("loop_start", (np.cumsum(sizes) - sizes).astype(np.int32))
     mesh.update(calc_edges=True)
     mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", uv[corners].astype(np.float32).ravel())
-    mesh.normals_split_custom_set_from_vertices(normals.astype(np.float32))
+    # normals_split_custom_set takes 100 s for a KCD2 town's 12 million triangles, this 0.2 s
+    mesh.attributes.new("custom_normal", 'FLOAT_VECTOR', 'CORNER').data.foreach_set("vector", normals.astype(np.float32).ravel())
+    mesh.update()
     return mesh
 
 
@@ -251,8 +290,11 @@ def _materials(kinds, what, report):
         element = parts[0] if parts is not None and len(parts) else root
         info = materials.read_material(element, path)
         look = _look(element, info) if info.shader in SC_DECALS else Look()
+        if info.decal is not None:
+            angle = info.decal.angle
+            look = Look(facing=max(1 - 1 / angle, -1.0) if angle > 0 else -1.0, decal=info.decal)
         infos[mtl, projected] = path, projected, info._replace(
-            shader="illum", opacity=min(info.opacity, 0.9999), alpha_test=0 if projected else info.alpha_test,
+            shader="illum", painted=False, decal=None if projected else info.decal, opacity=min(info.opacity, 0.9999), alpha_test=0 if projected else info.alpha_test,
             flags=info.flags - {"GLOSS_DIFFUSEALPHA"}), look
     if constants.texture_extension == ".dds":
         files = {os.path.normpath(utilities.get_filename(f, ".dds")) for _, _, info, _ in infos.values() for f in info.textures.values() if f}
@@ -298,8 +340,18 @@ def _material(path, projected, info, look):
             tiled = _node(tree, 'ShaderNodeMapping', {0: _node(tree, 'ShaderNodeUVMap').outputs[0], 'Scale': (*look.tile, 1.0)})
             for node in images:
                 tree.links.new(tiled.outputs[0], node.inputs[0])
-        _fade(tree, _math(tree, 'MULTIPLY', _projection(tree, look), look.strength))
-    elif "VERTCOLORS" in info.flags:  # A road's ends
+        share = _math(tree, 'MULTIPLY', _projection(tree, look), look.strength)
+        if look.decal is not None:  # Its fade is part of the alpha the settings work on
+            alpha = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED').inputs['Alpha']
+            if alpha.is_linked:
+                share = _math(tree, 'MULTIPLY', share, alpha.links[0].from_socket)
+                tree.links.remove(alpha.links[0])
+            alpha.default_value = 1.0
+            share = materials.decal_alpha(tree, share, look.decal)
+        _fade(tree, share)
+    elif info.tiling is not None:
+        materials.tile(tree, info.tiling)
+    if not projected and "VERTCOLORS" in info.flags:  # A road's ends
         _fade(tree, _node(tree, 'ShaderNodeAttribute', attribute_name=FADE).outputs['Fac'])
     return material
 
@@ -316,7 +368,11 @@ def _projection(tree, look):
     facing = _node(tree, 'ShaderNodeVectorMath', {0: _node(tree, 'ShaderNodeNewGeometry').outputs['Normal'],
                                                   1: _node(tree, 'ShaderNodeAttribute', attribute_name=FRONT).outputs['Vector']},
                    operation='DOT_PRODUCT').outputs['Value']
-    turned = _node(tree, 'ShaderNodeMapRange', {0: facing, 1: look.facing, 2: 1.0}, interpolation_type='SMOOTHSTEP').outputs[0]
+    if look.decal is not None:  # KCD2's DefDecalPassPS
+        away = _math(tree, 'MULTIPLY', _math(tree, 'SUBTRACT', 1.0, facing), look.decal.angle, clamp=True)
+        turned = _math(tree, 'SUBTRACT', 1.0, _math(tree, 'MULTIPLY', away, away))
+    else:
+        turned = _node(tree, 'ShaderNodeMapRange', {0: facing, 1: look.facing, 2: 1.0}, interpolation_type='SMOOTHSTEP').outputs[0]
     return _math(tree, 'MULTIPLY', share, turned)
 
 
